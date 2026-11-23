@@ -101,7 +101,7 @@ const food = { requestId: 'r1', key: 'food.yogurt', text: '我喜欢草莓酸奶
 
 test('会话、身份、中文召回、修订和分日冷档通过正常 HTTP 路径持久化', async t => {
   const dir = await tempDir();
-  await writeFile(join(dir, 'identity.md'), '测试 Agent -buddy 的身份 {{literal}}');
+  await writeFile(join(dir, 'identity.md'), '测试 Plastic memories 的身份 {{literal}}');
   const memory = await startMemory(t, dir);
   const { call } = memory;
   assert.equal((await call('/v1/status', null, { authenticated: false })).status, 401);

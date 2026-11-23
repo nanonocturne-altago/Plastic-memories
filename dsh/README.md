@@ -1,12 +1,12 @@
-# Agent -buddy DSH 插件与通用适配器
+# Plastic memories DSH 插件与通用适配器
 
 | 宿主 | 接入方式 |
 | --- | --- |
 | 独立 DeepSeek Harness | 在实际使用的 DSH profile 安装插件，配置服务地址、令牌和允许的会话 ID。 |
 | 兼容版 Live2D Stage | 在该宿主的 ACP profile 安装插件，并绑定需要接入的 DSH 会话。角色扮演控件由宿主提供。 |
-| 默认桌宠及自有聊天程序 | 由宿主选择是否注入通用适配器，或直接调用 Agent -buddy HTTP 接口。默认桌宠当前使用本地 Markdown。 |
+| 默认桌宠及自有聊天程序 | 由宿主选择是否注入通用适配器，或直接调用 Plastic memories HTTP 接口。默认桌宠当前使用本地 Markdown。 |
 
-Node.js 宿主可导入 `dsh-fish-buddy-memory/provider` 的 `createFishMemoryProvider`。使用 Agent -buddy 0.4.1 或更新的服务。令牌由宿主保管。传入 `getBinding(source, { signal })`，由宿主根据自己的会话权限决定返回 `{ pool, scope }` 或 `null`。范围是 `{ mode: 'real' }`，或包含 `worldId`、`timelineId` 及可选 `characterId` 的 `roleplay`。工作区聊天也由宿主单独授权绑定。
+Node.js 宿主可导入 `dsh-fish-buddy-memory/provider` 的 `createFishMemoryProvider`。使用 Plastic memories 0.4.1 或更新的服务。令牌由宿主保管。传入 `getBinding(source, { signal })`，由宿主根据自己的会话权限决定返回 `{ pool, scope }` 或 `null`。范围是 `{ mode: 'real' }`，或包含 `worldId`、`timelineId` 及可选 `characterId` 的 `roleplay`。工作区聊天也由宿主单独授权绑定。
 
 - `recall({ source, query, includeArchive }, { signal })` 返回 `{ facts, history }`。未绑定时不发网络请求。历史引文只有在现实范围并显式允许时才查询。
 - `resolveScope(source, { signal })` 返回现实会话的向量归档目的地 `{ id, label }`。保存时传入同一个 `scopeId`，服务会逐页确认池、范围和内容校验和。
@@ -17,4 +17,4 @@ Node.js 宿主可导入 `dsh-fish-buddy-memory/provider` 的 `createFishMemoryPr
 
 支持这些方法的宿主可将适配器传给自己的归档和召回入口。归档来源包含宿主分配的 UUID `conversationId`、宿主的 `providerId` 与可选的 `sessionId`。未配置提供方的宿主可以继续独立保存本地 Markdown。启用适配器不会自动加载 DSH 插件，也不会打开整轮采集。
 
-Hermes 可使用 `node scripts/publish-hermes-sessions.mjs --config <Agent -buddy 配对 JSON> --db <Hermes profile 的 state.db> --watch` 将该 profile 的会话目录接到同一个 Agent -buddy 服务。脚本以只读方式打开指定数据库，只发布 ID、标题和更新时间。多个 profile 可各自使用 `--agent-id` 指定不同的 ID。[Hermes 会话存储说明](https://hermes-agent.nousresearch.com/docs/user-guide/sessions)
+Hermes 可使用 `node scripts/publish-hermes-sessions.mjs --config <Plastic memories 配对 JSON> --db <Hermes profile 的 state.db> --watch` 将该 profile 的会话目录接到同一个 Plastic memories 服务。脚本以只读方式打开指定数据库，只发布 ID、标题和更新时间。多个 profile 可各自使用 `--agent-id` 指定不同的 ID。[Hermes 会话存储说明](https://hermes-agent.nousresearch.com/docs/user-guide/sessions)

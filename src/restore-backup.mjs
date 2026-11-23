@@ -44,7 +44,7 @@ async function unpackBackup(file, staging, signal) {
     }
     const manifestEntry = entries.get(manifestName);
     if (!manifestEntry || manifestEntry.uncompressedSize > 32 * 1024 * 1024) {
-      throw new BackupError('ZIP 缺少有效的 Agent -buddy 备份清单。');
+      throw new BackupError('ZIP 缺少有效的 Plastic memories 备份清单。');
     }
     const stream = await zip.openReadStreamPromise(manifestEntry);
     const buffers = [];
@@ -179,7 +179,7 @@ async function recoverService(staging, destination, manifest, dsh) {
 export async function restoreBackup(file, parent, { signal = new AbortController().signal } = {}) {
   const root = resolve(parent);
   await mkdir(root, { recursive: true, mode: 0o700 });
-  const destination = join(root, `Agent -buddy 恢复-${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 12)}`);
+  const destination = join(root, `Plastic memories 恢复-${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 12)}`);
   const staging = await mkdtemp(join(root, '.fish-restore-'));
   try {
     const { manifest, category, members } = await unpackBackup(file, staging, signal);
@@ -204,6 +204,6 @@ export async function restoreBackup(file, parent, { signal = new AbortController
     if (err instanceof BackupError || signal.aborted) throw err;
     if (err.code === 'ENOSPC') throw new BackupError('恢复目录所在磁盘空间不足。');
     if (['EACCES', 'EPERM'].includes(err.code)) throw new BackupError('无法读取备份或写入恢复目录。');
-    throw new BackupError('无法恢复这个 ZIP。请确认它是完整的 Agent -buddy 备份。', { cause: err });
+    throw new BackupError('无法恢复这个 ZIP。请确认它是完整的 Plastic memories 备份。', { cause: err });
   } finally { await rm(staging, { recursive: true, force: true }); }
 }

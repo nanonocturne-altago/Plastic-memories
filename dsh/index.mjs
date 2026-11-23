@@ -287,7 +287,7 @@ export function apply(ctx) {
           return `已保存 ${result.key}（修订 ${result.revision}）。`;
         }));
       state.disposers.push(tool(state, 'recall',
-        '按关键词或描述查询 Agent -buddy 当前有效记忆。结果带事实键、修订号和带发言方的引文。user 是用户，assistant 是搭子。',
+        '按关键词或描述查询 Plastic memories 当前有效记忆。结果带事实键、修订号和带发言方的引文。user 是用户，assistant 是搭子。',
         { query: string('要回忆的事实或关键词') }, ['query'], async ({ query }, signal) => {
           const result = await state.post('context', { query: clip(query, 2000) }, config.recallTimeout, signal);
           return JSON.stringify([...result.openThreads, ...result.memories].map(memory => ({ ...memory,

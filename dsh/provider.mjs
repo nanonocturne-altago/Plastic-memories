@@ -37,7 +37,7 @@ export function createFishMemoryProvider({ serviceUrl, token, getBinding, reques
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      throw new Error(`Agent -buddy 请求失败（HTTP ${response.status}）`);
+      throw new Error(`Plastic memories 请求失败（HTTP ${response.status}）`);
     }
     const result = await response.json();
     signal?.throwIfAborted();

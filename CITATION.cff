@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "如果在研究、评测或作品中使用 Plastic memories，请引用本文件并注明所用版本。"
+type: software
+title: "Plastic memories"
+authors:
+  - name: "nanonocturne-altago"
+    website: "https://github.com/nanonocturne-altago"
+version: "0.4.1"
+repository-code: "https://github.com/nanonocturne-altago/Plastic-memories"
+abstract: "面向所有用户的记忆控制台，用于查看、整理、召回和备份聊天记忆。"

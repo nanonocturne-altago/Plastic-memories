@@ -139,7 +139,7 @@ private struct StageConversation: Sendable {
 
 @MainActor
 private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
-    private let name = "Agent -buddy"
+    private let name = "Plastic memories"
     private var window: NSWindow?
     private var entry: URL?
     private let loopback = Set(["127.0.0.1", "::1", "[::1]", "localhost"])
@@ -173,7 +173,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         guard let page = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "setup") else {
             let alert = NSAlert()
             alert.messageText = "找不到配置界面"
-            alert.informativeText = "请从项目目录重新构建 Agent -buddy。"
+            alert.informativeText = "请从项目目录重新构建 Plastic memories。"
             alert.runModal()
             NSApp.terminate(nil)
             return
@@ -337,8 +337,8 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         }
         guard let window, window.attachedSheet == nil else { return nil }
         let panel = NSOpenPanel()
-        panel.title = "选择 Agent -buddy 项目目录"
-        panel.message = "请选择包含 compose.yaml 和 src 的 Agent -buddy 项目目录。"
+        panel.title = "选择 Plastic memories 项目目录"
+        panel.message = "请选择包含 compose.yaml 和 src 的 Plastic memories 项目目录。"
         panel.prompt = "选定目录"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -365,7 +365,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
             defer { serviceStarting = false }
             guard let directory = await deploymentDirectory() else { reply(["cancelled": true], nil); return }
             guard ServiceDeployment.isProject(directory) else {
-                reply(["error": "请选择 Agent -buddy 项目目录。"], nil)
+                reply(["error": "请选择 Plastic memories 项目目录。"], nil)
                 return
             }
             UserDefaults.standard.set(directory.path, forKey: deploymentPathKey)
@@ -429,7 +429,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         if let model {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "input": "Agent -buddy 维度检测"])
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "input": "Plastic memories 维度检测"])
         }
         let (data, response) = try await querySession.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -600,7 +600,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
               components.query == nil, components.fragment == nil,
               let token = config["token"] as? String, (24...256).contains(token.utf8.count),
               token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
-            throw SetupFailure(message: "请填写正在运行的 Agent -buddy 服务地址和令牌。")
+            throw SetupFailure(message: "请填写正在运行的 Plastic memories 服务地址和令牌。")
         }
         while components.path.hasSuffix("/") { components.path.removeLast() }
         components.path += path
@@ -783,7 +783,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         guard category == "all" || titles[category] != nil else { throw SetupFailure(message: "备份类别无效。") }
         let installed = payload["useInstalled"] as? Bool == true ? try readInstalledDsh() : nil
         guard let config = installed ?? payload["dshConfig"] as? [String: Any], config["sessionIds"] is [Any] else {
-            throw SetupFailure(message: "请填写正在运行的 Agent -buddy 服务地址和令牌。")
+            throw SetupFailure(message: "请填写正在运行的 Plastic memories 服务地址和令牌。")
         }
         var body: [String: Any] = ["category": category]
         if category == "all" || category == "dsh" { body["dshConfig"] = config }
@@ -874,10 +874,10 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         panel.canCreateDirectories = directory
         if directory {
             panel.title = "选择恢复目标文件夹"
-            panel.message = "Agent -buddy 会在这里创建一个新目录，存放恢复的文件。"
+            panel.message = "Plastic memories 会在这里创建一个新目录，存放恢复的文件。"
             panel.prompt = "恢复到此处"
         } else {
-            panel.title = "选择 Agent -buddy 备份 ZIP"
+            panel.title = "选择 Plastic memories 备份 ZIP"
             panel.allowedContentTypes = [.zip]
             panel.prompt = "继续"
         }

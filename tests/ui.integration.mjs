@@ -14,7 +14,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
   const dir = await tempDir();
   const configDir = join(dir, 'config');
   await mkdir(configDir);
-  await writeFile(join(configDir, 'identity.md'), 'Agent -buddy 备份测试身份');
+  await writeFile(join(configDir, 'identity.md'), 'Plastic memories 备份测试身份');
   const memory = await startMemory(t, join(dir, 'data'), {
     FISH_MEMORY_CONFIG_DIR: configDir, FISH_MEMORY_IDENTITY: join(configDir, 'identity.md'),
   });
@@ -379,7 +379,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.equal(env.FISH_MEMORY_DATA_DIR, join(restored, 'data'));
     assert.equal(env.FISH_MEMORY_CONFIG_DIR, join(restored, 'config'));
     assert.equal(env.FISH_MEMORY_TOKEN, token);
-    assert.equal(await readFile(env.FISH_MEMORY_IDENTITY, 'utf8'), 'Agent -buddy 备份测试身份');
+    assert.equal(await readFile(env.FISH_MEMORY_IDENTITY, 'utf8'), 'Plastic memories 备份测试身份');
     const restoredDsh = JSON.parse(await readFile(join(restored, '.dsh', 'fish-buddy-memory.json'), 'utf8'));
     assert.deepEqual(restoredDsh, dshExport);
     const recovered = await startMemory(t, null, {}, { envFile });

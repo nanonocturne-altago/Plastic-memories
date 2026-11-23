@@ -115,7 +115,7 @@ try {
   const modelResponse = await rawFetch(embedUrl + '/models', { headers: embedHeaders }); assert(modelResponse.ok);
   const model = (await modelResponse.json()).data[0].id;
   const sample = await (await fetch(embedUrl + '/embeddings', { method: 'POST', headers: embedHeaders,
-    body: JSON.stringify({ model, input: 'Agent -buddy 召回维度检测' }) })).json();
+    body: JSON.stringify({ model, input: 'Plastic memories 召回维度检测' }) })).json();
   const config = { companion: 'eval', dataDir: root, identityPath: join(root, 'identity.md'), qdrantUrl, embedUrl,
     embedModel: model, embedKey: process.env.FISH_MEMORY_EVAL_EMBED_KEY, dimensions: sample.data[0].embedding.length,
     vectorTimeout: 10000, rerankTimeout: 90000, recallNow: Date.parse('2026-11-19T00:00:00Z') };

@@ -60,7 +60,7 @@ async function models(req) {
     endpoint = '/embeddings';
     headers['content-type'] = 'application/json';
     options.method = 'POST';
-    options.body = JSON.stringify({ model, input: 'Agent -buddy 维度检测' });
+    options.body = JSON.stringify({ model, input: 'Plastic memories 维度检测' });
   }
   const result = await fetch(url.href.replace(/\/+$/, '') + endpoint, options);
   const code = result.status;
@@ -127,10 +127,10 @@ async function localSessions(payload) {
 function serviceEndpoint(config, path) {
   let url;
   try { url = new URL(config?.serviceUrl || ''); }
-  catch { throw new Error('请填写正在运行的 Agent -buddy 服务地址和令牌。'); }
+  catch { throw new Error('请填写正在运行的 Plastic memories 服务地址和令牌。'); }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
       || typeof config?.token !== 'string' || !/^[\x21-\x7e]{24,256}$/.test(config.token)) {
-    throw new Error('请填写正在运行的 Agent -buddy 服务地址和令牌。');
+    throw new Error('请填写正在运行的 Plastic memories 服务地址和令牌。');
   }
   return url.href.replace(/\/+$/, '') + path;
 }
@@ -194,7 +194,7 @@ async function backupConnection(req) {
   if (!backupCategories.has(category)) throw new Error('备份类别无效。');
   const installed = draft.useInstalled ? await readInstalledDsh() : null;
   const config = installed ?? draft.dshConfig;
-  if (!Array.isArray(config?.sessionIds)) throw new Error('请填写正在运行的 Agent -buddy 服务地址和令牌。');
+  if (!Array.isArray(config?.sessionIds)) throw new Error('请填写正在运行的 Plastic memories 服务地址和令牌。');
   return { config, category, target: serviceEndpoint(config, '/v1/backup') };
 }
 
@@ -239,7 +239,7 @@ async function backup(req, res) {
 }
 
 async function restore(req, res) {
-  if (req.headers['content-type'] !== 'application/zip') throw new Error('请选择 Agent -buddy 备份 ZIP。');
+  if (req.headers['content-type'] !== 'application/zip') throw new Error('请选择 Plastic memories 备份 ZIP。');
   const abort = new AbortController();
   res.once('close', () => { if (!res.writableEnded) abort.abort(); });
   const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(60 * 60 * 1000)]);
@@ -386,4 +386,4 @@ const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, asyn
   }
   return res.writeHead(404).end();
 });
-server.listen(port, bind, () => console.log(`Agent -buddy 配置界面 http://${bind}:${server.address().port}/`));
+server.listen(port, bind, () => console.log(`Plastic memories 配置界面 http://${bind}:${server.address().port}/`));

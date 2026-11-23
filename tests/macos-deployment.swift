@@ -57,6 +57,8 @@ import Foundation
             try require(initial.hasPrefix(manual), "首次保存应保留手动配置")
             try require(!initial.contains("鱼搭子控制台") && initial.components(separatedBy: "FISH_MEMORY_TOKEN=").count == 2,
                         "升级时应原位替换旧版控制台配置块")
+            let priorPreview = initial.replacingOccurrences(of: "# Plastic memories 控制台", with: "# Agent -buddy 控制台")
+            try priorPreview.write(to: environment, atomically: true, encoding: .utf8)
             writes.removeAll()
 
             let result = try await start(updated)
@@ -65,7 +67,7 @@ import Foundation
             try require(writes == ["fish-memory.env.previous", "fish-memory.env"], "应备份旧配置并保存新配置")
             let saved = try String(contentsOf: environment, encoding: .utf8)
             let backup = try String(contentsOf: previous, encoding: .utf8)
-            try require(saved.contains(model) && backup == initial, "磁盘配置和备份内容应正确")
+            try require(saved.contains(model) && !saved.contains("Agent -buddy 控制台") && backup == priorPreview, "磁盘配置和备份内容应正确")
             try require(try await runningReranker() == nil, "原服务应继续使用启动时的配置")
 
             writes.removeAll()

@@ -8,7 +8,7 @@ const { values } = parseArgs({ options: {
   config: { type: 'string' }, db: { type: 'string' },
   'agent-id': { type: 'string', default: 'hermes' }, watch: { type: 'boolean', default: false },
 } });
-if (!values.config || !values.db) throw new Error('请通过 --config 和 --db 指定 Agent -buddy 配对文件和 Hermes profile 的 state.db。');
+if (!values.config || !values.db) throw new Error('请通过 --config 和 --db 指定 Plastic memories 配对文件和 Hermes profile 的 state.db。');
 
 function readSessions() {
   const db = new DatabaseSync(values.db, { readOnly: true });

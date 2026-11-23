@@ -1,7 +1,7 @@
 {
   "name": "dsh-fish-buddy-memory",
   "version": "0.4.1",
-  "description": "Connect selected DeepSeek Harness sessions to Agent -buddy",
+  "description": "Connect selected DeepSeek Harness sessions to Plastic memories",
   "type": "module",
   "exports": {
     ".": "./index.mjs",

@@ -168,7 +168,7 @@ final class ServiceDeployment {
             throw DeploymentFailure(message: "恢复备份需要安装 Node.js 24 或更新版本。")
         }
         guard files.fileExists(atPath: project.appendingPathComponent("scripts/restore-backup.mjs").path) else {
-            throw DeploymentFailure(message: "未找到恢复程序。请从 Agent -buddy 项目目录打开控制台。")
+            throw DeploymentFailure(message: "未找到恢复程序。请从 Plastic memories 项目目录打开控制台。")
         }
         let pipe = Pipe()
         let command = try spawn(node, ["scripts/restore-backup.mjs", archive.path, parent.path], in: project,
@@ -324,8 +324,8 @@ final class ServiceDeployment {
               (24...256).contains(token.utf8.count), token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
             throw DeploymentFailure(message: "记忆服务令牌无效，请在 DSH 会话中核对。")
         }
-        let marker = "\n# Agent -buddy 控制台保存的设置\n"
-        let endMarker = "\n# Agent -buddy 控制台设置结束\n"
+        let marker = "\n# Plastic memories 控制台保存的设置\n"
+        let endMarker = "\n# Plastic memories 控制台设置结束\n"
         let settings = config.split(whereSeparator: \.isNewline)
             .filter { !$0.hasPrefix("FISH_MEMORY_TOKEN=") }.joined(separator: "\n")
         let block = marker + (try tokenLine(token)) + "\n" + settings + endMarker
@@ -333,6 +333,8 @@ final class ServiceDeployment {
         var content = base
             .replacingOccurrences(of: "\n# 鱼搭子控制台保存的设置\n", with: marker)
             .replacingOccurrences(of: "\n# 鱼搭子控制台设置结束\n", with: endMarker)
+            .replacingOccurrences(of: "\n# Agent -buddy 控制台保存的设置\n", with: marker)
+            .replacingOccurrences(of: "\n# Agent -buddy 控制台设置结束\n", with: endMarker)
         if let start = content.range(of: marker, options: .backwards),
            let end = content.range(of: endMarker, range: start.upperBound..<content.endIndex) {
             content.replaceSubrange(start.lowerBound..<end.upperBound, with: block)

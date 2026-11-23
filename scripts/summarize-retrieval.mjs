@@ -47,7 +47,7 @@ for (const name of await readdir(join(dir, 'cache'))) if (name.startsWith('deeps
 const complete = variants.every(([id]) => results[id]) && Boolean(timings);
 const artifact = await read('reranker-modelscope-artifact.json');
 const rankArtifact = await read('reranker-rank-artifact.json');
-const report = `# Agent -buddy 0.3.1：召回对照
+const report = `# Plastic memories 0.3.1：召回对照
 
 状态：${complete ? '全部预定策略及延迟测量已完成' : 'API 与关闭重排测试已完成，8B 测试进行中'}。版本 0.3.1 / Schema 3 / macOS build 43。
 
@@ -59,7 +59,7 @@ const report = `# Agent -buddy 0.3.1：召回对照
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 ${rows.join('\n')}
 
-按本轮完整集合匹配指标，优先在 Agent -buddy 试用“混合召回 + DeepSeek 判别”，同时保留无重排和本地 8B 的选择。8B 比 0.6B 有提升，但代价更高，不能把增参直接当成达到 90% 的保证。家庭 mem0 暂不迁移，先用真实对话和独立标签复核。
+按本轮完整集合匹配指标，优先在 Plastic memories 试用“混合召回 + DeepSeek 判别”，同时保留无重排和本地 8B 的选择。8B 比 0.6B 有提升，但代价更高，不能把增参直接当成达到 90% 的保证。家庭 mem0 暂不迁移，先用真实对话和独立标签复核。
 
 查准率是所选记忆中有多少属于参考集合；查全率是全部所需参考记忆找回多少。完整集合匹配要求所需记忆全部找到且没有额外记忆。返回的相关记忆和未完成约定全部计分，没有把约定从噪声统计中排除。空答案须返回空集合。
 
@@ -108,7 +108,7 @@ Decider 用 state + typed questions，从选项字母对应的 logits 读出分�
 - 仍有效的旧事实不再被时间衰减大幅挤掉；约定通过相关性筛选，再使用单独预算；保留已完成／待确认标识及证据。
 - 新增可选 chat 协议和 GUI 选择／导出。DeepSeek 使用 JSON 候选选择及非思考模式，只有显式配置才启用云端判别。[DeepSeek JSON 输出](https://api-docs.deepseek.com/guides/json_mode/)
 - 现实／角色扮演／剧情线隔离、双方经历和关系、单用户加单个搭子的范围保持；不深化多角色群聊，不改家庭 mem0。
-- 应用：fish-buddy-memory/build/macos/Agent -buddy.app；插件：fish-buddy-memory/build/dsh/dsh-fish-buddy-memory-0.3.1.tgz。旧 0.2.0 封存 ZIP 和 SHA 的内容及修改时间经核对未变，见 archive-verification.json。
+- 应用：fish-buddy-memory/build/macos/Plastic memories.app；插件：fish-buddy-memory/build/dsh/dsh-fish-buddy-memory-0.3.1.tgz。旧 0.2.0 封存 ZIP 和 SHA 的内容及修改时间经核对未变，见 archive-verification.json。
 
 36 项服务测试、浏览器范围管理及 API 导出测试、Stage／DSH 接入均通过。Compose 通过只读配置展开校验，新的协议与门槛均传入容器配置，未启动生产容器。Stage 模型用确定性模拟响应验证集成；质量表来自另行真实模型调用。macOS 签名及包内源码一致性见 artifact-verification.json，原始输出保存在记录目录。
 
