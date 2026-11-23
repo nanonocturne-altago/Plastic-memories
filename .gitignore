@@ -1,0 +1,9 @@
+.env
+fish-memory.env
+fish-memory.env.previous
+config/identity.md
+config/console-state.json
+fish-buddy-memory.json
+data/
+node_modules/
+build/

@@ -1,0 +1,609 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { join, relative, sep } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { BackupError, backupCategories, createBackup } from './backup.mjs';
+import { limits, loadConfig } from './config.mjs';
+import { buildContext } from './context.mjs';
+import { archiveFolder, conversationPageChars, HistoryError } from './history.mjs';
+import { historyId } from './history-store.mjs';
+import { summarizeDSH } from './health.mjs';
+import { evidenceInScope, groundedMetadata, memoryKinds, memoryMetadata } from '../dsh/memory-contract.mjs';
+import { normalizeScope, realScope, scopeKey } from '../dsh/scope.mjs';
+import { normalizeRoleplayProfile, normalizeWorldBook } from '../dsh/roleplay.mjs';
+import { openMemoryPools, validPoolName } from './pools.mjs';
+import { readProgramBuild } from './program.mjs';
+
+const maxBodyBytes = 72 * 1024;
+const kinds = new Set(memoryKinds);
+const dshErrorStages = new Set(['registration', 'scope', 'recall', 'turn-copy', 'extraction-route', 'extraction-model', 'extraction-write']);
+const agentCatalogs = new Map();
+const catalogLifetimeMs = 90_000;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function string(value, field, max, optional = false) {
+  if (optional && (value === null || value === undefined)) return null;
+  if (typeof value !== 'string' || (!optional && !value.trim()) || Array.from(value).length > max) {
+    throw new HttpError(400, `${field} 需要 1–${max} 个字符`);
+  }
+  return value.trim();
+}
+
+function id(value, field, optional = false) {
+  const normalized = string(value, field, 150, optional);
+  if (normalized !== null && !/^[\p{L}\p{N}_.:@/-]+$/u.test(normalized)) {
+    throw new HttpError(400, `${field} 含不支持的字符`);
+  }
+  return normalized;
+}
+
+function discardExpiredCatalogs() {
+  const now = Date.now();
+  for (const [agentId, catalog] of agentCatalogs) {
+    if (catalog.expiresAt <= now) agentCatalogs.delete(agentId);
+  }
+}
+
+function publishAgentSessions({ agentId, agentName, sessions }) {
+  if (!validPoolName(agentId) || !Array.isArray(sessions)) throw new HttpError(400, '会话目录需要 Agent ID 和会话列表');
+  const name = string(agentName, 'agentName', 60);
+  if (/[\p{Cc}\[\]]/u.test(name)) throw new HttpError(400, 'Agent 名称含不支持的字符');
+  const seen = new Set();
+  const entries = sessions.map(entry => {
+    const sourceId = id(entry?.sessionId, 'sessionId');
+    const sessionId = id(agentId === 'dsh' ? sourceId : `agent:${agentId}:${sourceId}`, 'sessionId');
+    const title = string(entry.title, 'title', 480, true) || '';
+    const updatedAt = entry.updatedAt ?? null;
+    if (seen.has(sessionId) || (updatedAt !== null && (!Number.isSafeInteger(updatedAt) || updatedAt < 0 || updatedAt > 8.64e15))) {
+      throw new HttpError(400, '会话 ID 重复或更新时间无效');
+    }
+    seen.add(sessionId);
+    return { agentId, agentName: name, sessionId, title, updatedAt };
+  });
+  discardExpiredCatalogs();
+  agentCatalogs.set(agentId, { expiresAt: Date.now() + catalogLifetimeMs, sessions: entries });
+}
+
+function eventTime(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+      || !Number.isFinite(Date.parse(value))) {
+    throw new HttpError(400, 'eventAt 需要带时区的 ISO 8601 时间');
+  }
+  return new Date(value).toISOString();
+}
+
+function integer(value, field, min, max, fallback) {
+  if (value === undefined || value === null) {
+    if (fallback !== undefined) return fallback;
+    throw new HttpError(400, `${field} 需要整数`);
+  }
+  const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  if (!Number.isSafeInteger(number) || number < min || number > max) throw new HttpError(400, `${field} 需要 ${min}–${max} 的整数`);
+  return number;
+}
+
+function expectedRevision(body) {
+  return body.expectedRevision === undefined ? {} : {
+    expectedRevision: integer(body.expectedRevision, 'expectedRevision', 0, 2147483647),
+  };
+}
+
+function contextInput(value, allowLegacy = false) {
+  try { return normalizeScope(value ?? realScope, { allowLegacy }); }
+  catch (error) { throw new HttpError(400, error.message); }
+}
+
+function selectedRoleplayScope(value) {
+  if (value?.mode === 'real') return { scope: contextInput(value), names: null };
+  if (value?.mode !== 'roleplay') throw new HttpError(400, '请选择现实或角色扮演模式');
+  const scope = { ...value }, names = {};
+  for (const [field, label, fallback] of [['worldId', 'worldName', 'default'], ['timelineId', 'timelineName', 'main']]) {
+    const name = (string(value[field], label, 48, true) || fallback).normalize('NFC');
+    if (/[\x00-\x1f\x7f]/u.test(name)) throw new HttpError(400, '世界和剧情线名称不能包含控制字符');
+    names[label] = name;
+    scope[field] = /^[a-zA-Z0-9_-]{1,48}$/u.test(name) ? name
+      : `${field === 'worldId' ? 'world' : 'line'}-${createHash('sha256').update(name).digest('hex').slice(0, 24)}`;
+  }
+  return { scope: contextInput(scope), names };
+}
+
+function evidenceInput(body, sessionId, turnId, store, scope) {
+  if (body.evidence === undefined && body.sourceText === undefined && body.sources === undefined) return {};
+  if (!sessionId || !turnId) throw new HttpError(400, '原句证据需要会话 ID 和回合 ID');
+  const saved = store.getTurn(sessionId, turnId);
+  if (saved && saved.scope_key !== scopeKey(scope)) throw new HttpError(400, '原句属于另一个记忆模式');
+  if (Array.isArray(body.evidence)) {
+    if (!body.evidence.length || body.evidence.length > 4) throw new HttpError(400, '证据需要 1–4 条原句');
+    if (body.sources !== undefined && (!body.sources || typeof body.sources !== 'object' || Array.isArray(body.sources)
+        || Object.keys(body.sources).some(key => !['user', 'assistant'].includes(key)))) throw new HttpError(400, '双方原文格式无效');
+    const sources = {};
+    for (const speaker of ['user', 'assistant']) sources[speaker] = body.sources?.[speaker] === undefined
+      ? saved?.[speaker === 'user' ? 'user_text' : 'assistant_text']
+      : string(body.sources[speaker], speaker, limits.turnText, true);
+    const evidence = body.evidence.map(entry => {
+      if (!entry || !['user', 'assistant'].includes(entry.speaker)) throw new HttpError(400, '证据来源需要 user 或 assistant');
+      const quote = string(entry.quote, 'quote', 2000), source = sources[entry.speaker];
+      if (!source || !source.includes(quote) || (saved && !saved[entry.speaker === 'user' ? 'user_text' : 'assistant_text'].includes(quote))) {
+        throw new HttpError(400, '原句证据必须逐字出现在对应发言方的原文中');
+      }
+      if (body.origin === 'dsh-extracted' && !evidenceInScope(scope, source, quote)) throw new HttpError(400, '这段引文属于假设、剧情或当前模式之外的资料');
+      return { speaker: entry.speaker, quote, status: 'verified', sourceHash: createHash('sha256').update(source).digest('hex') };
+    });
+    return { evidence };
+  }
+  const quote = string(body.evidence, 'evidence', limits.turnText);
+  const source = body.sourceText === undefined ? saved?.user_text : string(body.sourceText, 'sourceText', limits.turnText);
+  if (!source || !source.includes(quote)) throw new HttpError(400, '原句证据必须逐字出现在用户原文中');
+  if (saved && !saved.user_text.includes(quote)) throw new HttpError(400, '原句证据与该回合已保存的用户原文不符');
+  if (body.origin === 'dsh-extracted' && !evidenceInScope(scope, source, quote)) throw new HttpError(400, '这段引文属于假设、剧情或当前模式之外的资料');
+  return { evidence: { quote, status: 'verified', sourceHash: createHash('sha256').update(source).digest('hex') } };
+}
+
+function send(response, status, body) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  response.end(JSON.stringify(body));
+}
+
+async function readJson(request, limit = maxBodyBytes) {
+  if (!request.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+    throw new HttpError(415, 'Content-Type 需要 application/json');
+  }
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    length += chunk.length;
+    if (length > limit) {
+      request.resume();
+      throw new HttpError(413, '请求体过大');
+    }
+    chunks.push(chunk);
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('object required');
+    return data;
+  } catch {
+    throw new HttpError(400, '请求体需要 JSON 对象');
+  }
+}
+
+function civilDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
+function recordResult(response, result) {
+  if (result.conflict) throw new HttpError(409, '请求 ID 已用于另一份内容');
+  if (result.precondition) throw new HttpError(409, '记忆或候选已更新，请刷新后重试');
+  if (result.missing) throw new HttpError(404, '未找到可用的记忆或版本');
+  send(response, 200, result);
+}
+
+const config = loadConfig();
+const program = await readProgramBuild();
+process.umask(0o077);
+await mkdir(config.dataDir, { recursive: true });
+await mkdir(config.archiveDir, { recursive: true });
+const pools = await openMemoryPools(config);
+const { store, index, health } = pools.get();
+const authorized = Buffer.from(`Bearer ${config.token}`);
+let backupActive = false;
+const archiveWrites = new Map();
+
+async function deliverBackup(request, response) {
+  const { category = 'all', dshConfig = null } = await readJson(request);
+  if (!backupCategories.has(category)) throw new HttpError(400, '备份类别无效');
+  if ((category === 'dsh' && dshConfig === null) || (dshConfig !== null && (typeof dshConfig !== 'object' || Array.isArray(dshConfig)
+      || dshConfig.token !== config.token || !Array.isArray(dshConfig.sessionIds)))) {
+    throw new HttpError(400, 'DSH 配置与当前记忆服务不匹配');
+  }
+  if (backupActive) throw new HttpError(409, '已有备份正在生成，请稍后重试');
+  const abort = new AbortController();
+  response.once('close', () => { if (!response.writableEnded) abort.abort(); });
+  if (response.destroyed) abort.abort();
+  backupActive = true;
+  let backup;
+  try {
+    await pools.settled();
+    await Promise.allSettled(archiveWrites.values());
+    backup = await createBackup({ config, store, index, pools: pools.all(), category, dshConfig, signal: abort.signal });
+    response.writeHead(200, {
+      'Content-Type': 'application/zip', 'Content-Length': backup.size, 'Cache-Control': 'no-store',
+      'X-Fish-Backup-Category': category,
+      'X-Fish-Backup-Sha256': backup.sha256, 'X-Fish-Backup-Dimensions': String(config.dimensions),
+    });
+    await pipeline(createReadStream(backup.path), response, { signal: abort.signal });
+  } catch (err) {
+    if (abort.signal.aborted) return;
+    if (err instanceof BackupError) throw new HttpError(503, err.message);
+    throw err;
+  } finally {
+    backupActive = false;
+    await backup?.cleanup();
+  }
+}
+
+async function archiveConversationPage(request, response, config, index, scope) {
+  if (scope.mode !== 'real') throw new HttpError(400, '会话归档使用现实历史范围');
+  if (!config.embedUrl) throw new HttpError(503, '当前记忆池未配置嵌入器');
+  const { conversationId, checksum, page, day, markdown } = await readJson(request);
+  if (typeof conversationId !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(conversationId) ||
+      typeof checksum !== 'string' || !/^[\da-f]{64}$/.test(checksum) ||
+      !Number.isSafeInteger(page) || page < 0 || typeof day !== 'string' || !civilDate(day) ||
+      typeof markdown !== 'string' || !markdown.length || Array.from(markdown).length > conversationPageChars) {
+    throw new HttpError(400, '会话归档页格式无效');
+  }
+  const folder = join(archiveFolder(config, scope), 'conversations', conversationId, checksum);
+  const file = join(folder, `${day}-${String(page + 1).padStart(6, '0')}.md`);
+  if (backupActive || archiveWrites.has(file)) throw new HttpError(409, '归档页或备份正在处理，请稍后重试');
+  const controller = new AbortController();
+  response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+  const operation = (async () => {
+    const previous = await readFile(file, 'utf8').catch(err => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (previous !== null && previous !== markdown) throw new HttpError(409, '这份归档页已用于另一份内容');
+    if (response.destroyed) controller.abort();
+    const sourcePath = relative(config.archiveDir, file).split(sep).join('/');
+    const documentId = historyId('archive', 'real', sourcePath);
+    let chunks;
+    try {
+      chunks = await index.archivePage({ conversationId, checksum, page, sourcePath, documentId, markdown }, controller.signal);
+    } catch {
+      throw new HttpError(503, '嵌入器或 Qdrant 未确认保存');
+    }
+    if (previous === null) {
+      await mkdir(folder, { recursive: true });
+      const temp = join(folder, `.${randomUUID()}.tmp`);
+      try {
+        await writeFile(temp, markdown, { flag: 'wx', flush: true });
+        await rename(temp, file);
+      } finally { await rm(temp, { force: true }); }
+    }
+    index.markArchiveSaved({ documentId, sourcePath, contentHash: historyId(markdown), checksum, conversationId, page }, chunks);
+    return chunks;
+  })();
+  archiveWrites.set(file, operation);
+  try {
+    const chunks = await operation;
+    if (!response.destroyed) return send(response, 200, { checksum, page, chunks, scope, pool: config.companion });
+  } finally { archiveWrites.delete(file); }
+}
+
+async function route(request, response) {
+  const { pathname, searchParams } = new URL(request.url, 'http://localhost');
+  const method = request.method;
+  if (pathname === '/healthz' && method === 'GET') {
+    const healthStatus = searchParams.get('storage') === '1' ? await health.storageHealth() : undefined;
+    return send(response, 200, { ok: true, storage: healthStatus });
+  }
+  const received = Buffer.from(request.headers.authorization || '');
+  if (received.length !== authorized.length || !timingSafeEqual(received, authorized)) {
+    throw new HttpError(401, '需要记忆服务令牌');
+  }
+
+  if (pathname === '/v1/pools' && method === 'GET') {
+    return send(response, 200, { primaryPool: pools.primaryName, pools: pools.list() });
+  }
+  if (pathname === '/v1/pools' && method === 'POST') {
+    const { name } = await readJson(request);
+    if (!validPoolName(name)) throw new HttpError(400, '记忆池名称需要 1–32 个小写字母、数字、下划线或连字符');
+    if (backupActive) throw new HttpError(409, '备份正在生成，请稍后添加记忆池');
+    const pool = await pools.add(name);
+    void pool.index.sync();
+    return send(response, 200, { primaryPool: pools.primaryName, pools: pools.list() });
+  }
+  if (pathname === '/v1/agent-sessions' && method === 'POST') {
+    publishAgentSessions(await readJson(request, 16 * 1024 * 1024));
+    return send(response, 200, { ok: true });
+  }
+  if (pathname === '/v1/agent-sessions' && method === 'GET') {
+    discardExpiredCatalogs();
+    const sessions = Array.from(agentCatalogs.values()).flatMap(catalog => catalog.sessions);
+    const dshConnected = agentCatalogs.has('dsh') || pools.all().some(pool => pool.health.sessionEntries().length > 0);
+    return send(response, 200, { sessions, dshConnected });
+  }
+  const pool = pools.get(request.headers['x-fish-memory-pool']);
+  if (!pool) throw new HttpError(404, '记忆池尚未创建，请在控制台添加后保存并启动');
+  return routePool(request, response, { pathname, searchParams, method, ...pool });
+}
+
+async function routePool(request, response, { pathname, searchParams, method, config, store, index, health, history }) {
+  let parsed;
+  try { parsed = request.headers['x-fish-memory-context'] ? JSON.parse(request.headers['x-fish-memory-context']) : realScope; }
+  catch { throw new HttpError(400, '记忆模式请求头需要 JSON 对象'); }
+  const scope = contextInput(parsed, true);
+  if (pathname === '/v1/conversation-archives') {
+    if (method === 'GET') return send(response, 200, {
+      enabled: Boolean(config.embedUrl) && scope.mode === 'real', pageChars: conversationPageChars, pool: config.companion,
+    });
+    if (method === 'POST') return archiveConversationPage(request, response, config, index, scope);
+  }
+  if (pathname === '/v1/contexts' && method === 'GET') {
+    const contexts = store.contexts();
+    return send(response, 200, { contexts, characterContexts: contexts.filter(context => context.characterId)
+      .map(context => ({ scope: context, names: store.roleplayNames(context), characterName: store.roleplayProfile(context.characterId)?.name })) });
+  }
+  if (pathname === '/v1/roleplay' && method === 'POST') {
+    const body = await readJson(request, 512 * 1024);
+    const sessionId = id(body.sessionId, 'sessionId');
+    if (body.action === 'import-character' || body.action === 'import-book' || body.action === 'save') {
+      let value;
+      try { value = body.action === 'import-book' ? normalizeWorldBook(body.value) : normalizeRoleplayProfile(body.value); }
+      catch (error) { throw new HttpError(400, error.message); }
+      if (body.action === 'import-book') return send(response, 200, { entries: value });
+      if (body.action === 'import-character') return send(response, 200, { profile: value });
+      const profileId = body.profileId === undefined ? randomUUID() : id(body.profileId, 'profileId');
+      if (body.profileId !== undefined && !store.roleplayProfile(profileId)) throw new HttpError(404, '这个角色已不可用');
+      return send(response, 200, { profile: store.saveRoleplayProfile(profileId, value) });
+    }
+    if (body.action === 'profile') {
+      const profile = store.roleplayProfile(id(body.profileId, 'profileId'));
+      if (!profile) throw new HttpError(404, '这个角色已不可用');
+      return send(response, 200, { profile });
+    }
+    const applied = store.sessionScope(sessionId);
+    if (body.action === 'select') {
+      const { scope: requested, names } = selectedRoleplayScope(body.scope);
+      if (requested.mode === 'roleplay' && (!requested.characterId || !store.roleplayProfile(requested.characterId))) {
+        throw new HttpError(400, '请先选择一个角色');
+      }
+      store.selectRoleplay(sessionId, requested, names);
+    } else if (body.action !== 'state') throw new HttpError(400, '角色扮演操作不受支持');
+    const selected = store.roleplaySelection(sessionId)?.scope ?? applied;
+    const revision = selected.characterId ? store.roleplayProfile(selected.characterId)?.revision : null;
+    return send(response, 200, { scope: selected, names: store.roleplayNames(selected),
+      pending: scopeKey(selected) !== scopeKey(applied) || revision !== store.appliedRoleplayRevision(sessionId),
+      profiles: store.roleplayProfiles(), contexts: store.contexts().filter(context => context.mode === 'roleplay')
+        .map(context => ({ ...context, ...store.roleplayNames(context) })) });
+  }
+  if (pathname === '/v1/session-context' && method === 'POST') {
+    const body = await readJson(request), sessionId = id(body.sessionId, 'sessionId');
+    if (body.activateRoleplay) {
+      const { generation, revision, clearSelection } = body.activateRoleplay;
+      if ((generation !== null && typeof generation !== 'string') || (revision !== null && typeof revision !== 'string')) {
+        throw new HttpError(400, '角色扮演切换版本无效');
+      }
+      const context = store.applyRoleplayScope(sessionId, contextInput(body.context), { generation, revision, clearSelection: clearSelection === true });
+      if (!context) throw new HttpError(409, '角色扮演刚刚更新，请重试');
+      return send(response, 200, { scope: context });
+    }
+    const context = body.context === undefined ? store.sessionScope(sessionId, contextInput(body.initial))
+      : store.setSessionScope(sessionId, contextInput(body.context));
+    if (body.resolveRoleplay === true) {
+      const selection = store.roleplaySelection(sessionId);
+      const characterId = (selection?.scope ?? context).characterId;
+      const profile = characterId ? store.roleplayProfile(characterId) : null;
+      if (characterId && !profile) throw new HttpError(409, '选定的角色已不可用，请重新选择');
+      return send(response, 200, { scope: context, selection, profile, appliedRevision: store.appliedRoleplayRevision(sessionId) });
+    }
+    return send(response, 200, { scope: context });
+  }
+  if (pathname === '/v1/classify' && method === 'POST') {
+    if (scope.mode !== 'legacy') throw new HttpError(400, '请在待归类视图中确认旧记忆的归属');
+    const body = await readJson(request);
+    if (body.targetScope === undefined || body.targetScope === null) throw new HttpError(400, '请明确指定旧记忆的目标范围');
+    return recordResult(response, store.classify({ requestId: id(body.requestId, 'requestId'), key: id(body.key, 'key'),
+      expectedRevision: integer(body.expectedRevision, 'expectedRevision', 1, 2147483647), targetScope: contextInput(body.targetScope) }));
+  }
+  if (pathname === '/v1/status' && method === 'GET') {
+    return send(response, 200, { companion: config.companion, program, vector: index.status(), archiveIndex: index.archiveStatus(),
+      reranker: config.rerankUrl ? config.rerankModel : null, schemaVersion: store.migration.version });
+  }
+  if (pathname === '/v1/stats' && method === 'GET') {
+    return send(response, 200, { ...store.stats(scope), history: store.history.coverage(scope) });
+  }
+  if (pathname === '/v1/memories' && method === 'GET') {
+    const kind = searchParams.get('kind') || null;
+    const status = searchParams.get('status') || 'active';
+    if ((kind && !kinds.has(kind)) || !['active', 'all', 'deleted', 'conflicts'].includes(status)) throw new HttpError(400, '记忆筛选条件无效');
+    return send(response, 200, store.list({ query: string(searchParams.get('query'), 'query', limits.query, true) || '', kind, status,
+      offset: integer(searchParams.get('offset'), 'offset', 0, 10000000, 0),
+      limit: integer(searchParams.get('limit'), 'limit', 1, 100, 25), scope }));
+  }
+  if (pathname === '/v1/memory' && method === 'GET') {
+    const detail = store.detail(id(searchParams.get('key'), 'key'), {
+      offset: integer(searchParams.get('offset'), 'offset', 0, 10000000, 0),
+      limit: integer(searchParams.get('limit'), 'limit', 1, 100, 20), scope,
+    });
+    if (!detail) throw new HttpError(404, '未找到这条记忆');
+    return send(response, 200, detail);
+  }
+  if (pathname === '/v1/recalls' && method === 'GET') return send(response, 200, { traces: store.traces(scope) });
+  if (pathname === '/v1/restore' && method === 'POST') {
+    const body = await readJson(request);
+    return recordResult(response, store.restore({ requestId: id(body.requestId, 'requestId'), key: id(body.key, 'key'),
+      revision: integer(body.revision, 'revision', 1, 2147483647),
+      expectedRevision: integer(body.expectedRevision, 'expectedRevision', 1, 2147483647), scope }));
+  }
+  if (pathname === '/v1/conflicts/resolve' && method === 'POST') {
+    const body = await readJson(request);
+    if (!['accept', 'reject'].includes(body.resolution)) throw new HttpError(400, '请选择采纳或保留原记忆');
+    return recordResult(response, store.resolveConflict({ requestId: id(body.requestId, 'requestId'),
+      conflictId: id(body.conflictId, 'conflictId'), resolution: body.resolution,
+      expectedRevision: integer(body.expectedRevision, 'expectedRevision', 1, 2147483647), scope }));
+  }
+  if (pathname === '/v1/history/search' && method === 'POST') {
+    const body = await readJson(request);
+    if (body.date !== undefined && body.date !== null && !civilDate(body.date)) throw new HttpError(400, '检索日期需要 YYYY-MM-DD');
+    if (body.kind && !['turn', 'archive'].includes(body.kind)) throw new HttpError(400, '原文类型无效');
+    return send(response, 200, await history.search({ query: string(body.query, 'query', limits.query, true) || '',
+      date: body.date || null, kind: body.kind || null, limit: integer(body.limit, 'limit', 1, 30, 10), scope,
+      cursor: string(body.cursor, 'cursor', 512, true) }));
+  }
+  if (pathname === '/v1/history/expand' && method === 'POST') {
+    const body = await readJson(request);
+    const documentId = id(body.documentId, 'documentId');
+    if (!/^[a-f0-9]{64}$/.test(documentId)) throw new HttpError(400, '原文 ID 无效');
+    return send(response, 200, await history.expand({ documentId,
+      offset: integer(body.offset, 'offset', 0, 5000000, 0), maxChars: integer(body.maxChars, 'maxChars', 100, 6000, 2500), scope }));
+  }
+  if (pathname === '/v1/overview-status' && method === 'POST') {
+    const { sessionIds = [], extractionEnabled, sessionOnly, pools: requestedPools } = await readJson(request);
+    if (!Array.isArray(sessionIds) || (extractionEnabled !== undefined && typeof extractionEnabled !== 'boolean')) {
+      throw new HttpError(400, '会话状态查询格式无效');
+    }
+    const requested = sessionIds.map(value => id(value, 'sessionId'));
+    const runtime = { program, indexes: pools.list() };
+    if (requestedPools !== undefined) {
+      if (!Array.isArray(requestedPools) || !requestedPools.every(pool => validPoolName(pool?.name) && Array.isArray(pool.sessionIds))) {
+        throw new HttpError(400, '记忆池会话绑定格式无效');
+      }
+      const bound = requestedPools.flatMap(pool => pool.sessionIds.map(value => id(value, 'sessionId')));
+      if (new Set(bound).size !== bound.length || new Set(bound).size !== new Set(requested).size
+          || bound.some(value => !requested.includes(value))) throw new HttpError(400, '记忆池会话绑定不一致');
+      const entries = requestedPools.flatMap(pool => {
+        const target = pools.get(pool.name);
+        if (target) return target.health.sessionEntries(pool.sessionIds);
+        return pool.sessionIds.map(id => ({ id, pool: pool.name, online: false, state: 'fault', extraction: null,
+          lastHeartbeatAt: null, lastError: { stage: 'missing-pool', at: null } }));
+      });
+      const lights = summarizeDSH(entries, extractionEnabled);
+      return send(response, 200, { ...runtime,
+        lights: sessionOnly === true ? lights : { ...await health.snapshot([], false), ...lights } });
+    }
+    const lights = sessionOnly === true ? health.sessionHealth(requested, extractionEnabled)
+      : await health.snapshot(requested, extractionEnabled);
+    return send(response, 200, { ...runtime, lights });
+  }
+  if (pathname === '/v1/dsh-status' && method === 'POST') {
+    const { instanceId, sessions } = await readJson(request);
+    if (!Array.isArray(sessions)) throw new HttpError(400, 'DSH 状态报告需要会话列表');
+    const entries = sessions.map(item => {
+      if (!['ready', 'fault'].includes(item?.binding)
+          || !['off', 'pending', 'starting', 'ready', 'fault'].includes(item?.extraction)) {
+        throw new HttpError(400, '会话状态无效');
+      }
+      const info = { id: id(item.id, 'sessionId'), binding: item.binding, extraction: item.extraction };
+      if (item.lastError !== undefined) {
+        if (!dshErrorStages.has(item.lastError?.stage) || !item.lastError.at) throw new HttpError(400, '会话错误状态无效');
+        info.lastError = { stage: item.lastError.stage, at: eventTime(item.lastError.at) };
+      }
+      return info;
+    });
+    if (new Set(entries.map(entry => entry.id)).size !== entries.length) throw new HttpError(400, '会话状态含重复 ID');
+    health.reportDSH(id(instanceId, 'instanceId'), entries);
+    return send(response, 200, { ok: true });
+  }
+  if (pathname === '/v1/backup' && method === 'POST') return deliverBackup(request, response);
+  if (pathname === '/v1/context' && method === 'POST') {
+    const body = await readJson(request);
+    const query = string(body.query, 'query', limits.query, true) || '';
+    return send(response, 200, await buildContext(query, config, store, index, health.reportRerank, scope,
+      body.includeArchive === true ? history : undefined));
+  }
+  if (pathname === '/v1/remember' && method === 'POST') {
+    const body = await readJson(request);
+    const kind = body.kind ?? 'fact';
+    const importance = body.importance ?? 0.5;
+    const origin = body.origin ?? 'explicit';
+    const timestamp = eventTime(body.eventAt);
+    const sessionId = id(body.sessionId, 'sessionId', true);
+    const turnId = id(body.turnId, 'turnId', true);
+    if (!kinds.has(kind)) throw new HttpError(400, 'kind 需要 fact、preference、event、open_thread 或 relationship');
+    if (typeof importance !== 'number' || !Number.isFinite(importance) || importance < 0 || importance > 1) {
+      throw new HttpError(400, 'importance 需要 0–1 的数字');
+    }
+    if (origin !== 'explicit' && (origin !== 'dsh-extracted' || !timestamp || !sessionId || !turnId)) {
+      throw new HttpError(400, '提取来源需要事件时间、会话 ID 和回合 ID');
+    }
+    const proof = evidenceInput(body, sessionId, turnId, store, scope);
+    let metadata;
+    try {
+      if (Array.isArray(proof.evidence)) metadata = groundedMetadata(kind, body.metadata, proof.evidence, scope);
+      else if (body.metadata !== undefined) metadata = memoryMetadata(kind, body.metadata);
+    } catch (error) { throw new HttpError(400, error.message); }
+    if (Array.isArray(proof.evidence) && scope.mode === 'real' && kind === 'event' && metadata.subject === 'pair'
+        && !/对话|聊天|线上|陪聊/u.test(body.text)) throw new HttpError(400, '现实共同经历需要说明是线上对话互动');
+    const factKey = id(body.key, 'key');
+    const key = origin === 'dsh-extracted' && kind === 'event' && Array.isArray(proof.evidence)
+      ? `event.${createHash('sha256').update(JSON.stringify([sessionId, turnId, factKey])).digest('hex').slice(0, 32)}` : factKey;
+    return recordResult(response, store.remember({
+      requestId: id(body.requestId, 'requestId'), key,
+      text: string(body.text, 'text', limits.fact), kind, importance, origin, eventAt: timestamp, sessionId, turnId,
+      ...proof, ...expectedRevision(body), scope, ...(metadata ? { metadata } : {}),
+    }));
+  }
+  if (pathname === '/v1/forget' && method === 'POST') {
+    const body = await readJson(request);
+    return recordResult(response, store.forget({ requestId: id(body.requestId, 'requestId'), key: id(body.key, 'key'), ...expectedRevision(body), scope }));
+  }
+  if (pathname === '/v1/turns' && method === 'POST') {
+    const body = await readJson(request);
+    for (const field of ['userTruncated', 'assistantTruncated']) {
+      if (body[field] !== undefined && typeof body[field] !== 'boolean') throw new HttpError(400, '截断标记需要布尔值');
+    }
+    return recordResult(response, store.saveTurn({
+      sessionId: id(body.sessionId, 'sessionId'), turnId: id(body.turnId, 'turnId'),
+      user: string(body.user, 'user', limits.turnText), assistant: string(body.assistant, 'assistant', limits.turnText),
+      eventAt: eventTime(body.eventAt),
+      userTruncated: body.userTruncated, assistantTruncated: body.assistantTruncated, scope,
+    }));
+  }
+  if (pathname === '/v1/turns' && method === 'GET') {
+    const turn = store.getTurn(id(searchParams.get('sessionId'), 'sessionId'),
+      id(searchParams.get('turnId'), 'turnId'), scope);
+    if (!turn) throw new HttpError(404, '未找到该回合');
+    return send(response, 200, turn);
+  }
+  const archiveDate = /^\/v1\/archives\/([^/]+)$/.exec(pathname)?.[1];
+  if (archiveDate && (method === 'GET' || method === 'PUT')) {
+    if (!civilDate(archiveDate)) throw new HttpError(400, '归档日期需要 YYYY-MM-DD');
+    const folder = archiveFolder(config, scope), file = join(folder, `${archiveDate}.md`);
+    if (method === 'GET') {
+      const markdown = await readFile(file, 'utf8').catch(err => {
+        if (err.code === 'ENOENT') throw new HttpError(404, '当天没有归档');
+        throw err;
+      });
+      return send(response, 200, { date: archiveDate, markdown });
+    }
+    if (scope.mode === 'legacy') throw new HttpError(400, '旧冷档只读，请在现实或剧情模式保存新冷档');
+    store.ensureScope(scope);
+    await mkdir(folder, { recursive: true });
+    const { markdown } = await readJson(request);
+    const temporary = join(folder, `.${randomUUID()}.tmp`);
+    const contents = string(markdown, 'markdown', limits.archive);
+    try {
+      await writeFile(temporary, `${contents}\n`, { flag: 'wx', flush: true });
+      await rename(temporary, file);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    await history.refresh();
+    return send(response, 200, { date: archiveDate, saved: true });
+  }
+  throw new HttpError(404, '未知的记忆接口');
+}
+
+const server = createServer({ headersTimeout: 10000, requestTimeout: 15000 }, (request, response) => {
+  route(request, response).catch(err => {
+    if (err instanceof HttpError || err instanceof HistoryError) return send(response, err.status, { error: err.message });
+    console.error(`[fish-memory] 请求失败 (${err.code || err.name})`);
+    if (!response.headersSent) send(response, 500, { error: '记忆服务处理失败' });
+    else response.destroy();
+  });
+});
+server.listen(config.port, config.host, () => {
+  console.log(`[fish-memory] http://${config.host}:${config.port} (${config.companion})`);
+  for (const pool of pools.all()) void pool.index.sync();
+});
+const poll = setInterval(() => { for (const pool of pools.all()) void pool.index.sync(); }, 1200);
+function shutdown() {
+  clearInterval(poll);
+  server.close(async () => {
+    await pools.close();
+  });
+}
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);

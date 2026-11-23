@@ -1,0 +1,49 @@
+services:
+  memory:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 20s
+    ports:
+      - "127.0.0.1:${FISH_MEMORY_PORT:-8787}:8787"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      FISH_MEMORY_HOST: 0.0.0.0
+      FISH_MEMORY_PORT: 8787
+      FISH_MEMORY_DATA_DIR: /data
+      FISH_MEMORY_CONFIG_DIR: /config
+      FISH_MEMORY_PUBLIC_PORT: ${FISH_MEMORY_PORT:-8787}
+      FISH_MEMORY_IDENTITY: /config/identity.md
+      FISH_MEMORY_COMPANION: ${FISH_MEMORY_COMPANION:-fish}
+      FISH_MEMORY_POOLS: ${FISH_MEMORY_POOLS:-}
+      FISH_MEMORY_TOKEN: ${FISH_MEMORY_TOKEN:?请在 .env 中设置 FISH_MEMORY_TOKEN}
+      FISH_MEMORY_QDRANT_URL: ${FISH_MEMORY_QDRANT_URL:-http://qdrant:6333}
+      FISH_MEMORY_QDRANT_KEY: ${FISH_MEMORY_QDRANT_KEY:-}
+      FISH_MEMORY_EMBED_URL: ${FISH_MEMORY_EMBED_URL:-}
+      FISH_MEMORY_EMBED_MODEL: ${FISH_MEMORY_EMBED_MODEL:-qwen3-embedding-8b}
+      FISH_MEMORY_EMBED_DIM: ${FISH_MEMORY_EMBED_DIM:-4096}
+      FISH_MEMORY_EMBED_KEY: ${FISH_MEMORY_EMBED_KEY:-}
+      FISH_MEMORY_VECTOR_TIMEOUT_MS: ${FISH_MEMORY_VECTOR_TIMEOUT_MS:-900}
+      FISH_MEMORY_VECTOR_MIN_SCORE: ${FISH_MEMORY_VECTOR_MIN_SCORE:-0.62}
+      FISH_MEMORY_VECTOR_CANDIDATE_MIN_SCORE: ${FISH_MEMORY_VECTOR_CANDIDATE_MIN_SCORE:-0.25}
+      FISH_MEMORY_LEXICAL_MIN_COVERAGE: ${FISH_MEMORY_LEXICAL_MIN_COVERAGE:-0.25}
+      FISH_MEMORY_RECALL_SCORE_MARGIN: ${FISH_MEMORY_RECALL_SCORE_MARGIN:-0.08}
+      FISH_MEMORY_RERANK_URL: ${FISH_MEMORY_RERANK_URL:-}
+      FISH_MEMORY_RERANK_MODEL: ${FISH_MEMORY_RERANK_MODEL:-}
+      FISH_MEMORY_RERANK_PROTOCOL: ${FISH_MEMORY_RERANK_PROTOCOL:-rerank}
+      FISH_MEMORY_RERANK_KEY: ${FISH_MEMORY_RERANK_KEY:-}
+      FISH_MEMORY_RERANK_TIMEOUT_MS: ${FISH_MEMORY_RERANK_TIMEOUT_MS:-8000}
+      FISH_MEMORY_RERANK_MIN_SCORE: ${FISH_MEMORY_RERANK_MIN_SCORE:-0.35}
+    volumes:
+      - memory_data:/data
+      - ./config:/config:ro
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+volumes:
+  memory_data:
+  qdrant_data:

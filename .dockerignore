@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!src/
+!src/**
+!dsh/
+!dsh/*.mjs
+!dsh/package.json
+!dsh/cordis.patch.yml

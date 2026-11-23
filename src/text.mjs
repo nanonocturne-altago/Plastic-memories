@@ -1,0 +1,30 @@
+const filler = new Set(['你好', '在吗', '早安', '晚安', '哈喽', '什么', '怎么', '记得', '关于', '一下', '以前', '那个', '这个', '我们', '你还', '还记', '请问', '能不', '可以', 'the', 'what', 'about', 'please']);
+const generic = new Set(['喜欢', '大家', '你们', '他们', '今天', '最近', '时候', '事情', '知道', '觉得', '是不是', '是否', '不是', '就是', '有没有', '有没有什么', '之前', '现在', '哪些', '多少', '怎样', '如何', '一下', '一个', '这样', '那样', '自己', '我的', '你的', '用户', '记忆', '回忆', '一下', 'really', 'something', 'anything', 'like', 'likes', 'does', 'have', 'with', 'that', 'this', 'your']);
+
+export function terms(text) {
+  const tokens = new Set();
+  for (const match of String(text).normalize('NFKC').toLowerCase().matchAll(/\p{Script=Han}+|[\p{L}\p{N}]+/gu)) {
+    const word = match[0];
+    if (/^\p{Script=Han}+$/u.test(word)) {
+      const chars = Array.from(word);
+      for (let i = 1; i < chars.length; i += 1) tokens.add(chars[i - 1] + chars[i]);
+    } else if (word.length > 1) tokens.add(word);
+  }
+  return [...tokens].filter(token => !filler.has(token));
+}
+
+// Keep the persisted tokenizer stable. Admission uses a separate, deliberately small
+// stop list so a shared conversational word cannot nominate an unrelated fact.
+export function recallTerms(text) {
+  return terms(text).filter(term => !generic.has(term) && !/^[的了呢吗呀啊吧]|[的了呢吗呀啊吧]$/u.test(term));
+}
+
+export const digest = value => value.trim().replace(/[。！？!?，,；;]+$/u, '');
+export const ftsQuery = tokens => tokens.slice(0, 32).map(token => `"${token.replaceAll('"', '""')}"`).join(' OR ');
+export const literalLike = text => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
+
+export function similarMemory(a, b) {
+  // Collapse punctuation/spacing copies only. Similar sentences can carry different
+  // names, numbers or negation; display deduplication must not conceal those facts.
+  return a.kind === b.kind && digest(a.text) === digest(b.text);
+}

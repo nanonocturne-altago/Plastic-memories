@@ -1,0 +1,389 @@
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { backupCategories, fileSha256 } from './backup.mjs';
+import { restoreBackup } from './restore-backup.mjs';
+import { readSystemResources } from './resources.mjs';
+import { findLocalSession, readLocalDshSessions } from './stage-sessions.mjs';
+import { projectDirectory, readConsoleState, readServiceSettings, saveConsoleState } from './console-state.mjs';
+import { requestViewer } from './viewer.mjs';
+
+const assets = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'],
+  '/pools.js': ['pools.js', 'text/javascript; charset=utf-8'],
+  '/memories.js': ['memories.js', 'text/javascript; charset=utf-8'],
+};
+const bind = '127.0.0.1';
+const port = Number(process.env.FISH_MEMORY_SETUP_PORT || 0);
+const localHosts = new Set(['127.0.0.1', '[::1]', 'localhost']);
+
+async function readObject(req, limit) {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('请提交 JSON');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) {
+      req.resume();
+      throw new Error('请求过大');
+    }
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+async function models(req) {
+  const { base, key = '', health, model, configured } = await readObject(req, 12 * 1024);
+  if (typeof base !== 'string' || Buffer.byteLength(base) > 2048) throw new Error('模型服务地址无效。');
+  const url = new URL(base);
+  if (!['http:', 'https:'].includes(url.protocol) || (configured !== true && !localHosts.has(url.hostname))
+      || url.username || url.password || url.search || url.hash) {
+    throw new Error('模型服务地址无效。');
+  }
+  if (typeof key !== 'string' || Buffer.byteLength(key) > 4096 || /[\r\n]/.test(key)) {
+    throw new Error('请输入有效的 API Key。');
+  }
+  const headers = key ? { authorization: `Bearer ${key}` } : {};
+  const options = { headers, cache: 'no-store', redirect: 'error',
+    signal: AbortSignal.timeout(model === undefined ? 2500 : 4000) };
+  let endpoint = health === true ? '/health' : '/models';
+  if (model !== undefined) {
+    if (typeof model !== 'string' || !model.trim() || Buffer.byteLength(model) > 2048) {
+      throw new Error('模型 ID 无效。');
+    }
+    endpoint = '/embeddings';
+    headers['content-type'] = 'application/json';
+    options.method = 'POST';
+    options.body = JSON.stringify({ model, input: 'Agent -buddy 维度检测' });
+  }
+  const result = await fetch(url.href.replace(/\/+$/, '') + endpoint, options);
+  const code = result.status;
+  const limit = model === undefined ? 1_048_576 : 4_194_304;
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of result.body ?? []) {
+      size += chunk.byteLength;
+      if (size >= limit) return { code, body: {} };
+      chunks.push(chunk);
+    }
+    return { code, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
+  } catch {
+    return { code, body: {} };
+  }
+}
+
+async function readInstalledDsh() {
+  const path = process.env.FISH_MEMORY_DSH_CONFIG
+    || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'fish-buddy-memory.json');
+  try {
+    const config = JSON.parse(await readFile(path, 'utf8'));
+    if (config && typeof config === 'object' && !Array.isArray(config)) return config;
+    throw new Error('invalid config');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error('已保存的 DSH 配置无法读取。');
+    return null;
+  }
+}
+
+async function consoleConnection(payload) {
+  if (payload.useInstalled) {
+    const installed = await readInstalledDsh();
+    if (installed) return installed;
+    const env = await readServiceSettings(process.env.FISH_MEMORY_SETUP_DIR);
+    if (env.FISH_MEMORY_TOKEN) return { serviceUrl: `http://127.0.0.1:${env.FISH_MEMORY_PORT || 8787}`, token: env.FISH_MEMORY_TOKEN };
+  }
+  return payload.dshConfig;
+}
+
+async function readAgentCatalog(config) {
+  const endpoint = serviceEndpoint(config, '/v1/agent-sessions');
+  const response = await fetch(endpoint, { redirect: 'error', signal: AbortSignal.timeout(3500),
+    headers: { authorization: 'Bearer ' + config.token } });
+  if (response.status === 404) return { sessions: [], dshConnected: false };
+  if (response.status === 401) throw new Error('记忆服务令牌无效。');
+  if (!response.ok) throw new Error('无法读取 Agent 会话目录。请检查记忆服务。');
+  const result = await response.json();
+  if (!Array.isArray(result.sessions)) throw new Error('记忆服务返回了无效的会话目录。');
+  return result;
+}
+
+async function localSessions(payload) {
+  const config = await consoleConnection(payload);
+  const catalog = await readAgentCatalog(config);
+  const installed = await readInstalledDsh();
+  const pairedDsh = installed?.token === config.token
+    && serviceEndpoint(installed, '/v1/agent-sessions') === serviceEndpoint(config, '/v1/agent-sessions');
+  const dsh = pairedDsh || catalog.dshConnected === true ? await readLocalDshSessions() : [];
+  return [...dsh, ...catalog.sessions];
+}
+
+function serviceEndpoint(config, path) {
+  let url;
+  try { url = new URL(config?.serviceUrl || ''); }
+  catch { throw new Error('请填写正在运行的 Agent -buddy 服务地址和令牌。'); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
+      || typeof config?.token !== 'string' || !/^[\x21-\x7e]{24,256}$/.test(config.token)) {
+    throw new Error('请填写正在运行的 Agent -buddy 服务地址和令牌。');
+  }
+  return url.href.replace(/\/+$/, '') + path;
+}
+
+async function memoryHealth(port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { state: 'off', detail: '请设置有效的服务端口。' };
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/healthz?storage=1`, {
+      redirect: 'error', signal: AbortSignal.timeout(2500),
+    });
+    const body = await response.json().catch(() => null);
+    if (response.ok && body?.ok === true) {
+      if (['ready', 'starting', 'fault'].includes(body.storage?.state)) return body.storage;
+      return { state: 'off', detail: '记忆服务已响应，更新服务后可检查 Qdrant 状态。' };
+    }
+  } catch {
+    return { state: 'fault', retryable: true, detail: '无法连接本机记忆服务，请检查服务端口和运行状态。' };
+  }
+  return { state: 'fault', detail: '无法连接本机记忆服务，请检查服务端口和运行状态。' };
+}
+
+async function sessionOverviewStatus(payload) {
+  let installed;
+  try { installed = payload.useInstalled ? await readInstalledDsh() : null; }
+  catch (err) { return { configured: true, state: 'fault', detail: err.message }; }
+  const config = installed ?? (payload.useDraft ? payload.dshConfig : null);
+  if (!config) return { configured: false };
+  const sessionIds = Array.isArray(config.sessionIds) ? config.sessionIds : [];
+  const extractionEnabled = config.extraction?.enabled !== false;
+  const info = { configured: true, usingInstalled: Boolean(installed), sessionsConfigured: sessionIds.length > 0,
+    extractionEnabled, extractionConfigured: sessionIds.length > 0 && extractionEnabled };
+  let target;
+  try { target = serviceEndpoint(config, '/v1/overview-status'); }
+  catch (err) { return { ...info, state: 'fault', detail: err.message }; }
+  try {
+    const response = await fetch(target, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3300),
+      headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + config.token },
+      body: JSON.stringify({ sessionIds, pools: config.pools, extractionEnabled, sessionOnly: true }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok && body.lights) return { ...info, lights: body.lights, program: body.program, indexes: body.indexes };
+    if (response.status === 503 && body.state === 'starting') {
+      return { ...info, state: 'starting', detail: '记忆服务正在启动。' };
+    }
+    const detail = {
+      400: '记忆服务或 DSH 会话配置无效。',
+      401: '记忆服务令牌无效。',
+      403: '记忆服务拒绝访问。',
+      404: '记忆服务需要更新以提供运行状态。',
+    }[response.status] || '记忆服务返回异常响应。';
+    return { ...info, state: 'fault', retryable: [502, 503, 504].includes(response.status), detail };
+  } catch {
+    return { ...info, state: 'fault', retryable: true, detail: '无法连接记忆服务或请求超时。' };
+  }
+}
+
+async function backupConnection(req) {
+  const draft = await readObject(req, 72 * 1024);
+  const category = draft.category ?? 'all';
+  if (!backupCategories.has(category)) throw new Error('备份类别无效。');
+  const installed = draft.useInstalled ? await readInstalledDsh() : null;
+  const config = installed ?? draft.dshConfig;
+  if (!Array.isArray(config?.sessionIds)) throw new Error('请填写正在运行的 Agent -buddy 服务地址和令牌。');
+  return { config, category, target: serviceEndpoint(config, '/v1/backup') };
+}
+
+async function backup(req, res) {
+  const { config, category, target } = await backupConnection(req);
+  const abort = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+  if (res.destroyed) abort.abort();
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(60 * 60 * 1000)]);
+  let response;
+  try {
+    response = await fetch(target, {
+      method: 'POST', redirect: 'error', signal,
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + config.token },
+      body: JSON.stringify({ category, dshConfig: ['all', 'dsh'].includes(category) ? config : null }),
+    });
+  } catch {
+    throw new Error('无法连接记忆服务。请确认服务已启动，并核对地址和令牌。');
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(typeof body.error === 'string' ? body.error : '记忆服务未能生成备份。');
+  }
+  const digest = response.headers.get('X-Fish-Backup-Sha256');
+  const dimensions = response.headers.get('X-Fish-Backup-Dimensions');
+  if ((response.headers.get('X-Fish-Backup-Category') ?? 'all') !== category) {
+    await response.body?.cancel();
+    throw new Error('请更新记忆服务后再按类别备份。');
+  }
+  if (!response.body || !/^[a-f0-9]{64}$/.test(digest || '') || !/^\d{1,5}$/.test(dimensions || '')) {
+    await response.body?.cancel();
+    throw new Error('备份校验信息缺失。请更新记忆服务。');
+  }
+  const directory = await mkdtemp(join(tmpdir(), 'fish-memory-setup-'));
+  const file = join(directory, 'backup.zip');
+  try {
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
+    if (await fileSha256(file, signal) !== digest) throw new Error('备份文件校验失败。');
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'X-Fish-Backup-Dimensions': dimensions });
+    await pipeline(createReadStream(file), res, { signal });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+async function restore(req, res) {
+  if (req.headers['content-type'] !== 'application/zip') throw new Error('请选择 Agent -buddy 备份 ZIP。');
+  const abort = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(60 * 60 * 1000)]);
+  const temporary = await mkdtemp(join(tmpdir(), 'fish-memory-restore-upload-'));
+  const file = join(temporary, 'backup.zip');
+  try {
+    await pipeline(req, createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
+    const parent = join(process.env.FISH_MEMORY_SETUP_DIR || projectDirectory, 'restored-backups');
+    return await restoreBackup(file, parent, { signal });
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+}
+
+const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, async (req, res) => {
+  res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store');
+  const host = `${bind}:${server.address().port}`;
+  if (req.headers.host !== host) return res.writeHead(403).end();
+  if (req.method === 'GET' && req.url === '/api/resources') {
+    const site = req.headers['sec-fetch-site'];
+    if (site && site !== 'same-origin' && site !== 'none') return res.writeHead(403).end();
+    try {
+      const sample = await readSystemResources();
+      return res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(sample));
+    } catch {
+      return res.writeHead(503).end();
+    }
+  }
+  if (req.method === 'GET' && Object.hasOwn(assets, req.url)) {
+    const [file, type] = assets[req.url];
+    try {
+      const body = await readFile(new URL(`../setup/${file}`, import.meta.url));
+      return res.writeHead(200, { 'Content-Type': type }).end(body);
+    } catch {
+      return res.writeHead(404).end();
+    }
+  }
+  if (req.method === 'POST' && req.url === '/api/console-state') {
+    if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const payload = await readObject(req, 512 * 1024);
+      if (payload.state) return res.end(JSON.stringify({ state: await saveConsoleState(payload.state, process.env.FISH_MEMORY_SETUP_DIR) }));
+      return res.end(JSON.stringify({ state: await readConsoleState(process.env.FISH_MEMORY_SETUP_DIR), connection: await consoleConnection({ useInstalled: true }) }));
+    } catch (error) {
+      return res.writeHead(400).end(JSON.stringify({ error: error.message || '无法保存记忆池设置。' }));
+    }
+  }
+  if (req.method === 'POST' && req.url === '/api/memory-pools') {
+    if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const payload = await readObject(req, 12 * 1024);
+      const config = await consoleConnection(payload);
+      const response = await fetch(serviceEndpoint(config, '/v1/pools'), {
+        method: payload.name === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${config.token}` },
+        body: payload.name === undefined ? undefined : JSON.stringify({ name: payload.name }),
+      });
+      return res.writeHead(response.status).end(await response.text());
+    } catch {
+      return res.writeHead(502).end(JSON.stringify({ error: '无法读取记忆池。请检查记忆服务的运行状态、地址和令牌。' }));
+    }
+  }
+  if (req.method === 'POST' && req.url === '/api/models') {
+    if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const result = await models(req);
+      return res.end(JSON.stringify(result));
+    } catch {
+      return res.writeHead(400).end(JSON.stringify({ error: '无法读取模型服务。请核对地址、运行状态和密钥。' }));
+    }
+  }
+  if (req.method === 'POST' && req.url === '/api/lookup-session') {
+    if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const payload = await readObject(req, 12 * 1024);
+      const sessionId = payload.sessionId;
+      if (typeof sessionId === 'string' && sessionId.startsWith('agent:')) {
+        const { sessions } = await readAgentCatalog(await consoleConnection(payload));
+        const session = sessions.find(row => row.sessionId === sessionId);
+        if (!session) throw new Error('未找到这个 Agent 会话。请重新读取会话列表。');
+        return res.end(JSON.stringify({ session }));
+      }
+      return res.end(JSON.stringify({ session: await findLocalSession(sessionId) }));
+    } catch (error) {
+      return res.writeHead(400).end(JSON.stringify({ error: error.message || '无法读取会话。' }));
+    }
+  }
+  if (req.method === 'POST' && ['/api/local-sessions', '/api/stage-sessions'].includes(req.url)) {
+    if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const payload = await readObject(req, 12 * 1024);
+      return res.end(JSON.stringify({ sessions: await localSessions(payload) }));
+    } catch (error) {
+      const message = error instanceof TypeError || error.code ? '无法读取本机会话。请检查记忆服务和会话目录。' : error.message;
+      return res.writeHead(502).end(JSON.stringify({ error: message }));
+    }
+  }
+  if (req.method === 'POST' && req.url === '/api/backup') {
+    if (req.headers.origin !== 'http://' + host) return res.writeHead(403).end();
+    try { return await backup(req, res); }
+    catch (err) {
+      if (res.destroyed) return;
+      if (res.headersSent) return res.destroy();
+      return res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify({ error: err.message || '未能完成备份。' }));
+    }
+  }
+  if (req.method === 'POST' && req.url === '/api/restore-backup') {
+    if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try { return res.end(JSON.stringify(await restore(req, res))); }
+    catch (err) {
+      if (res.destroyed) return;
+      return res.writeHead(400).end(JSON.stringify({ error: err.message || '未能恢复备份。' }));
+    }
+  }
+  if (req.method === 'POST' && req.url === '/api/memory') {
+    if (req.headers.origin !== 'http://' + host) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const payload = await readObject(req, 32 * 1024);
+      const installed = payload.useInstalled ? await readInstalledDsh() : null;
+      const result = await requestViewer({ ...(installed ?? payload.dshConfig), pool: payload.pool }, payload.operation, payload.args, serviceEndpoint);
+      return res.end(JSON.stringify(result));
+    } catch (err) {
+      return res.writeHead(err.status || 502).end(JSON.stringify({ error: err.message || '无法读取记忆服务。' }));
+    }
+  }
+  if (req.method === 'POST' && req.url === '/api/overview-status') {
+    if (req.headers.origin !== 'http://' + host) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const payload = await readObject(req, 72 * 1024);
+      const [memory, sessions] = await Promise.all([memoryHealth(payload.memoryPort), sessionOverviewStatus(payload)]);
+      return res.end(JSON.stringify({ ...sessions, memory }));
+    } catch {
+      return res.writeHead(400).end(JSON.stringify({ error: '无法读取状态查询。' }));
+    }
+  }
+  return res.writeHead(404).end();
+});
+server.listen(port, bind, () => console.log(`Agent -buddy 配置界面 http://${bind}:${server.address().port}/`));

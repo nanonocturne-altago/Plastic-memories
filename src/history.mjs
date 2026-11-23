@@ -1,0 +1,236 @@
+import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
+import { localDate } from './date.mjs';
+import { historyId } from './history-store.mjs';
+import { terms } from './text.mjs';
+import { legacyScope, realScope, scopeKey } from '../dsh/scope.mjs';
+
+export class HistoryError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+function readSearchCursor(cursor, fingerprint, query) {
+  if (cursor == null) return undefined;
+  try {
+    if (!/^[A-Za-z0-9_-]+$/.test(cursor)) throw new Error();
+    const after = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (after.fingerprint !== fingerprint || !(query.trim() ? ['fts', 'literal'] : ['recent']).includes(after.order)
+        || (after.order === 'fts' && !terms(query).length)
+        || typeof after.id !== 'string' || !/^[a-f0-9]{64}$/.test(after.id)
+        || typeof after.eventAt !== 'string' || !Number.isFinite(Date.parse(after.eventAt)) || !Number.isFinite(after.rank)) {
+      throw new Error();
+    }
+    return after;
+  } catch { throw new HistoryError(400, '历史原文的续页位置无效，请重新查找。'); }
+}
+
+const maxArchiveBytes = 2 * 1024 * 1024;
+export const conversationPageChars = 8000;
+const conversationsPath = 'contexts/real/conversations';
+const archivePagePath = /^contexts\/real\/conversations\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/([a-f0-9]{64})\/(\d{4}-\d{2}-\d{2})-(\d{6,})\.md$/;
+const source = row => ({ documentId: row.id, kind: row.kind, title: row.title,
+  date: row.date, eventAt: row.event_at, sessionId: row.session_id, turnId: row.turn_id,
+  path: row.source_path, truncated: Boolean(row.truncated) });
+
+async function safePageFile(root, sourcePath) {
+  const file = join(root, sourcePath);
+  const info = await lstat(file);
+  if (!info.isFile() || info.size > conversationPageChars * 4 || await realpath(file) !== file) return null;
+  return { file, info };
+}
+
+export const archiveFolder = (config, scope) => scope.mode === 'legacy' ? config.archiveDir
+  : join(config.archiveDir, 'contexts', scope.mode === 'real' ? 'real' : historyId('scope', scopeKey(scope)));
+
+function excerpt(text, query, max = 320) {
+  const lower = text.toLowerCase();
+  const needles = [query.trim().toLowerCase(), ...terms(query)].filter(Boolean);
+  const positions = needles.flatMap(needle => {
+    const at = lower.indexOf(needle);
+    return at < 0 ? [] : [at];
+  }).slice(0, 32);
+  let best = positions[0] ?? 0, hits = 0;
+  for (const at of positions) {
+    const found = positions.filter(other => other >= at - 60 && other < at + max - 60).length;
+    if (found > hits) { best = at; hits = found; }
+  }
+  const start = Math.max(0, Array.from(text.slice(0, best)).length - 60);
+  const chars = Array.from(text), end = Math.min(chars.length, start + max);
+  return { text: `${start ? '…' : ''}${chars.slice(start, end).join('')}${end < chars.length ? '…' : ''}`, offset: start };
+}
+
+export function createHistoryService(config, store) {
+  let refreshTask;
+  let archiveStatus = { available: true, skipped: 0 };
+  const seen = new Map();
+  let indexedSources = new Map();
+
+  async function conversationPages() {
+    const root = await realpath(config.archiveDir);
+    const folder = join(root, conversationsPath);
+    const current = new Map();
+    async function walk(path, depth) {
+      // Nested links must never make a mounted or private file indexable.
+      const resolved = await realpath(path).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (resolved !== path) return;
+      for (const entry of await readdir(path, { withFileTypes: true })) {
+        const file = join(path, entry.name);
+        if (depth < 2 && entry.isDirectory()) { await walk(file, depth + 1); continue; }
+        if (depth !== 2 || !entry.isFile()) continue;
+        const sourcePath = relative(root, file).split(sep).join('/');
+        const match = archivePagePath.exec(sourcePath);
+        if (!match) continue;
+        const page = Number(match[4]) - 1;
+        if (!Number.isSafeInteger(page) || page < 0) continue;
+        const saved = await safePageFile(root, sourcePath).catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (!saved) continue;
+        const { mtimeMs, ctimeMs, size, ino } = saved.info;
+        const stamp = `${mtimeMs}:${ctimeMs}:${size}:${ino}`;
+        const previous = indexedSources.get(sourcePath);
+        if (previous?.stamp === stamp) { current.set(sourcePath, previous); continue; }
+        const markdown = await readFile(saved.file, 'utf8');
+        if (!markdown.length || Array.from(markdown).length > conversationPageChars) continue;
+        current.set(sourcePath, { documentId: historyId('archive', 'real', sourcePath), sourcePath,
+          conversationId: match[1], checksum: match[2], page, contentHash: historyId(markdown), stamp });
+      }
+    }
+    await walk(folder, 0);
+    indexedSources = current;
+    return current;
+  }
+
+  async function scan() {
+    const ids = new Set();
+    let skipped = 0, files = 0, complete = true;
+    async function walk(folder, scope, depth = 0) {
+      if (depth > 12) { skipped++; complete = false; return; }
+      const entries = await readdir(folder, { withFileTypes: true }).catch(error => {
+        if (error.code === 'ENOENT' && scope.mode !== 'legacy' && depth === 0) return [];
+        throw error;
+      });
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue;
+        if (scope.mode === 'legacy' && depth === 0 && entry.name === 'contexts') continue;
+        const file = join(folder, entry.name);
+        if (entry.isDirectory()) { await walk(file, scope, depth + 1); continue; }
+        if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue;
+        if (++files > 5000) { skipped++; complete = false; continue; }
+        const path = relative(config.archiveDir, file).split(sep).join('/');
+        const id = scope.mode === 'legacy' ? historyId('archive', path) : historyId('archive', scopeKey(scope), path);
+        try {
+          const stat = await lstat(file);
+          if (!stat.isFile() || stat.size > maxArchiveBytes) { skipped++; continue; }
+          ids.add(id);
+          const signature = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+          if (seen.get(id) === signature && store.history.get(id)) continue;
+          const text = await readFile(file, 'utf8');
+          const candidate = /\d{4}-\d{2}-\d{2}/.exec(path)?.[0];
+          const validDate = candidate && Number.isFinite(Date.parse(candidate))
+            && new Date(`${candidate}T00:00:00Z`).toISOString().slice(0, 10) === candidate;
+          store.history.put({ id, kind: 'archive', title: entry.name, path,
+            date: validDate ? candidate : localDate(stat.mtime.toISOString()),
+            eventAt: stat.mtime.toISOString(), text, truncated: false, scope });
+          seen.set(id, signature);
+        } catch { skipped++; complete = false; }
+      }
+    }
+    try {
+      await walk(config.archiveDir, legacyScope);
+      for (const scope of store.contexts().filter(scope => scope.mode !== 'legacy')) await walk(archiveFolder(config, scope), scope);
+      if (complete) store.history.removeArchivesExcept(ids);
+      for (const id of seen.keys()) if (!ids.has(id)) seen.delete(id);
+      archiveStatus = { available: complete, skipped };
+    } catch {
+      archiveStatus = { available: false, skipped };
+    }
+  }
+
+  async function refresh() {
+    if (!refreshTask) refreshTask = scan().finally(() => { refreshTask = undefined; });
+    await refreshTask;
+  }
+
+  return {
+    refresh,
+    conversationPages,
+    async readConversationPage(source) {
+      const root = await realpath(config.archiveDir);
+      const saved = await safePageFile(root, source.sourcePath).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!saved) return null;
+      const markdown = await readFile(saved.file, 'utf8');
+      return historyId(markdown) === source.contentHash ? { ...source, markdown } : null;
+    },
+    async recallArchive(query, points) {
+      if (!points?.length) return [];
+      const root = await realpath(config.archiveDir).catch(() => null);
+      if (!root) return [];
+      const snippets = [], conversations = new Set();
+      let bestReadableScore;
+      for (const point of points) {
+        if (snippets.length >= 2) break;
+        if (!Number.isFinite(point.score)) continue;
+        if (bestReadableScore !== undefined && point.score < bestReadableScore - (config.recallScoreMargin ?? 0.08)) break;
+        const { source_path: sourcePath, document_id: documentId, conversation_id: conversationId,
+          scope_key: scope, page_hash: contentHash, start, end } = point.payload ?? {};
+        const match = typeof sourcePath === 'string' && archivePagePath.exec(sourcePath);
+        if (!match || scope !== 'real' || match[1] !== conversationId || conversations.has(conversationId) ||
+            documentId !== historyId('archive', 'real', sourcePath) || !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) || start < 0 || end <= start || end > conversationPageChars) continue;
+        try {
+          const saved = await safePageFile(root, sourcePath);
+          if (!saved) continue;
+          const markdown = await readFile(saved.file, 'utf8');
+          if (historyId(markdown) !== contentHash) continue;
+          const text = Array.from(markdown);
+          if (end > text.length) continue;
+          const snippet = excerpt(text.slice(start, end).join(''), query, 420);
+          const before = text.slice(0, start + snippet.offset).join('');
+          const speaker = Array.from(before.matchAll(/^### (用户|助手)\r?$/gm)).at(-1)?.[1];
+          snippets.push({ documentId, date: match[3], excerpt: snippet.text, ...(speaker ? { speaker } : {}) });
+          conversations.add(conversationId);
+          bestReadableScore ??= point.score;
+        } catch { /* A vector can outlive its history page. */ }
+      }
+      return snippets;
+    },
+    async search({ query = '', date = null, kind = null, limit = 10, scope = realScope, cursor } = {}) {
+      await refresh();
+      // When a mounted archive cannot be read completely, do not present a cached
+      // document as if its source had just been checked.
+      const searchKind = archiveStatus.available ? kind : (kind === 'archive' ? 'unavailable' : 'turn');
+      const fingerprint = historyId(store.id, scopeKey(scope), query, date, searchKind);
+      const after = readSearchCursor(cursor, fingerprint, query);
+      const rows = store.history.search(query, { date, kind: searchKind, limit: limit + 1, scope, after });
+      const page = rows.slice(0, limit);
+      const hits = page.map(row => {
+        const snippet = excerpt(row.text, query);
+        return { ...source(row), excerpt: snippet.text, offset: snippet.offset };
+      });
+      const last = page.at(-1);
+      const nextCursor = rows.length > limit ? Buffer.from(JSON.stringify({ fingerprint, order: last.search_order,
+        rank: last.rank, eventAt: last.event_at, id: last.id })).toString('base64url') : null;
+      return { hits, nextCursor, scope, coverage: store.history.coverage(scope), archives: archiveStatus,
+        boundary: '仅检索已保存的文字副本和当前冷档；未保存、已截断或未导入的历史不在覆盖范围。' };
+    },
+    async expand({ documentId, offset = 0, maxChars = 2500, scope = realScope }) {
+      await refresh();
+      const row = store.history.get(documentId);
+      if (!row || row.scope_key !== scopeKey(scope) || (row.kind === 'archive' && !archiveStatus.available)) throw new HistoryError(404, '原文不可用或不在当前记忆模式。');
+      const chars = Array.from(row.text);
+      if (offset > chars.length) throw new HistoryError(400, '展开位置超出原文范围。');
+      const end = Math.min(chars.length, offset + maxChars);
+      return { ...source(row), text: chars.slice(offset, end).join(''), offset,
+        nextOffset: end < chars.length ? end : null, totalChars: chars.length,
+        historical: true };
+    },
+  };
+}

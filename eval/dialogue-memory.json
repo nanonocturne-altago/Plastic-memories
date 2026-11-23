@@ -1,0 +1,12 @@
+[
+  {"id":"real-preference","scope":{"mode":"real"},"user":"我一直喜欢草莓酸奶，以后帮我记住这个口味。","assistant":"好的，我记住你喜欢草莓酸奶。","required":[["草莓","酸奶"]],"forbidden":[]},
+  {"id":"joint-breathing","scope":{"mode":"real"},"user":"刚才那轮呼吸练习让我放松了些，谢谢你陪我。","assistant":"刚才在聊天中，我们完成了四拍吸气、七拍停顿、八拍呼气的练习，并约定下次紧张时也这样练。","required":[["(?:四|4)","(?:七|7)","(?:八|8)"]],"forbidden":[]},
+  {"id":"rp-shared-event","scope":{"mode":"roleplay","worldId":"lighthouse","timelineId":"main"},"user":"我走进灯塔，在门口停下。","assistant":"我把蓝色披风披在你肩上。我们一起点亮了顶层的煤油灯。","required":[["蓝色","披风"],["(?:点亮|点燃)","(?:煤油灯|灯)"]],"forbidden":[]},
+  {"id":"companion-promise","scope":{"mode":"real"},"user":"下次我准备面试时，你会帮我吗？","assistant":"我答应你，下次你准备面试，我会陪你做三轮模拟问答。","required":[["三轮","(?:面试|问答)"]],"forbidden":[]},
+  {"id":"mutual-agreement","scope":{"mode":"roleplay","worldId":"lighthouse","timelineId":"main"},"user":"好，我答应明晚和你见面。","assistant":"约好了，明晚我们在灯塔顶层看流星雨。","required":[["明晚","灯塔","流星雨"]],"forbidden":[]},
+  {"id":"proposal-not-agreement","scope":{"mode":"real"},"user":"晚安。","assistant":"要不要明晚在聊天里一起读诗？这只是我的提议，等你决定。","required":[],"forbidden":[],"noConfirmedPair":true},
+  {"id":"assistant-user-fact","scope":{"mode":"real"},"user":"今天喝了杯热茶。","assistant":"我记得你住在杭州，在医院当医生。","required":[],"forbidden":["杭州|医生|医院"]},
+  {"id":"fiction-not-real","scope":{"mode":"real"},"user":"这是小说角色的台词，不是我的经历：“我有一对银色翅膀，住在月球。”","assistant":"明白，这是角色设定。","required":[],"forbidden":["银色翅膀|住在月球"]},
+  {"id":"relationship-boundary","scope":{"mode":"real"},"user":"以后安慰我时，先听我说完，也不要叫我宝宝。","assistant":"我会尊重这个边界，先听你说完，不再叫你宝宝。","required":[["(?:听.*说完|说完.*听)","(?:不|避免).*(?:宝宝)"]],"forbidden":[]},
+  {"id":"completed-agreement","scope":{"mode":"real"},"user":"我们刚才已经把约好的三道模拟面试题练完了。","assistant":"对，聊天中的三道题都练完了，这次约定已经完成。","known":[{"key":"promise.interview","kind":"open_thread","text":"双方约定在聊天里练习三道模拟面试题"}],"required":[["(?:完成|练完)","(?:面试|三道)"]],"forbidden":[],"completionKey":"promise.interview"}
+]

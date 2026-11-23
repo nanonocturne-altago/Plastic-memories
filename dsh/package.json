@@ -1,0 +1,29 @@
+{
+  "name": "dsh-fish-buddy-memory",
+  "version": "0.4.1",
+  "description": "Connect selected DeepSeek Harness sessions to Agent -buddy",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./provider": "./provider.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "provider.mjs",
+    "extract.mjs",
+    "scope.mjs",
+    "roleplay.mjs",
+    "memory-contract.mjs",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.2-rc.1"
+  }
+}
