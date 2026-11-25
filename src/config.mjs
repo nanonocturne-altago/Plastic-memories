@@ -81,6 +81,7 @@ export function loadConfig(env = process.env) {
   }
   return {
     token, companion, pools, dataDir, archiveDir, qdrantUrl, embedUrl, embedModel, embedGgufSha256, dimensions, port,
+    experimentalShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1',
     configDir: resolve(env.FISH_MEMORY_CONFIG_DIR || './config'),
     rerankUrl, rerankModel, rerankProtocol, vectorMinScore, vectorCandidateMinScore, lexicalMinCoverage, recallScoreMargin, rerankMinScore,
     vectorTimeout: timeout(env.FISH_MEMORY_VECTOR_TIMEOUT_MS, 900, 'FISH_MEMORY_VECTOR_TIMEOUT_MS'),

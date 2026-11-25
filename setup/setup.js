@@ -92,7 +92,7 @@ const envFields = ['token', 'companion', 'port', 'qdrantUrl', 'embedUrl', 'reran
 const dshFields = ['token', 'serviceUrl', 'extractionModel'];
 const paneFields = {
   service: ['runtime', 'port', 'qdrantUrl', 'qdrantKey'],
-  models: ['recallMode', 'dimensions', 'embedUrl', 'embedKey', 'reranking', 'rerankProtocol', 'rerankUrl', 'rerankKey'],
+  models: ['recallMode', 'dimensions', 'embedUrl', 'embedKey', 'reranking', 'rerankProtocol', 'rerankUrl', 'rerankKey', 'shortQueries'],
   dsh: ['serviceUrl', 'token', 'captureTurns', 'allowHistoryRead', 'extraction', 'extractionProvider', 'extractionModel'],
 };
 let savingPane = false;
@@ -553,6 +553,7 @@ function refreshServiceGuide(compose) {
 
 function refresh() {
   const vector = usesVectorRecall();
+  el('short-query-option').hidden = vector || checked('reranking');
   field('rerankUrl').placeholder = modelDefault('rerankUrl');
   const usesDeepSeek = value('rerankProtocol') === 'chat' && effectiveAddress('rerankUrl').replace(/\/+$/, '') === deepSeekJudgeAddress;
   el('rerank-key-hint').textContent = usesDeepSeek ? 'DeepSeek 需要' : '按服务要求';
@@ -678,6 +679,7 @@ async function serviceConfig() {
     FISH_MEMORY_EMBED_GGUF_SHA256: vector && embeddingPicker.source === 'local' ? embeddingPicker.local.sha256 || '' : '',
     FISH_MEMORY_EMBED_KEY: vector ? value('embedKey') : '',
     FISH_MEMORY_VECTOR_TIMEOUT_MS: String(recallTiming.vectorMs),
+    FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES: checked('shortQueries') ? '1' : '0',
     FISH_MEMORY_RERANK_URL: checked('reranking') ? serviceAddress('rerankUrl') : '',
     FISH_MEMORY_RERANK_MODEL: value('rerankModel'),
     FISH_MEMORY_RERANK_PROTOCOL: value('rerankProtocol'),
@@ -733,7 +735,7 @@ function dshSettings(sessionIds) {
 
 function settingsSnapshot(pane) {
   const settings = Object.fromEntries(paneFields[pane].map(name => [name,
-    ['reranking', 'captureTurns', 'allowHistoryRead', 'extraction'].includes(name) ? checked(name) : value(name)]));
+    ['reranking', 'captureTurns', 'allowHistoryRead', 'extraction', 'shortQueries'].includes(name) ? checked(name) : value(name)]));
   if (pane === 'service') {
     const windowsSystemCa = typeof memoryPools.windowsSystemCa === 'boolean' ? checked('windowsSystemCa')
       : memoryPools.state.preferences?.service?.windowsSystemCa;
@@ -757,6 +759,7 @@ function settingsSnapshot(pane) {
 
 function restorePaneSettings() {
   const preferences = { ...memoryPools.state.preferences };
+  field('shortQueries').checked = preferences.models?.shortQueries ?? memoryPools.deployedShortQueries ?? false;
   el('windows-system-ca-row').hidden = typeof memoryPools.windowsSystemCa !== 'boolean';
   field('windowsSystemCa').checked = preferences.service?.windowsSystemCa ?? memoryPools.windowsSystemCa ?? false;
   if (memoryPools.embeddingDefaults) {

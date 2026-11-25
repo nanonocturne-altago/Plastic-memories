@@ -38,6 +38,7 @@ test('控制台读取实例的嵌入连接，已保存的地址和来源优先',
   const url = 'http://127.0.0.1:18436/v1';
   await writeFile(join(dir, 'fish-memory.env'), [
     'FISH_MEMORY_EMBED_URL=' + url, 'FISH_MEMORY_EMBED_MODEL=test-embed', 'FISH_MEMORY_EMBED_KEY=fixture-only',
+    'FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES=1',
   ].join('\n'));
   const { base } = await startSetup(t, dir, join(dir, 'paired.json'));
   async function consoleState(payload = {}) {
@@ -46,7 +47,8 @@ test('控制台读取实例的嵌入连接，已保存的地址和来源优先',
     assert.equal(response.status, 200);
     return response.json();
   }
-  let { state } = await consoleState();
+  let { state, deployedShortQueries } = await consoleState();
+  assert.equal(deployedShortQueries, true);
   state.preferences = { models: { recallMode: 'keyword', reranking: false, rerankProtocol: 'chat' } };
   ({ state } = await consoleState({ state }));
   assert.deepEqual((await consoleState()).embeddingDefaults,

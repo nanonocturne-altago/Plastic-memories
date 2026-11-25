@@ -67,6 +67,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     page.on('pageerror', error => errors.push(error.message));
     await page.evaluateOnNewDocument(() => {
       Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
         value: { writeText: async text => { window.copiedFixture = text; } },
       });
     });
@@ -212,8 +213,15 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.equal(await page.$('#memory-list img'), null);
     await page.click('[data-key="preference.drink"]');
     await page.waitForSelector('.memory-candidate .button.primary');
+    const diff = '.memory-candidate .memory-diff';
+    await page.click(diff + ' summary');
+    await page.waitForSelector(diff + ' ins');
+    const changed = await page.$$eval(diff + ' ins, ' + diff + ' del', nodes => nodes.map(n => n.textContent));
+    assert.deepEqual(changed, ['草', '更', '蓝']);
     await page.click('.memory-candidate .button.primary');
     await page.waitForFunction(() => document.querySelector('#memory-edit')?.value.includes('蓝莓'));
+    await page.click('.memory-version[open] .memory-diff summary');
+    await page.waitForSelector('.memory-version[open] .memory-diff ins');
     const versions = await page.$$('.memory-version');
     await (await versions.at(-1).$('summary')).click();
     const buttons = await versions.at(-1).$$('button');
@@ -240,6 +248,23 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     await page.$eval('#memory-query', element => { element.value = '大家都喜欢放假吗？'; });
     await page.click('#memory-try-recall');
     await page.waitForFunction(() => document.querySelector('#memory-recalls').textContent.includes('相关性不足'));
+    const recent = async () => (await memory.call('/v1/recalls')).body.traces;
+    const traces = await recent(), trace = traces.find(item => item.query === '大家都喜欢放假吗？');
+    const numbers = { candidates: trace.candidates.length, selected: trace.candidates.filter(row => row.selected).length,
+      elapsedMs: Math.round(trace.durationMs) };
+    await page.evaluate(() => {
+      window.testCopies = [];
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => window.testCopies.push(text) } });
+    });
+    await page.click('.memory-summary-copy');
+    assert.deepEqual(await page.evaluate(() => JSON.parse(window.testCopies[0])), numbers);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      document.execCommand = () => { throw new DOMException('Clipboard denied', 'NotAllowedError'); };
+    });
+    await page.click('.memory-summary-copy');
+    assert.deepEqual(await page.$eval('.memory-summary-manual', field => JSON.parse(field.value)), numbers);
+    assert.deepEqual(await recent(), traces);
     await page.setViewport({ width: 390, height: 844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (output) await page.screenshot({ path: join(output, 'memory-recall-mobile.png') });
@@ -495,6 +520,80 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
   } finally { await browser.close(); }
 });
 
+test('跨页修订、外部遗忘及短查询开关经控制台生效', { timeout: 60000 }, async t => {
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const dir = await tempDir();
+  const memory = await startMemory(t, join(dir, 'data'));
+  const paired = join(dir, 'paired.json');
+  await writeFile(paired, JSON.stringify({ serviceUrl: memory.base, token, sessionIds: ['fixture'] }));
+  const key = 'exhibit', first = '向👩🏽‍🔬展示<b>北馆', second = '向👨‍🚀展示<b>南馆';
+  for (let revision = 1; revision <= 21; revision++) {
+    const text = revision === 1 ? first : revision === 2 ? second : '展馆记录 ' + revision;
+    const result = await memory.call('/v1/remember', { requestId: 'edit-' + revision, key, text, expectedRevision: revision - 1 });
+    assert.equal(result.status, 200);
+  }
+  const setup = await startSetup(t, dir, paired);
+  const browser = await puppeteer.launch({ executablePath: process.env.FISH_MEMORY_TEST_CHROME
+    || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true,
+    args: ['--no-first-run', '--disable-background-networking', '--disable-extensions'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const cdp = await page.createCDPSession();
+  await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dir });
+  await page.goto(setup.base, { waitUntil: 'networkidle0' });
+  await page.click('.nav-item[data-go=memories]');
+  async function openFirstPage() {
+    await page.waitForSelector('[data-key=exhibit]');
+    await page.click('[data-key=exhibit]');
+    await page.waitForFunction(() => document.querySelectorAll('.memory-version').length === 20);
+  }
+  const older = '#memory-detail > button:last-child';
+  await openFirstPage();
+  assert.equal(await page.$('.memory-version:last-of-type .memory-diff'), null);
+  await page.click(older);
+  await page.waitForFunction(() => document.querySelectorAll('.memory-version').length === 21);
+  const rev2 = '.memory-version:nth-last-of-type(2)';
+  await page.click(rev2 + ' > summary');
+  await page.click(rev2 + ' .memory-diff > summary');
+  await page.waitForSelector(rev2 + ' ins');
+  const segments = tag => page.$$eval(rev2 + ' ' + tag, nodes => nodes.map(node => node.textContent));
+  assert.deepEqual(await segments('del'), ['👩🏽‍🔬', '北']);
+  assert.deepEqual(await segments('ins'), ['👨‍🚀', '南']);
+  assert.equal(await page.$(rev2 + ' b'), null);
+  const accessibility = await cdp.send('Accessibility.getFullAXTree');
+  assert(accessibility.nodes.some(node => node.name?.value === '与第 1 版对比'));
+  await page.click('#memory-refresh');
+  await openFirstPage();
+  const forgotten = await memory.call('/v1/forget', { requestId: 'external-forget', key, expectedRevision: 21 });
+  assert.equal(forgotten.status, 200);
+  await page.click(older);
+  await page.waitForFunction(() => document.querySelector('#memory-detail')?.textContent.includes('温层正文和版本已移除'));
+  assert.equal(await page.$('#memory-detail .memory-diff'), null);
+  assert.doesNotMatch(await page.$eval('#memory-detail', el => el.textContent), /展馆记录|👩🏽‍🔬|👨‍🚀/u);
+
+  await page.click('.nav-item[data-go=models]');
+  assert(await page.$eval('#short-query-option', option => option.hidden));
+  await page.click('[name=recallMode][value=keyword] + span');
+  await page.click('[name=reranking]');
+  const toggle = '[name=shortQueries]';
+  await page.waitForSelector(toggle, { visible: true });
+  assert.equal(await page.$eval(toggle, field => field.checked), false);
+  await page.click(toggle);
+  await page.click('[data-role=rerank] [data-save-pane=models]');
+  await page.waitForFunction(() => document.querySelector('#save-rerank-status').textContent.includes('已保存'));
+  await page.reload({ waitUntil: 'networkidle0' });
+  await page.click('.nav-item[data-go=models]');
+  assert(await page.$eval(toggle, field => field.checked && !field.closest('label').hidden));
+  await page.click('.nav-item[data-go=export]');
+  await page.click('#export-env');
+  let env;
+  for (let attempt = 0; attempt < 50 && !env; attempt++) {
+    env = await readFile(join(dir, 'fish-memory.env'), 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (!env) await setTimeout(100);
+  }
+  assert.equal(parseEnv(env).FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES, '1');
+});
+
 test('记忆工作区保留查找条件和更正草稿，详情可返回，历史原文可续页', { timeout: 60000 }, async t => {
   const dir = await tempDir();
   const memory = await startMemory(t, join(dir, 'data'));
@@ -503,6 +602,7 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
   await memory.call('/v1/pools', { name: 'travel' });
   for (let index = 0; index < 31; index++) {
     await memory.call('/v1/remember', { requestId: `view-${index}`, key: `view-${index}`,
+      eventAt: index % 2 ? '2026-11-01T15:59:59Z' : '2026-11-01T16:00:00Z',
       text: `记忆详情测试 ${index}${index === 15 ? ' blueonly' : ''}` });
   }
   for (let index = 0; index < 23; index++) {
@@ -536,6 +636,19 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
     await count(list, 25);
     const first = await page.$eval(list, row => row.dataset.key);
     const last = await page.$eval(`${list}:nth-child(25)`, row => row.dataset.key);
+    const flatOrder = await page.$$eval(list, rows => rows.map(row => row.dataset.key));
+    await page.click('#memory-group-by-day');
+    assert.deepEqual(await page.$$eval('.memory-day > h3', rows => rows.map(row => row.textContent)), ['2026-11-02', '2026-11-01']);
+    assert.match(await page.$eval('#memory-day-coverage', hint => hint.textContent), /25 \/ 31/);
+    await page.click('#memory-more');
+    await count(list, 31);
+    assert.equal(await page.$$eval('.memory-day', groups => groups.length), 2);
+    assert.equal(await page.$$eval('.memory-day:first-child [data-key]', rows => rows.length), 16);
+    assert.match(await page.$eval('#memory-day-coverage', hint => hint.textContent), /31 \/ 31/);
+    await page.click('#memory-group-by-day');
+    assert.deepEqual(await page.$$eval(list, rows => rows.slice(0,25).map(row => row.dataset.key)), flatOrder);
+    await page.click('#memory-refresh');
+    await count(list, 25);
     await edit('#memory-query', 'blueonly');
     assert(await page.$eval('#memory-more', more => more.disabled));
     assert.match(await page.$eval('#memory-query-status', hint => hint.textContent), /关键词已更改/u);

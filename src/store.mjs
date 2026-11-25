@@ -8,6 +8,7 @@ import { memoryMetadata } from '../dsh/memory-contract.mjs';
 import { legacyScope, normalizeScope, realScope, scopeKey } from '../dsh/scope.mjs';
 
 export { terms } from './text.mjs';
+const chineseWords = new Intl.Segmenter('zh', { granularity: 'word' });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const hydrate = row => row && ({ ...row, storageKey: row.storageKey ?? row.key ?? row.memory_key,
   key: row.logical_key || row.key || row.memory_key, scope: JSON.parse(row.context_json || '{"mode":"legacy"}'),
@@ -346,6 +347,16 @@ export function openStore(path) {
     },
     getTurn(sessionId, turnId, scope) { const row = readTurn.get(sessionId, turnId);
       return row && (!scope || row.scope_key === scopeKey(scope)) ? row : undefined; },
+    uniqueWord(word, scope) {
+      // No reindex of older stores. Two substring hits are already ambiguous.
+      const hits = db.prepare('SELECT * FROM memories WHERE scope_key=? AND deleted=0 AND instr(text,?)>0 LIMIT 2')
+        .all(scopeKey(scope), word);
+      if (hits.length !== 1) return [];
+      for (const part of chineseWords.segment(hits[0].text)) {
+        if (part.isWordLike && part.segment === word) return [hydrate(hits[0])];
+      }
+      return [];
+    },
     keywords(queryTerms, scope = realScope, limit = 24) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 96) throw new Error('keyword limit must be 1–96');
       const query = ftsQuery(queryTerms);

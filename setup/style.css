@@ -768,6 +768,14 @@ code { font: 11px var(--monospace); }
 .memory-version { padding-top: 10px; border-top: 1px solid var(--line-soft); }
 .memory-version summary, .memory-trace summary { cursor: pointer; overflow-wrap: anywhere; font-size: 12px; }
 .memory-version > :not(summary) { margin-top: 10px; }
+.memory-diff > p { margin: 5px 0; }
+.memory-diff del { color: var(--text); text-decoration: line-through; background: var(--row-hover); }
+.memory-diff ins { color: var(--text); text-decoration: underline double; background: var(--row-hover); }
+.memory-diff summary { cursor: pointer; font-size: 12px; }
+.memory-day > h3, #memory-day-coverage { margin: 0; padding: 8px var(--console-inset); }
+.memory-day > h3 { background: var(--row-hover); }
+.memory-summary-copy { margin-top: 8px; }
+.memory-summary-manual { display: block; width: 100%; margin-top: 6px; font-family: var(--monospace); }
 .memory-empty { padding: 12px var(--console-inset); color: var(--muted); font-size: 12px; }
 .memory-boundary { margin: 12px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .memory-source { margin: 0; font: 12px/1.75 var(--monospace); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -19,6 +19,21 @@ export function recallTerms(text) {
   return terms(text).filter(term => !generic.has(term) && !/^[的了呢吗呀啊吧]|[的了呢吗呀啊吧]$/u.test(term));
 }
 
+const genericCharacters = new Set('的一是在有和我你他她它们个了么没未不很也就都还到去来做说会过着吗呢呀啊吧哦嗯这那谁啥好');
+
+export function planKeywordQuery(query, experimental) {
+  if (experimental) {
+    const text = query.normalize('NFKC').trim().replace(/[？?！!。]+$/u, '').trim();
+    if (/^(?:还|尚|暂)?(?:没|未)(?:有|去|来|做|好|完)?$/u.test(text)) {
+      return { queryTerms: [], singleWord: '', incompleteNegation: true };
+    }
+    if (/^\p{Script=Han}$/u.test(text) && !genericCharacters.has(text)) {
+      return { queryTerms: [], singleWord: text, incompleteNegation: false };
+    }
+  }
+  return { queryTerms: terms(query), singleWord: '', incompleteNegation: false };
+}
+
 export const digest = value => value.trim().replace(/[。！？!?，,；;]+$/u, '');
 export const ftsQuery = tokens => tokens.slice(0, 32).map(token => `"${token.replaceAll('"', '""')}"`).join(' OR ');
 export const literalLike = text => `%${text.replace(/[\\%_]/g, '\\$&')}%`;

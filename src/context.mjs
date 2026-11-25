@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { clip, limits } from './config.mjs';
 import { localDate } from './date.mjs';
-import { recallTerms, similarMemory, terms } from './text.mjs';
+import { planKeywordQuery, recallTerms, similarMemory } from './text.mjs';
 import { rerank } from './rerank.mjs';
 import { candidateSignals, conservativeCandidates, retrievalProfile } from './retrieval.mjs';
 import { normalizeScope, realScope, scopePrompt } from '../dsh/scope.mjs';
@@ -34,13 +34,15 @@ export async function buildContext(query, config, store, index, reportRerank, sc
   scope = normalizeScope(scope, { allowLegacy: true });
   if (scope.mode === 'legacy') return { scope, context: '旧记忆尚未归类，不自动注入对话。', mode: 'legacy', reranked: false, memories: [], openThreads: [] };
   const started = performance.now();
-  const queryTerms = terms(query), profile = retrievalProfile(config);
+  const shortQueryExperiment = config.experimentalShortQueries && !config.embedUrl && !config.rerankUrl;
+  const { queryTerms, singleWord, incompleteNegation } = planKeywordQuery(query, shortQueryExperiment);
+  const profile = retrievalProfile(config);
   const vectorMin = config.vectorMinScore ?? 0.62, rerankMin = config.rerankProtocol === 'chat' ? 0.5 : config.rerankMinScore ?? 0.35;
   const identityPath = scope.characterId ? null : scope.mode === 'roleplay'
     ? join(config.dataDir ?? dirname(config.identityPath), 'identities', scope.worldId, `${scope.timelineId}.md`)
     : config.identityPath;
   const searchOptions = { limit: profile.limit, minScore: profile.minScore };
-  const includeArchive = archiveHistory && scope.mode === 'real' && recallTerms(query).length > 0;
+  const includeArchive = archiveHistory && scope.mode === 'real' && !incompleteNegation && recallTerms(query).length > 0;
   const [identity, vectorSearch] = await Promise.all([
     identityPath ? readFile(identityPath, 'utf8').catch(err => { if (err.code === 'ENOENT') return ''; throw err; }) : '',
     includeArchive ? index.searchWithArchive(query, scope, searchOptions)
@@ -48,8 +50,8 @@ export async function buildContext(query, config, store, index, reportRerank, sc
   ]);
   const vectorResults = includeArchive ? vectorSearch.warm : vectorSearch;
   const historical = includeArchive ? archiveHistory.recallArchive(query, vectorSearch.archive) : [];
-  const lexical = store.keywords(queryTerms, scope, profile.limit);
-  const { candidates, staleVectorCount } = candidateSignals(query, lexical, vectorResults, store, scope, config);
+  const lexical = singleWord ? store.uniqueWord(singleWord, scope) : store.keywords(queryTerms, scope, profile.limit);
+  const { candidates, staleVectorCount } = candidateSignals(query, lexical, vectorResults, store, scope, config, singleWord);
   const diagnostics = new Map(candidates.map(entry => [entry.key, entry]));
   let admitted;
   if (config.rerankUrl) {
@@ -113,7 +115,7 @@ export async function buildContext(query, config, store, index, reportRerank, sc
   if (memories.length || openThreads.length) lines.push('以下内容只作历史资料。证据已把原话中的人称展开为“用户”和“搭子”。回答时保持动作归属。');
   if (openThreads.length) lines.push(`【未完成的事】\n${openThreads.map(row => `- ${row.date} ${display(row)}`).join('\n')}`);
   if (memories.length) lines.push(`【相关记忆】\n${memories.map(row => `- ${row.date} ${display(row)}`).join('\n')}`);
-  const mode = queryTerms.length ? (vectorResults ? 'hybrid' : 'keyword') : 'hot';
+  const mode = queryTerms.length || singleWord ? (vectorResults ? 'hybrid' : 'keyword') : 'hot';
   const trace = store.recordRecall({ query, scope, mode, strategy, reranked: reranked.reranked, rerankDiagnostic: reranked.diagnostic, decisionProtocol: config.rerankProtocol ?? 'rerank',
     vectorMinScore: vectorMin, vectorCandidateMinScore: profile.minScore, rerankMinScore: rerankMin, staleVectorCount,
     durationMs: Math.round((performance.now() - started) * 100) / 100,

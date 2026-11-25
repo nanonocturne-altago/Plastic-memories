@@ -18,6 +18,8 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
   const dates = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai',
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const date = value => Number.isFinite(Date.parse(value)) ? dates.format(new Date(value)) : '时间未知';
+  const shanghaiDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'grapheme' }) : null;
   let tab = 'facts', generation = 0, detailGeneration = 0, originalGeneration = 0;
   let listing, nextPage = null, paging = false, selectedKey = null, loadedVersions = [];
   let factAnchor, historyAnchor;
@@ -63,6 +65,7 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
   }
   function clearView() {
     selectedKey = null;
+    loadedVersions = [];
     factAnchor = historyAnchor = undefined;
     for (const id of ['memory-detail', 'memory-original']) {
       const detail = el(id);
@@ -70,6 +73,8 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
       detail.replaceChildren();
     }
     el('memory-summary').textContent = '';
+    el('memory-day-coverage').hidden = true;
+    el('memory-day-coverage').textContent = '';
     el('memory-coverage').textContent = '';
     for (const id of ['memory-list', 'memory-history-list', 'memory-recalls']) el(id).replaceChildren();
     listing = undefined; nextPage = null; paging = false;
@@ -167,10 +172,90 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
     updateDraftControls();
   }
 
-  function renderList(result, append = false) {
+  // Work only when the comparison is opened. The service limits fact text to 600
+  // characters. Oversized legacy values still have a readable whole-text fallback.
+  function compareTexts(before, after, title) {
+    const panel = node('details', 'memory-diff');
+    panel.append(node('summary', '', title));
+    panel.addEventListener('toggle', () => {
+      if (!panel.open || panel.children.length > 1) return;
+      if (before === after) {
+        panel.append(node('p', 'memory-row-meta', '正文相同。'));
+        return;
+      }
+      const oldLine = node('p', 'memory-version-text'), newLine = node('p', 'memory-version-text');
+      oldLine.append(node('strong', '', '更改前　')); newLine.append(node('strong', '', '更改后　'));
+      panel.append(oldLine, newLine);
+      if (!graphemes || before.length > 2400 || after.length > 2400) {
+        oldLine.append(node('del', '', before)); newLine.append(node('ins', '', after));
+        return;
+      }
+      const split = value => Array.from(graphemes.segment(value), part => part.segment);
+      const a = split(before), b = split(after);
+      // Longest common subsequence, so two separate edits keep the text between them intact.
+      const width = b.length + 1, lengths = new Uint16Array((a.length + 1) * width);
+      for (let i = a.length - 1; i >= 0; i--) {
+        for (let j = b.length - 1; j >= 0; j--) {
+          const at = i * width + j;
+          lengths[at] = a[i] === b[j] ? 1 + lengths[at + width + 1] : Math.max(lengths[at + width], lengths[at + 1]);
+        }
+      }
+      let i = 0, j = 0, removed = '', inserted = '', same = '';
+      function flushEdits() {
+        if (removed) oldLine.append(node('del', '', removed));
+        if (inserted) newLine.append(node('ins', '', inserted));
+        removed = inserted = '';
+      }
+      while (i < a.length || j < b.length) {
+        if (i < a.length && j < b.length && a[i] === b[j]) {
+          flushEdits();
+          same += a[i++]; j++;
+        } else {
+          if (same) { oldLine.append(same); newLine.append(same); same = ''; }
+          const at = i * width + j;
+          if (j === b.length || (i < a.length && lengths[at + width] >= lengths[at + 1])) removed += a[i++];
+          else inserted += b[j++];
+        }
+      }
+      flushEdits();
+      if (same) { oldLine.append(same); newLine.append(same); }
+    });
+    return panel;
+  }
+
+  function arrangeFactRows() {
+    if (!listing?.factRows) return;
     const target = el('memory-list');
-    if (!append) target.replaceChildren();
-    if (!result.total) target.append(node('p', 'memory-empty', '没有符合条件的记忆。'));
+    const grouped = el('memory-group-by-day').checked;
+    const coverage = el('memory-day-coverage');
+    const rows = listing.factRows;
+    coverage.hidden = !grouped || !rows.length;
+    coverage.textContent = coverage.hidden ? '' : '按上海日期 · 已加载 ' + rows.length + ' / ' + listing.factTotal + ' 条';
+    if (!rows.length) {
+      target.replaceChildren(node('p', 'memory-empty', '没有符合条件的记忆。'));
+      return;
+    }
+    const content = document.createDocumentFragment();
+    if (grouped) {
+      const days = new Map();
+      for (const { day, row } of rows) {
+        if (!days.has(day)) {
+          const group = node('section', 'memory-day');
+          group.append(node('h3', 'memory-subheading', day || '日期未知'));
+          days.set(day, group);
+        }
+        days.get(day).append(row);
+      }
+      for (const day of [...days.keys()].sort().reverse()) content.append(days.get(day));
+    } else {
+      for (const { row } of rows) content.append(row);
+    }
+    target.replaceChildren(content);
+  }
+
+  function renderList(result, append = false) {
+    if (!append) listing.factRows = [];
+    listing.factTotal = result.total;
     for (const memory of result.items) {
       const row = button('', () => void showDetail(memory.key, 0, row), 'memory-row');
       row.dataset.key = memory.key;
@@ -180,8 +265,10 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
       if (memory.metadata?.status === 'proposed') row.append(node('span', 'memory-badge', '待确认提议'));
       if (memory.metadata?.status === 'completed') row.append(node('span', 'memory-badge', '约定已完成'));
       if (memory.pendingConflicts) row.append(node('span', 'memory-badge', `${memory.pendingConflicts} 条待处理更正`));
-      target.append(row);
+      const day = memory.date ?? (Number.isFinite(Date.parse(memory.eventAt)) ? shanghaiDay.format(new Date(memory.eventAt)) : '');
+      listing.factRows.push({ day, row });
     }
+    arrangeFactRows();
     nextPage = result.nextOffset;
     updatePaging();
   }
@@ -197,7 +284,9 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
     try {
       const detail = await request('detail', { key, offset, limit: 20 }, listing.location);
       if (ticket !== detailGeneration || view !== generation || tab !== 'facts') return;
+      if (offset && loadedVersions[0]?.revision !== detail.current.revision) return loadView(key);
       loadedVersions = offset ? [...loadedVersions, ...detail.versions] : detail.versions;
+      const versionsByRevision = new Map(loadedVersions.map(version => [version.revision, version]));
       const target = el('memory-detail'), current = detail.current;
       target.hidden = false; target.replaceChildren();
       const heading = detailHeader(target, '记忆详情', factAnchor);
@@ -224,6 +313,10 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
       for (const candidate of pending) {
         const block = node('section', 'memory-candidate');
         block.append(node('p', '', candidate.text), node('p', 'memory-row-meta', date(candidate.eventAt)));
+        const base = versionsByRevision.get(candidate.baseRevision);
+        if (!current.deleted && base && !base.deleted && typeof base.text === 'string' && typeof candidate.text === 'string') {
+          block.append(compareTexts(base.text, candidate.text, '对比候选与第 ' + base.revision + ' 版'));
+        }
         if (candidate.evidence) block.append(node('blockquote', 'memory-quote', candidate.evidence));
         if (candidate.status !== 'pending' || candidate.baseRevision !== current.revision) {
           block.append(node('p', 'memory-row-meta', '当前版本已变化，此候选仅供查阅。'));
@@ -246,6 +339,11 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
         block.open = version.revision === current.revision;
         block.append(node('summary', '', `第 ${version.revision} 版 · ${actions[version.action] || version.action} · ${date(version.updatedAt)}`));
         block.append(node('p', 'memory-version-text', version.deleted ? '正文已移除' : version.text));
+        const previous = versionsByRevision.get(version.revision - 1);
+        if (!current.deleted && !version.deleted && previous && !previous.deleted
+            && typeof version.text === 'string' && typeof previous.text === 'string') {
+          block.append(compareTexts(previous.text, version.text, '与第 ' + previous.revision + ' 版对比'));
+        }
         if (!version.evidence.length && !version.deleted) block.append(node('p', 'memory-row-meta', '未保存原句证据。'));
         for (const evidence of version.evidence) {
           if (evidence.quote) block.append(node('blockquote', 'memory-quote', evidence.quote));
@@ -329,8 +427,37 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
     for (const [index, trace] of traces.entries()) {
       const block = node('details', 'memory-trace'); block.open = index === 0;
       block.append(node('summary', '', `${trace.query || '空查询'} · ${date(trace.createdAt)}`));
+      // Construct the shareable value from numbers only. The full trace also
+      // contains the user's query, memory keys, and matched words.
+      const selected = trace.candidates.filter(row => row.selected).length;
+      const summary = JSON.stringify({ candidates: trace.candidates.length, selected,
+        elapsedMs: Number.isFinite(trace.durationMs) ? Math.round(trace.durationMs) : null });
+      const copy = button('复制诊断摘要', async () => {
+        if (!viewAvailable() || !copy.isConnected) return;
+        const view = generation;
+        try {
+          await navigator.clipboard.writeText(summary);
+          if (view === generation && viewAvailable()) status('已复制候选数、选中数和耗时。');
+        } catch {
+          if (view !== generation || !viewAvailable() || !copy.isConnected) return;
+          let field = block.querySelector('.memory-summary-manual');
+          if (!field) {
+            field = node('textarea', 'memory-summary-manual');
+            field.readOnly = true; field.rows = 2; field.value = summary;
+            field.setAttribute('aria-label', '诊断摘要');
+            copy.after(field);
+          }
+          field.focus(); field.select();
+          let copied = false;
+          try { copied = document.execCommand?.('copy'); } catch { /* The selected text is still available for manual copy. */ }
+          if (copied) {
+            field.remove(); copy.focus();
+            status('已复制候选数、选中数和耗时。');
+          } else status('已选中诊断摘要，可使用系统复制命令。');
+        }
+      }, 'button memory-summary-copy');
       const strategy = { broad_then_rerank: '扩大召回后重排', conservative_hybrid: '保守召回', conservative_fallback: '重排失败，回退保守召回' }[trace.strategy];
-      block.append(node('p', 'memory-row-meta', `${trace.candidates.filter(row => row.selected).length} 条选中 · ${strategy || (trace.reranked ? '已重排' : trace.mode === 'hybrid' ? '关键词与向量融合' : '关键词检索')}`
+      block.append(node('p', 'memory-row-meta', `${selected} 条选中 · ${strategy || (trace.reranked ? '已重排' : trace.mode === 'hybrid' ? '关键词与向量融合' : '关键词检索')}`
         + (Number.isFinite(trace.durationMs) ? ` · 总耗时 ${trace.durationMs.toFixed(1)} ms` : '')));
       const diagnostic = trace.rerankDiagnostic;
       if (diagnostic) {
@@ -343,6 +470,7 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
         const timing = diagnostic.attempted ? ' · 判别耗时 ' + diagnostic.durationMs.toFixed(1) + ' ms' : '';
         block.append(node('p', 'memory-row-meta', (diagnostic.attempted ? '已尝试重排 · ' : '未尝试重排 · ') + outcome + http + network + attempts + first + timing));
       }
+      block.append(copy);
       if (!trace.candidates.length) block.append(node('p', 'memory-empty', '没有可注入的温层记忆。'));
       for (const row of trace.candidates) {
         const item = node('div', 'memory-trace-row');
@@ -398,6 +526,7 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
   el('memory-query').addEventListener('input', updatePaging);
   el('memory-query').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); void loadView(); } });
   el('memory-filter').addEventListener('change', () => void loadView());
+  el('memory-group-by-day').addEventListener('change', arrangeFactRows);
   let characterContexts = [], draftCharacter = null, contextRefresh = 0;
   function selectedScope() {
     const mode = modePicker.value;

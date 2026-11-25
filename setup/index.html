@@ -216,6 +216,10 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
               <label><input type="radio" name="recallMode" value="hybrid" checked><span>关键词 + 向量</span></label>
             </div>
           </div>
+          <label class="preference" id="short-query-option" hidden>
+            <span>中文短查询（实验）<small>允许唯一匹配的单字独立词，过滤孤立的否定短语。</small></span>
+            <input class="switch" type="checkbox" role="switch" name="shortQueries">
+          </label>
         </div>
         <section class="group model-card" data-role="rerank" aria-labelledby="memory-reranking-title">
           <header class="model-card-head"><h2 id="memory-reranking-title" tabindex="-1">记忆重排</h2><label class="card-switch">启用重排 <input class="switch" name="reranking" type="checkbox" role="switch" checked></label></header>
@@ -453,8 +457,10 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
             <div class="memory-results">
               <div class="memory-panel-toolbar">
                 <div class="memory-filters"><label for="memory-filter">显示</label><select id="memory-filter"><option value="active">当前记忆</option><option value="conflicts">待处理更正</option><option value="all">包含已忘记</option></select></div>
+                <label class="memory-filters"><input id="memory-group-by-day" type="checkbox">按日期分组</label>
                 <p id="memory-summary" class="status"></p>
               </div>
+              <p id="memory-day-coverage" class="status" hidden></p>
               <div id="memory-list" class="memory-list"></div>
               <div class="memory-pagination"><button id="memory-more" type="button" class="button" hidden>加载更多</button></div>
             </div>

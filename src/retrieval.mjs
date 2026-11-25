@@ -8,7 +8,7 @@ export function retrievalProfile(config, semantic = Boolean(config.rerankUrl)) {
     : { strategy: 'conservative_hybrid', limit: 24, minScore: config.vectorMinScore ?? 0.62, poolLimit: 24 };
 }
 
-export function candidateSignals(query, lexical, points, store, scope, config = {}) {
+export function candidateSignals(query, lexical, points, store, scope, config = {}, singleWord = '') {
   const vectors = new Map(), rows = new Map(), ranks = new Map();
   let staleVectorCount = 0;
   const validVector = [];
@@ -22,9 +22,9 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
     rows.set(row.key, row);
     ranks.set(row.key, (ranks.get(row.key) || 0) + 1 / (60 + rank + 1));
   }
-  const lexKeys = new Set(lexical.map(row => row.key)), specific = recallTerms(query);
+  const lexKeys = new Set(lexical.map(row => row.key)), specific = singleWord ? [singleWord] : recallTerms(query);
   const preferences = /(?:我|用户).*(?:喜欢|偏好|爱吃|爱喝).*(?:什么|哪些)|(?:什么|哪些).*(?:我|用户).*(?:喜欢|偏好)/u.test(query);
-  const allTerms = [...rows.values()].map(row => new Set(recallTerms(row.text)));
+  const allTerms = [...rows.values()].map(row => new Set(singleWord && lexKeys.has(row.key) ? [singleWord] : recallTerms(row.text)));
   const weights = new Map(specific.map(term => [term, 1 + Math.log(1 + rows.size / (1 + allTerms.filter(set => set.has(term)).length))]));
   const denominator = [...weights.values()].reduce((a, b) => a + b, 0) || 1;
   const now = config.recallNow ?? Date.now();

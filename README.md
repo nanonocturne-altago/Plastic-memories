@@ -10,11 +10,11 @@
 
 ## 安装
 
-0.4.1 是预发布版。Mac 提供桌面控制台，Windows 和 Linux 使用浏览器控制台。两种界面都可以连接同一个记忆服务。[版本与下载](https://github.com/nanonocturne-altago/Plastic-memories/releases)
+0.5.0 是本地实验版，构建输出在本分支的 `build/`。Mac 提供桌面控制台，Windows 和 Linux 使用浏览器控制台。两种界面都可以连接同一个记忆服务。[版本与下载](https://github.com/nanonocturne-altago/Plastic-memories/releases)
 
 | 使用环境 | 从哪里开始 | 需要准备 |
 | --- | --- | --- |
-| Apple 芯片 Mac，macOS 13 或更新版本 | 从 Release 下载 DMG，拖入「应用程序」 | 如需在本机启动服务，再准备同版本源码和 Node.js 24+ |
+| Apple 芯片 Mac，macOS 13 或更新版本 | 打开本地构建的 App，或从 DMG 拖入「应用程序」 | 如需在本机启动服务，再准备同版本源码和 Node.js 24+ |
 | Windows x64 免安装测试版 | 解压 ZIP，双击 `Start Plastic memories.cmd` | 自带运行时，使用默认浏览器 |
 | 从源码运行 Windows 或 Linux 版 | 下载源码，在项目目录启动浏览器控制台 | Node.js 24+ 和 npm |
 | 希望用容器运行服务 | 在控制台选择 Docker Compose，导出服务配置 | Docker 与 Compose，项目内含独立 Qdrant 配置 |
@@ -34,7 +34,7 @@
 下载同一版本的 DMG 和同名的 `.sha256` 文件，放在同一目录。可用下面的命令核对下载内容。
 
 ```sh
-shasum -a 256 -c Plastic-memories-0.4.1-macos-arm64.dmg.sha256
+shasum -a 256 -c Plastic-memories-0.5.0-macos-arm64.dmg.sha256
 ```
 
 双击 DMG，把「Plastic memories」拖入「应用程序」，再从那里打开。本预发布版使用临时签名，尚未经过 Apple 公证。如果首次打开被拦截，请确认文件来源与校验值，关闭提醒，再到「系统设置 → 隐私与安全性」找到 Plastic memories，点「仍要打开」并确认。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
@@ -79,10 +79,14 @@ docker compose --env-file fish-memory.env up -d --build
 
 ```sh
 npm run build:dsh
-dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.4.1.tgz
+dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.5.0.tgz
 ```
 
 ## 管理记忆
+
+0.5.0 的记忆库可以展开修订和更正候选的「对比」，逐处查看改动。候选会标出提取时依据的版本。需要跨页比较时，先点「更早版本」。勾选「按日期分组」可按上海日期浏览当前查找结果，日期旁的计数说明已加载的范围。召回记录的「复制诊断摘要」只复制候选数、选中数和耗时三项。
+
+在「模型与召回」选「仅关键词」并关闭重排后，可以开启「中文短查询（实验）」。保存模型设置，应用服务配置并重启后生效。它会略过「还没」这类缺少对象的短句，并允许像「猫」这样的独立单字命中当前范围内唯一一条匹配的有效事实。此项默认关闭，可以随时用同样的步骤关闭，无需重建索引。[12 道中文对照题](eval/chinese-short-queries.json)
 
 | 你要做的事 | 在控制台里的操作 |
 | --- | --- |
@@ -110,6 +114,7 @@ dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.4.1.tgz
 ```sh
 npm ci
 npm test                  # 服务、记忆范围、备份与恢复
+node --test tests/chinese-short-queries.test.mjs  # 单独复现默认与实验召回的对照
 npm run test:compose      # 需要 Docker，使用独立 Compose 项目和临时卷
 npm run build:macos       # 需要 Mac 和 Xcode 命令行工具
 python3 scripts/build-windows-portable.py  # 构建自带 x64 运行时的 Windows ZIP
@@ -119,16 +124,16 @@ python3 scripts/build-windows-portable.py  # 构建自带 x64 运行时的 Windo
 
 ## 引用与鸣谢
 
-在论文、评测或衍生作品中引用此软件时，请注明版本。有复现实验需求时，再记录提交号、嵌入模型和判别模型。推荐引用为 **nanonocturne-altago. Plastic memories (Version 0.4.1) [Software].** 仓库提供可供 GitHub 识别的引用文件。[CITATION.cff](CITATION.cff)
+在论文、评测或衍生作品中引用此软件时，请注明版本。有复现实验需求时，再记录提交号、嵌入模型和判别模型。推荐引用为 **nanonocturne-altago. Plastic memories (Version 0.5.0) [Software].** 仓库提供可供 GitHub 识别的引用文件。[CITATION.cff](CITATION.cff)
 
 <details>
 <summary>复制 BibTeX 引用</summary>
 
 ```bibtex
-@software{plastic_memories_041,
+@software{plastic_memories_050,
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
-  version = {0.4.1},
+  version = {0.5.0},
   year    = {2026},
   url     = {https://github.com/nanonocturne-altago/Plastic-memories}
 }

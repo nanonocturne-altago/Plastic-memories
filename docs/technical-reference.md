@@ -253,7 +253,7 @@ Mac 聊天测试版在「Agent 会话」点击「保存」后，会把测试会�
 3. 在宿主使用的 profile 安装插件，再退出并重开宿主。以下以兼容版 Stage 的 `acp` 为例。发布时用 `npm run build:dsh` 从当前源码生成包，散列清单位于同目录的 `.tgz.json`。
 
 ```sh
-dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.4.1.tgz
+dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.5.0.tgz
 ```
 
 开发态可改用 `link:` 和 `dsh` 目录的绝对路径。接上游鱼搭子挂件时，使用挂件所在的 `desktop` 等 profile，`sessionIds` 取 `fish-buddy-config.json` 的 `会话` 字段对应的完整 ID。
@@ -370,7 +370,7 @@ DSH 新增 `fish_search_history`（关键词、日期、覆盖范围）与 `fish
 FISH_MEMORY_TEST_BROWSER_MODULE=/absolute/path/to/puppeteer-core.js npm run test:ui
 # 从真实 tgz 创建隔离 DSH profile，使用兼容 Stage 适配器验收。
 FISH_MEMORY_TEST_STAGE_ADAPTER=/absolute/path/to/compatible-stage/app/chat/deepseek.mjs \
-FISH_MEMORY_TEST_DSH_PACKAGE=build/dsh/dsh-fish-buddy-memory-0.4.1.tgz \
+FISH_MEMORY_TEST_DSH_PACKAGE=build/dsh/dsh-fish-buddy-memory-0.5.0.tgz \
 FISH_MEMORY_TEST_QDRANT_BIN=/absolute/path/to/qdrant npm run test:stage
 # 用独立 Compose 项目和空数据卷验收无缓存构建、混合召回、重启及全量备份恢复。
 npm run test:compose

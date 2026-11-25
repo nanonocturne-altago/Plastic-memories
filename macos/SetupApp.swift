@@ -285,6 +285,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
                 } else {
                     let connection = try consoleConnection(payload: ["useInstalled": true])
                     var result: [String: Any] = ["state": try PoolSettings.read(in: directory, settings: settings),
+                                                 "deployedShortQueries": settings["FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES"] == "1",
                                                  "connection": connection as Any? ?? NSNull()]
                     if let base = settings["FISH_MEMORY_EMBED_URL"], !base.isEmpty,
                        let model = settings["FISH_MEMORY_EMBED_MODEL"], !model.isEmpty {

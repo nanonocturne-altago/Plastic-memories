@@ -9,7 +9,7 @@ import Foundation
         let token = "isolated-macos-deployment-regression"
         let config = "FISH_MEMORY_PORT=\(port)\nFISH_MEMORY_TOKEN=\(token)\nFISH_MEMORY_DATA_DIR=./data\n"
         let model = "fixture-reranker"
-        let updated = config + "FISH_MEMORY_RERANK_URL=http://127.0.0.1:1\nFISH_MEMORY_RERANK_MODEL=\(model)\n"
+        let updated = config + "FISH_MEMORY_RERANK_URL=http://127.0.0.1:1\nFISH_MEMORY_RERANK_MODEL=\(model)\nFISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES=1\n"
         let environment = directory.appendingPathComponent("fish-memory.env")
         let previous = directory.appendingPathComponent("fish-memory.env.previous")
         let manual = "# 手动维护的配置\nFISH_MEMORY_HOST=127.0.0.1\n"
@@ -66,6 +66,8 @@ import Foundation
             try require(result["configurationSaved"] as? Bool == true, "更改应报告已写入配置")
             try require(writes == ["fish-memory.env.previous", "fish-memory.env"], "应备份旧配置并保存新配置")
             let saved = try String(contentsOf: environment, encoding: .utf8)
+            let reloaded = try deployment.savedSettings(in: directory)
+            try require(reloaded["FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES"] == "1", "本机控制台应能回读部署中的短查询开关")
             let backup = try String(contentsOf: previous, encoding: .utf8)
             try require(saved.contains(model) && !saved.contains("Agent -buddy 控制台") && backup == priorPreview, "磁盘配置和备份内容应正确")
             try require(try await runningReranker() == nil, "原服务应继续使用启动时的配置")

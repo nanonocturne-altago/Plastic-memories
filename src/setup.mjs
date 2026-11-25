@@ -307,7 +307,8 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
             embedModel: env.FISH_MEMORY_EMBED_MODEL || '' };
         }
       }
-      return res.end(JSON.stringify({ state, embeddingDefaults, deployedEmbedding, windowsSystemCa, connection: await consoleConnection({ useInstalled: true }) }));
+      return res.end(JSON.stringify({ state, embeddingDefaults, deployedEmbedding, windowsSystemCa,
+        deployedShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1', connection: await consoleConnection({ useInstalled: true }) }));
     } catch (error) {
       return res.writeHead(400).end(JSON.stringify({ error: error.message || '无法保存记忆池设置。' }));
     }

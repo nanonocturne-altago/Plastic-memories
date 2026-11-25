@@ -5,6 +5,6 @@ title: "Plastic memories"
 authors:
   - name: "nanonocturne-altago"
     website: "https://github.com/nanonocturne-altago"
-version: "0.4.1"
+version: "0.5.0"
 repository-code: "https://github.com/nanonocturne-altago/Plastic-memories"
 abstract: "面向所有用户的记忆控制台，用于查看、整理、召回和备份聊天记忆。"

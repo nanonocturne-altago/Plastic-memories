@@ -1,6 +1,6 @@
 # 第三方来源与鸣谢
 
-本清单对应 **0.4.1（macOS build 49，2026-11-24 核对）**。macOS 预发布 DMG 提供桌面控制台及其界面资源。候选 DSH 插件包包含六个 JavaScript 模块、插件配置、包清单及说明。记忆服务从源码安装 npm 依赖，Compose 部署另取容器镜像，模型由所连接的推理服务提供。[服务锁文件](package-lock.json) · [插件清单](dsh/package.json) · [部署配置](compose.yaml)
+本清单对应 **0.5.0 实验版（macOS build 52）**。macOS 预发布 DMG 提供桌面控制台及其界面资源。DSH 插件包包含七个 JavaScript 模块、插件配置、包清单及说明。记忆服务从源码安装 npm 依赖，Compose 部署另取容器镜像，模型由所连接的推理服务提供。[服务锁文件](package-lock.json) · [插件清单](dsh/package.json) · [部署配置](compose.yaml)
 
 ## 服务依赖与外部接口
 
@@ -29,6 +29,8 @@
 - **TypeSafe 的 Jev 示例**为先检索候选、再逐条判别的实验设计提供参考；**zandy700/Jev-Assistant** 用于调研聊天候选回复的用途。报告中的真实判别结果分别归属实际调用的 DeepSeek、Qwen 或 Mapika Decider。**Puppeteer** 的 `puppeteer-core` 用于浏览器控制台验收。[TypeSafe 示例](https://docs.typesafe.ai/cookbooks/classifying_rag_passages) · [Jev-Assistant](https://github.com/zandy700/Jev-Assistant) · [Puppeteer](https://github.com/puppeteer/puppeteer) · [界面验收用例](tests/ui.integration.mjs)
 
 ## 早期方案调研
+
+0.5.0 的修订查阅、按日浏览和诊断摘要参考了同类项目中的交互方式。控制台使用本项目的版本、范围和召回记录自行实现。[memoirs 调研版本](https://github.com/misaelzapata/memoirs/tree/a4e17cb071af4c48ba84f9fa6279ffc207926564) · [memory-eternal 调研版本](https://github.com/EternalNight996/memory-eternal/tree/a8bdd75e9021e8ed80dc465c9c89960db5937472)
 
 感谢 gardianofthedarkness 指出 novel-ontology-pi 的 v3 分支。其 Novel Console 从小说中梳理人物、地点和故事线，为我们比较剧情记忆的组织方式提供了参考。[novel-ontology-pi v3 调研版本](https://github.com/gardianofthedarkness/novel-ontology-pi/tree/33d62dd081dad6f12b903fd54a5942c4a950b347)
 
