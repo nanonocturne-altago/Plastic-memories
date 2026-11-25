@@ -215,6 +215,48 @@ test('双边证据经服务核对后经历候选、采纳、恢复和遗忘；�
   assert.equal(retry.body.changed, false);
 });
 
+test('仅现实宿主的历史工具和自动归档引文只由读取授权控制', async t => {
+  const config = join(await tempDir(), 'dsh.json');
+  t.mock.method(globalThis, 'fetch', async (url, request) => {
+    if (url.endsWith('/context')) {
+      queries.push(JSON.parse(request.body));
+      return Response.json({ historical: [{ excerpt: '仅在旧归档里的测试标记' }] });
+    }
+    return Response.json({});
+  });
+  const queries = [];
+  const previous = { config: process.env.FISH_MEMORY_DSH_CONFIG, realOnly: process.env.FISH_MEMORY_REAL_ONLY };
+  process.env.FISH_MEMORY_DSH_CONFIG = config;
+  process.env.FISH_MEMORY_REAL_ONLY = '1';
+  t.after(() => {
+    for (const [key, value] of [['FISH_MEMORY_DSH_CONFIG', previous.config], ['FISH_MEMORY_REAL_ONLY', previous.realOnly]]) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  for (const settings of [{ captureTurns: true }, { captureTurns: false, allowHistoryRead: true },
+    { captureTurns: true, allowHistoryRead: false }]) {
+    await writeFile(config, JSON.stringify({ serviceUrl: 'http://127.0.0.1:8787', token: 'test-only-fish-memory-phase-one',
+      sessionIds: ['s'], extraction: { enabled: false }, ...settings }));
+    const tools = [], hooks = new Map(), cleanups = [];
+    const agent = { id: 's', session: {}, ctx: { systemPrompt: { context: () => () => {} },
+      tools: { register: tool => { tools.push(tool.name); return () => {}; } } } };
+    apply({ agents: new Map([['s', agent]]), on: (name, fn) => hooks.set(name, fn),
+      effect: fn => cleanups.push(fn()), logger: { warn: msg => assert.fail(msg) }, llm: { stream: value => value } });
+    try {
+      const allowed = settings.allowHistoryRead === true;
+      assert(tools.includes('fish_recall'));
+      for (const name of ['fish_search_history', 'fish_expand']) assert.equal(tools.includes(name), allowed);
+      hooks.get('session/event')(agent.session, { type: 'turn/start', data: { turn: 1 } });
+      const message = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '读归档' }] };
+      await hooks.get('agent/pre-step')({ agent, turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [message] }));
+      assert.equal(queries.at(-1).includeArchive === true, allowed);
+      const request = { sessionId: 's', messages: [message] };
+      const sent = hooks.get('llm/stream')(request, () => request);
+      assert.equal(JSON.stringify(sent.messages).includes('仅在旧归档里的测试标记'), allowed);
+    } finally { for (const cleanup of cleanups) cleanup(); }
+  }
+});
+
 test('DSH 切换模式持久化，延迟的双边提取仍写入原回合范围，关掉原文保存也可提取助手贡献', async t => {
   const dir = await tempDir(), memory = await startMemory(t, dir), config = join(dir, 'dsh.json');
   await writeFile(config, JSON.stringify({ serviceUrl: memory.base, token: 'test-only-fish-memory-phase-one', sessionIds: ['session-one'], captureTurns: false }));

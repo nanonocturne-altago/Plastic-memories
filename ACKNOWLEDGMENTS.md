@@ -31,3 +31,5 @@
 ## 早期方案调研
 
 感谢 gardianofthedarkness 指出 novel-ontology-pi 的 v3 分支。其 Novel Console 从小说中梳理人物、地点和故事线，为我们比较剧情记忆的组织方式提供了参考。[novel-ontology-pi v3 调研版本](https://github.com/gardianofthedarkness/novel-ontology-pi/tree/33d62dd081dad6f12b903fd54a5942c4a950b347)
+
+本地模型管理使用 llama.cpp 的 `llama-server`。测试包中的官方 b12556 运行时随上游许可分发，安装前核验 SHA-256。[llama.cpp b12556](https://github.com/ggml-org/llama.cpp/releases/tag/b12556) · [MIT 许可](https://github.com/ggml-org/llama.cpp/blob/b12556/LICENSE)

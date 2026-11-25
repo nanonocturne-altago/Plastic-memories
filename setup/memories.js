@@ -314,17 +314,35 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
     } catch (error) { if (ticket === originalGeneration && view === generation) status(error.message || '原文不可用。', true); }
   }
 
+  const rerankReasons = {
+    success: '成功', disabled: '未启用', empty_query: '查询为空', no_candidates: '没有候选',
+    http_error: '服务返回错误', timeout: '请求超时', network_error: '网络连接失败',
+    invalid_json: 'JSON 无法解析', incomplete_response: '模型输出未完成',
+    invalid_response: '响应缺少判别结果', invalid_decision: '候选编号无效', invalid_scores: '返回的评分无效',
+  };
+
   function renderRecalls(result) {
     const target = el('memory-recalls'), query = listing.query.toLowerCase();
     target.replaceChildren();
     const traces = result.traces.filter(trace => !query || trace.query.toLowerCase().includes(query));
-    if (!traces.length) target.append(node('p', 'memory-empty group', '没有符合条件的召回记录。'));
+    if (!traces.length) target.append(node('p', 'memory-empty', '没有符合条件的召回记录。'));
     for (const [index, trace] of traces.entries()) {
-      const block = node('details', 'memory-trace group'); block.open = index === 0;
+      const block = node('details', 'memory-trace'); block.open = index === 0;
       block.append(node('summary', '', `${trace.query || '空查询'} · ${date(trace.createdAt)}`));
       const strategy = { broad_then_rerank: '扩大召回后重排', conservative_hybrid: '保守召回', conservative_fallback: '重排失败，回退保守召回' }[trace.strategy];
       block.append(node('p', 'memory-row-meta', `${trace.candidates.filter(row => row.selected).length} 条选中 · ${strategy || (trace.reranked ? '已重排' : trace.mode === 'hybrid' ? '关键词与向量融合' : '关键词检索')}`
-        + (Number.isFinite(trace.durationMs) ? ` · ${trace.durationMs.toFixed(1)} ms` : '')));
+        + (Number.isFinite(trace.durationMs) ? ` · 总耗时 ${trace.durationMs.toFixed(1)} ms` : '')));
+      const diagnostic = trace.rerankDiagnostic;
+      if (diagnostic) {
+        const outcome = rerankReasons[diagnostic.reason] || diagnostic.reason;
+        const http = Number.isInteger(diagnostic.httpStatus) ? ' · HTTP ' + diagnostic.httpStatus : '';
+        const network = diagnostic.networkCode ? ' · ' + diagnostic.networkCode : '';
+        const attempts = Number.isInteger(diagnostic.attempts) && diagnostic.attempted ? ' · 请求 ' + diagnostic.attempts + ' 次' : '';
+        const first = diagnostic.firstNetworkCode && (diagnostic.attempts > 1 || diagnostic.networkCode !== diagnostic.firstNetworkCode)
+          ? ' · 首次错误 ' + diagnostic.firstNetworkCode : '';
+        const timing = diagnostic.attempted ? ' · 判别耗时 ' + diagnostic.durationMs.toFixed(1) + ' ms' : '';
+        block.append(node('p', 'memory-row-meta', (diagnostic.attempted ? '已尝试重排 · ' : '未尝试重排 · ') + outcome + http + network + attempts + first + timing));
+      }
       if (!trace.candidates.length) block.append(node('p', 'memory-empty', '没有可注入的温层记忆。'));
       for (const row of trace.candidates) {
         const item = node('div', 'memory-trace-row');
@@ -400,6 +418,7 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection) {
     const available = viewAvailable();
     const hint = poolSwitching ? '。正在切换记忆池。' : available ? '' : '。范围已修改，请点击“查看此范围”。';
     el('memory-applied-scope').textContent = '已应用范围 · ' + appliedLocation() + hint;
+    el('memory-query-controls').hidden = !available;
     el('memory-workspace').hidden = !available;
   }
   function renderCharacterContexts(rows) {

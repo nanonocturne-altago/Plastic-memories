@@ -145,6 +145,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
     private let loopback = Set(["127.0.0.1", "::1", "[::1]", "localhost"])
     private let configurationFiles = Set(["fish-memory.env", "fish-buddy-memory.json"])
     private let resources = SystemResources()
+    private let localLlama = LocalLlamaBridge()
     private var backupActive = false
     private var serviceStarting = false
     private let deploymentPathKey = "FishMemoryDeploymentPath"
@@ -202,6 +203,8 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         else { NSApp.activate(ignoringOtherApps: true) }
     }
 
+    func applicationWillTerminate(_ notification: Notification) { localLlama.close() }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func webView(
@@ -229,6 +232,8 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
                 let sample = await resources.sample()
                 replyHandler(sample.webValues, nil)
             }
+        case "local-llama":
+            localLlama.request(payload, reply: replyHandler)
         case "models":
             Task {
                 do { replyHandler(try await fetchModelEndpoint(payload), nil) }
@@ -281,6 +286,10 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
                     let connection = try consoleConnection(payload: ["useInstalled": true])
                     var result: [String: Any] = ["state": try PoolSettings.read(in: directory, settings: settings),
                                                  "connection": connection as Any? ?? NSNull()]
+                    if let base = settings["FISH_MEMORY_EMBED_URL"], !base.isEmpty,
+                       let model = settings["FISH_MEMORY_EMBED_MODEL"], !model.isEmpty {
+                        result["deployedEmbedding"] = ["model": model, "dimensions": Int(settings["FISH_MEMORY_EMBED_DIM"] ?? "4096") ?? 0] as [String: Any]
+                    }
                     result["managedDsh"] = try managedDshInfo()
                     replyHandler(result, nil)
                 }
@@ -308,6 +317,17 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
             } else {
                 replyHandler(["message": "还没有启动日志。"], nil)
             }
+        case "copy-model-address":
+            guard let address = payload["address"] as? String, let url = URLComponents(string: address),
+                  url.scheme == "http", url.host == "127.0.0.1", let port = url.port, (1...65535).contains(port),
+                  address == "http://127.0.0.1:\(port)/v1" else {
+                replyHandler(nil, "本机服务地址无效。")
+                return
+            }
+            let clipboard = NSPasteboard.general
+            clipboard.clearContents()
+            if clipboard.setString(address, forType: .string) { replyHandler([:], nil) }
+            else { replyHandler(nil, "无法复制服务地址。") }
         case "copy-token":
             guard let token = payload["token"] as? String, (24...256).contains(token.utf8.count),
                   token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
@@ -527,6 +547,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         current["sessionIds"] = ids
         current["pools"] = [["name": pool, "sessionIds": ids]]
         current["captureTurns"] = captureTurns
+        current["allowHistoryRead"] = config["allowHistoryRead"] as? Bool == true
         current["extraction"] = route
         if let contexts = current["sessionContexts"] as? [String: Any] {
             let selected = Set(ids)
@@ -626,6 +647,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
 
     private func fetchMemory(_ payload: [String: Any]) async throws -> [String: Any] {
         let operations: [String: (String, String, [String])] = [
+            "checkEmbedding": ("POST", "/v1/embedding-check", []),
             "contexts": ("GET", "/v1/contexts", []),
             "stats": ("GET", "/v1/stats", []),
             "list": ("GET", "/v1/memories", ["query", "kind", "status", "offset", "limit"]),

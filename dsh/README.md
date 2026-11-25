@@ -6,6 +6,10 @@
 | 兼容版 Live2D Stage | 在该宿主的 ACP profile 安装插件，并绑定需要接入的 DSH 会话。角色扮演控件由宿主提供。 |
 | 默认桌宠及自有聊天程序 | 由宿主选择是否注入通用适配器，或直接调用 Plastic memories HTTP 接口。默认桌宠当前使用本地 Markdown。 |
 
+「Agent 会话」中的「允许读取历史原文」对应 `allowHistoryRead`，默认关闭，已有配置缺少该字段时也关闭。启用后，绑定会话可在当前范围搜索、展开历史原文。仅现实模式还可随召回附上归档引文。「保存文字副本」对应 `captureTurns`，独立控制新回合的保存。独立 DSH 使用导出的配置并重启插件后生效。
+
+Windows 用户可在「服务与存储 → 部署」选择「使用 Windows 系统证书」。导出的 DSH 配置会写入布尔值 `windowsSystemCa`，旧配置默认关闭。更新本版插件、替换配置并完全重启独立 DSH 后，聊天和插件请求都会使用该进程的信任库。开启时在 Node 原有信任库上加入 Windows 信任的证书，仍校验证书链和域名。便携版内置的 Node.js 支持此选项，独立 DSH 建议使用 Node.js 24.5 或更新的 24.x 版本。
+
 Node.js 宿主可导入 `dsh-fish-buddy-memory/provider` 的 `createFishMemoryProvider`。使用 Plastic memories 0.4.1 或更新的服务。令牌由宿主保管。传入 `getBinding(source, { signal })`，由宿主根据自己的会话权限决定返回 `{ pool, scope }` 或 `null`。范围是 `{ mode: 'real' }`，或包含 `worldId`、`timelineId` 及可选 `characterId` 的 `roleplay`。工作区聊天也由宿主单独授权绑定。
 
 - `recall({ source, query, includeArchive }, { signal })` 返回 `{ facts, history }`。未绑定时不发网络请求。历史引文只有在现实范围并显式允许时才查询。

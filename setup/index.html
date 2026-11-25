@@ -9,15 +9,16 @@
   <link rel="stylesheet" href="./style.css">
   <script src="./memories.js" defer></script>
   <script src="./pools.js" defer></script>
+  <script src="./local-llama.js" defer></script>
   <script src="./setup.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
-    <div class="sidebar-heading">设置</div>
-    <nav aria-label="配置页面" class="navigation">
+    <div class="sidebar-heading">控制台</div>
+    <nav aria-label="控制台页面" class="navigation">
       <button type="button" class="nav-item" data-go="overview" aria-current="page"><span class="nav-icon home" aria-hidden="true"></span>概览</button>
-      <button type="button" class="nav-item" data-go="memories"><span class="nav-icon memory" aria-hidden="true"></span>记忆</button>
-      <button type="button" class="nav-item" data-go="service"><span class="nav-icon storage" aria-hidden="true"></span>记忆服务</button>
+      <button type="button" class="nav-item" data-go="memories"><span class="nav-icon memory" aria-hidden="true"></span>记忆库</button>
+      <button type="button" class="nav-item" data-go="service"><span class="nav-icon storage" aria-hidden="true"></span>服务与存储</button>
       <button type="button" class="nav-item" data-go="models"><span class="nav-icon model" aria-hidden="true"></span>模型与召回</button>
       <button type="button" class="nav-item" data-go="dsh"><span class="nav-icon chat" aria-hidden="true"></span>Agent 会话</button>
       <button type="button" class="nav-item" data-go="export"><span class="nav-icon download" aria-hidden="true"></span>导出与备份</button>
@@ -26,93 +27,93 @@
   </aside>
   <main id="main" class="main">
     <form id="configuration" class="settings">
-      <section class="pane" id="overview" aria-labelledby="overview-title">
+      <section class="pane console-pane" id="overview" aria-labelledby="overview-title">
         <header class="hero">
           <div class="fish-mark" aria-hidden="true"><span></span></div>
-          <div>
-            <h1 id="overview-title" tabindex="-1">Plastic memories</h1>
-            <p>在这里查看、整理和备份你的聊天记忆。</p>
-          </div>
+          <h1 id="overview-title" tabindex="-1">Plastic memories</h1>
         </header>
 
-        <section class="group overview-notice" aria-labelledby="overview-notice-title">
-          <span class="notice-icon" aria-hidden="true">i</span>
+        <aside class="overview-notice" aria-labelledby="overview-notice-title">
+          <div class="notice-icon" aria-hidden="true">i</div>
           <div>
             <h2 id="overview-notice-title">修改设置前</h2>
-            <p>如果您不确定某项设置的用途，请保留当前值。修改前，请先备份记忆数据和配置文件。设置或操作有误，可能导致已有记忆无法读取或丢失。</p>
+            <p>请先备份记忆和配置。若不确定某项设置的用途，请保留当前值。</p>
+          </div>
+        </aside>
+
+        <div class="overview-columns">
+          <section class="group console-card" aria-labelledby="overview-status-title">
+            <h2 class="console-card-title" id="overview-status-title">当前配置</h2>
+            <div id="overview-status">
+              <button type="button" data-go="service" class="overview-row">
+                <span class="row-label"><span class="status-light" data-light="memory" data-state="off" role="img" aria-label="未配置"></span>服务与存储</span><span id="summary-qdrant" class="row-value"></span><span class="chevron" aria-hidden="true"></span>
+              </button>
+              <button type="button" data-go="models" data-section="memory-embedding-title" class="overview-row">
+                <span class="row-label"><span class="status-light" id="overview-embed-light" data-light="embedding" data-state="off" role="img" aria-label="未配置"></span>记忆嵌入</span><span id="summary-embed" class="row-value"></span><span class="chevron" aria-hidden="true"></span>
+              </button>
+              <button type="button" data-go="models" data-section="memory-recall-title" class="overview-row">
+                <span class="row-label"><span class="status-light" id="overview-recall-light" data-light="recall" data-state="off" role="img" aria-label="未配置"></span>记忆召回</span><span id="summary-recall" class="row-value"></span><span class="chevron" aria-hidden="true"></span>
+              </button>
+              <button type="button" data-go="dsh" data-section="session-binding-title" class="overview-row">
+                <span class="row-label"><span class="status-light" data-light="sessions" data-state="off" role="img" aria-label="待检查"></span>会话绑定</span><span id="summary-sessions" class="row-value">等待读取状态</span><span class="chevron" aria-hidden="true"></span>
+              </button>
+              <button type="button" data-go="dsh" data-section="recording-title" class="overview-row">
+                <span class="row-label"><span class="status-light" data-light="extraction" data-state="off" role="img" aria-label="待检查"></span>事实提取</span><span id="summary-extract" class="row-value">等待读取状态</span><span class="chevron" aria-hidden="true"></span>
+              </button>
+            </div>
+          </section>
+
+          <section class="group console-card" id="resource-monitor" aria-labelledby="resource-title">
+            <h2 class="console-card-title" id="resource-title">系统资源</h2>
+            <dl class="resource-metrics">
+              <div class="resource-metric">
+                <dt>CPU 占用</dt><dd class="resource-value" id="resource-cpu">—</dd>
+                <dd class="resource-detail" id="resource-cpu-model">—</dd>
+              </div>
+              <div class="resource-metric">
+                <dt>GPU 占用</dt><dd class="resource-value" id="resource-gpu">—</dd>
+                <dd class="resource-detail">显存 <span id="resource-vram">—</span><span id="resource-vram-budget" hidden>（建议上限）</span></dd>
+              </div>
+              <div class="resource-metric">
+                <dt>内存占用</dt><dd class="resource-value" id="resource-memory">—</dd>
+                <dd class="resource-detail">总容量 <span id="resource-memory-total">—</span></dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+
+        <section class="group console-card overview-runtime" id="overview-runtime" aria-labelledby="overview-runtime-title" hidden>
+          <h2 class="console-card-title" id="overview-runtime-title">运行详情</h2>
+          <div class="overview-runtime-body">
+            <dl id="overview-indexes"></dl>
+            <details id="overview-session-details" hidden>
+              <summary id="overview-session-count"></summary>
+              <ul id="overview-session-list"></ul>
+            </details>
           </div>
         </section>
 
-        <section class="group resource-card" id="resource-monitor" aria-labelledby="resource-title">
-          <h2 id="resource-title">系统资源</h2>
-          <dl class="resource-metrics">
-            <div class="resource-metric">
-              <dt>CPU 占用</dt><dd class="resource-value" id="resource-cpu">—</dd>
-              <dd class="resource-detail" id="resource-cpu-model">—</dd>
-            </div>
-            <div class="resource-metric">
-              <dt>GPU 占用</dt><dd class="resource-value" id="resource-gpu">—</dd>
-              <dd class="resource-detail">显存 <span id="resource-vram">—</span><span id="resource-vram-budget" hidden>（建议上限）</span></dd>
-            </div>
-            <div class="resource-metric">
-              <dt>内存占用</dt><dd class="resource-value" id="resource-memory">—</dd>
-              <dd class="resource-detail">总容量 <span id="resource-memory-total">—</span></dd>
-            </div>
-          </dl>
+        <section class="group console-card" aria-labelledby="overview-layers-title">
+          <h2 class="console-card-title" id="overview-layers-title">记忆层</h2>
+          <div class="layer-grid">
+            <div class="layer"><span class="layer-id">L0</span><div><h3>会话原文</h3><p>DSH 日志与可选文字副本</p></div></div>
+            <div class="layer"><span class="layer-id">L1</span><div><h3>热记忆</h3><p>会话开始时读取身份摘要</p></div></div>
+            <div class="layer"><span class="layer-id">L2</span><div><h3>温记忆</h3><p>SQLite 关键词与 Qdrant 向量</p></div></div>
+            <div class="layer"><span class="layer-id">L3</span><div><h3>冷档</h3><p>按日期归档的 Markdown</p></div></div>
+          </div>
         </section>
-
-        <div class="group-heading">
-          <h2 title="指示灯显示运行状态，右侧说明当前状态或配置。">当前配置</h2>
-        </div>
-        <div class="group overview-list" id="overview-status">
-          <button type="button" data-go="service" class="overview-row">
-            <span class="row-label"><span class="status-light" data-light="memory" data-state="off" role="img" aria-label="未配置"></span>记忆服务</span><span id="summary-qdrant" class="row-value"></span><span class="chevron" aria-hidden="true"></span>
-          </button>
-          <button type="button" data-go="models" data-section="memory-embedding-title" class="overview-row">
-            <span class="row-label"><span class="status-light" id="overview-embed-light" data-light="embedding" data-state="off" role="img" aria-label="未配置"></span>记忆嵌入</span><span id="summary-embed" class="row-value"></span><span class="chevron" aria-hidden="true"></span>
-          </button>
-          <button type="button" data-go="models" data-section="memory-recall-title" class="overview-row">
-            <span class="row-label"><span class="status-light" id="overview-recall-light" data-light="recall" data-state="off" role="img" aria-label="未配置"></span>记忆召回</span><span id="summary-recall" class="row-value"></span><span class="chevron" aria-hidden="true"></span>
-          </button>
-          <button type="button" data-go="dsh" data-section="session-binding-title" class="overview-row">
-            <span class="row-label"><span class="status-light" data-light="sessions" data-state="off" role="img" aria-label="待检查"></span>会话绑定</span><span id="summary-sessions" class="row-value">等待读取状态</span><span class="chevron" aria-hidden="true"></span>
-          </button>
-          <button type="button" data-go="dsh" data-section="recording-title" class="overview-row">
-            <span class="row-label"><span class="status-light" data-light="extraction" data-state="off" role="img" aria-label="待检查"></span>事实提取</span><span id="summary-extract" class="row-value">等待读取状态</span><span class="chevron" aria-hidden="true"></span>
-          </button>
-        </div>
-
-        <div class="group overview-runtime" id="overview-runtime" hidden>
-          <dl id="overview-indexes"></dl>
-          <details id="overview-session-details" hidden>
-            <summary id="overview-session-count"></summary>
-            <ul id="overview-session-list"></ul>
-          </details>
-        </div>
-
-        <div class="group-heading"><h2>记忆层</h2></div>
-        <div class="group layer-grid">
-          <div class="layer"><span class="layer-id">L0</span><div><h3>会话原文</h3><p>DSH 日志与可选文字副本</p></div></div>
-          <div class="layer"><span class="layer-id">L1</span><div><h3>热记忆</h3><p>会话开始时读取身份摘要</p></div></div>
-          <div class="layer"><span class="layer-id">L2</span><div><h3>温记忆</h3><p>SQLite 关键词与 Qdrant 向量</p></div></div>
-          <div class="layer"><span class="layer-id">L3</span><div><h3>冷档</h3><p>按日期归档的 Markdown</p></div></div>
-        </div>
       </section>
 
-      <section class="pane" id="service" aria-labelledby="service-title" hidden>
+      <section class="pane console-pane" id="service" aria-labelledby="service-title" hidden>
         <header class="pane-header">
-          <h1 id="service-title" tabindex="-1">记忆服务</h1>
-          <p>选择服务怎么运行、向量存在哪里。</p>
+          <h1 id="service-title" tabindex="-1">服务与存储</h1>
         </header>
-        <div class="group-heading"><h2>部署</h2></div>
-        <div class="group service-split">
+        <section class="group console-card service-split" aria-labelledby="service-deployment-title">
+          <h2 class="console-card-title" id="service-deployment-title">部署</h2>
           <div class="preference service-field">
             <div>
               <label for="service-runtime">部署方式</label>
-              <ol class="deployment-notes" id="service-runtime-help">
-                <li><strong>本机 Node.js</strong>（24 或更高版本）。直接在电脑上运行，开销低。</li>
-                <li><strong>Docker Compose</strong> 为已有 Docker 部署的用户准备。</li>
-              </ol>
+              <p id="service-runtime-help">本机 Node.js 需 24 或更高版本。也可用 Docker Compose。</p>
             </div>
             <div class="service-field-control">
               <div class="deployment-select">
@@ -123,12 +124,17 @@
           </div>
           <div class="preference service-field">
             <div>
+              <label for="service-port">服务端口</label>
+              <p id="service-port-help">Agent 连接服务时使用。默认 <code>8787</code>，端口占用时可修改。</p>
+            </div>
+            <div class="service-field-control">
+              <input id="service-port" name="port" type="number" value="8787" min="1" max="65535" required aria-describedby="service-port-help">
+            </div>
+          </div>
+          <div class="preference service-field">
+            <div>
               <label for="service-companion">记忆池</label>
-              <ol class="deployment-notes" id="service-companion-help">
-                <li>一个 Qdrant 服务可管理多个记忆池，默认是 <code>fish</code>。</li>
-                <li>点击 + 添加用途不同的记忆池，各池分别保存记忆。</li>
-                <li>在「Agent 会话」中，选择每个池允许使用记忆的会话。</li>
-              </ol>
+              <p id="service-companion-help">各池独立保存记忆。在「Agent 会话」为会话选池。</p>
             </div>
             <div class="service-field-control pool-controls">
               <div class="pool-name-control">
@@ -142,26 +148,18 @@
               <p id="pool-status" class="status" role="status"></p>
             </div>
           </div>
-          <div class="preference service-field">
-            <div>
-              <label for="service-port">服务端口</label>
-              <ol class="deployment-notes" id="service-port-help">
-                <li>DSH 通过这个端口连接记忆服务。默认 <code>8787</code>。</li>
-                <li>若端口被占用，请换一个空闲端口。「Agent 会话」里的记忆服务地址留空时，会自动跟随这个端口。</li>
-              </ol>
-            </div>
-            <div class="service-field-control">
-              <input id="service-port" name="port" type="number" value="8787" min="1" max="65535" required aria-describedby="service-port-help">
-            </div>
-          </div>
-        </div>
-        <div class="group-heading"><h2>Qdrant</h2></div>
-        <div class="group service-split">
+          <label id="windows-system-ca-row" class="preference service-option" hidden>
+            <span>使用 Windows 系统证书 <small class="detail">适用于卡巴斯基或企业代理检查 HTTPS 的电脑。保存后重启便携版。独立 DSH 需更新插件、导入配置并重启。</small></span>
+            <input class="switch" name="windowsSystemCa" type="checkbox" role="switch">
+          </label>
+        </section>
+        <section class="group console-card service-split" aria-labelledby="service-storage-title">
+          <h2 class="console-card-title" id="service-storage-title">向量存储 · Qdrant</h2>
           <div class="preference service-field">
             <div>
               <label for="service-qdrant-url">专用实例地址</label>
-              <p id="service-qdrant-node-help">Qdrant 填写 HTTP(S) 使用地址（留空使用框内灰色的默认地址）。<br>关闭向量召回且留空时，只使用关键词召回。</p>
-              <p id="service-qdrant-compose-help" hidden>Qdrant 用来按意思找记忆。留空会随项目启动独立的 Qdrant。已有 Plastic memories 专用库时，填写记忆服务容器能访问的 HTTP(S) 地址。</p>
+              <p id="service-qdrant-node-help">填写专用 Qdrant 的 HTTP(S) 地址，留空使用框内默认地址。</p>
+              <p id="service-qdrant-compose-help" hidden>留空会启动独立的 Qdrant。也可填写容器能访问的专用实例地址。</p>
             </div>
             <div class="service-field-control">
               <input id="service-qdrant-url" name="qdrantUrl" type="url" placeholder="填写专用 Qdrant 地址" spellcheck="false" aria-describedby="service-qdrant-node-help">
@@ -170,17 +168,17 @@
           <div class="preference service-field">
             <div>
               <label for="service-qdrant-key">API Key <small>可选</small></label>
-              <p id="service-qdrant-key-help">专用 Qdrant 开启认证时，填写密钥。<br>Docker 自带实例和专用实例开启免认证时可留空。</p>
+              <p id="service-qdrant-key-help">Qdrant 实例开启认证时填写。</p>
             </div>
             <div class="service-field-control">
               <input id="service-qdrant-key" name="qdrantKey" type="password" autocomplete="new-password" placeholder="输入 Qdrant 密钥" aria-describedby="service-qdrant-key-help">
             </div>
           </div>
-        </div>
+        </section>
         <div class="service-launch" id="service-launch">
           <div class="service-launch-row">
             <button type="button" class="button" id="show-start-log" hidden>logs</button>
-            <button type="button" class="button" data-save-pane="service" aria-label="保存记忆服务设置">保存</button>
+            <button type="button" class="button" data-save-pane="service" aria-label="保存服务与存储设置">保存</button>
             <button type="button" class="button primary" id="start-service" hidden>保存并启动</button>
             <button type="button" class="button" id="stop-service" hidden>关闭服务</button>
           </div>
@@ -191,7 +189,7 @@
           </div>
           <p class="status result" id="service-log-status" role="status"></p>
         </div>
-        <div class="group service-guide" id="service-manual">
+        <div class="group console-card service-guide" id="service-manual">
           <button type="button" class="service-guide-toggle" id="service-guide-toggle" aria-expanded="false" aria-controls="service-guide-steps"><span aria-hidden="true">▸</span>保存与启动</button>
           <ol id="service-guide-steps" hidden>
             <li>在「模型与召回」设置嵌入模型。首次只想跑通服务时，可以将召回方式设为「仅关键词」。</li>
@@ -210,57 +208,80 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
           <h1 id="models-title" tabindex="-1">模型与召回</h1>
           <p>从模型服务读取模型，并设置记忆召回方式。</p>
         </header>
-        <div class="group-heading"><h2 id="presets-title">模型预设</h2></div>
-        <div class="group preset-list" role="group" aria-labelledby="presets-title">
-          <button type="button" class="preset" data-preset="hypermode">
-            <strong>Hypermode</strong><span>8B 嵌入 · 8B 重排</span>
-          </button>
-          <button type="button" class="preset" data-preset="lightweight">
-            <strong>Lightweight</strong><span>0.6B 嵌入 · 关闭重排</span>
-          </button>
-        </div>
-        <p id="preset-status" class="status result" role="status"></p>
-        <div class="group-heading"><h2 id="llama-service-title">模型服务</h2></div>
-        <div class="group model-service-card" id="llama-service" role="group" aria-labelledby="llama-service-title">
-          <div class="model-service-lights">
-            <span class="row-label"><span class="status-light" id="llama-component-light" data-state="off" role="img" aria-label="未配置"></span>llama 组件</span>
-            <span class="row-label"><span class="status-light" id="embed-service-light" data-state="off" role="img" aria-label="未配置"></span>嵌入器</span>
-            <span class="row-label"><span class="status-light" id="rerank-service-light" data-state="off" role="img" aria-label="未配置"></span>重排器</span>
-          </div>
-          <p id="detection" class="status" role="status">读取已启用的嵌入和重排模型。</p>
-        </div>
-        <div class="model-service-actions">
-          <button id="detect" type="button" class="button">读取模型</button>
-        </div>
-        <div class="group-heading"><h2 id="memory-recall-title" tabindex="-1">记忆召回</h2></div>
-        <div class="group" role="group" aria-labelledby="memory-recall-title">
+        <div class="group">
           <div class="preference recall-mode">
-            <span id="recall-mode-label">召回方式</span>
-            <div class="recall-mode-options" role="radiogroup" aria-labelledby="recall-mode-label">
+            <span id="memory-recall-title" tabindex="-1">召回方式</span>
+            <div class="recall-mode-options" role="radiogroup" aria-labelledby="memory-recall-title">
               <label><input type="radio" name="recallMode" value="keyword"><span>仅关键词</span></label>
               <label><input type="radio" name="recallMode" value="hybrid" checked><span>关键词 + 向量</span></label>
             </div>
           </div>
-          <label class="preference"><span>启用重排 <small class="detail">扩大候选召回，再判断哪些记忆需要注入</small></span><input class="switch" name="reranking" type="checkbox" role="switch" checked></label>
-          <fieldset id="rank-fields" disabled hidden>
-            <label class="preference"><span>判别服务</span><select name="rerankProtocol"><option value="chat" selected>对话 API（如 DeepSeek）</option><option value="rerank">重排模型（如 Qwen）</option></select></label>
-            <div class="preference model-choice">
-              <span id="rerank-model-label">模型</span>
-              <span id="rerank-model-display" class="model-name">待读取</span>
-              <select id="rerank-model-select" name="rerankModel" aria-labelledby="rerank-model-label" hidden disabled></select>
-            </div>
-            <label class="preference"><span>服务基地址</span><input type="url" name="rerankUrl" spellcheck="false" value="https://api.deepseek.com"></label>
-            <label class="preference"><span>API Key <small id="rerank-key-hint">DeepSeek 需要</small></span><input name="rerankKey" type="password" autocomplete="new-password" placeholder="输入模型服务密钥"></label>
-          </fieldset>
         </div>
+        <section class="group model-card" data-role="rerank" aria-labelledby="memory-reranking-title">
+          <header class="model-card-head"><h2 id="memory-reranking-title" tabindex="-1">记忆重排</h2><label class="card-switch">启用重排 <input class="switch" name="reranking" type="checkbox" role="switch" checked></label></header>
+          <fieldset id="rank-fields" aria-labelledby="memory-reranking-title">
+            <div class="preference">
+              <span id="rerank-source-label">模型来源</span>
+              <div class="recall-mode-options" role="radiogroup" aria-labelledby="rerank-source-label">
+                <label><input type="radio" name="rerankSource" value="local"><span>本地 llama.cpp</span></label>
+                <label><input type="radio" name="rerankSource" value="external" checked><span>外部 API</span></label>
+              </div>
+            </div>
+            <div data-local hidden></div>
+            <div data-external>
+              <label class="preference"><span>判别协议</span><select name="rerankProtocol"><option value="chat">对话 API（如 DeepSeek）</option><option value="rerank">重排 API（如 Qwen）</option></select></label>
+              <label class="preference"><span>服务基地址</span><input type="url" name="rerankUrl" spellcheck="false" value="https://api.deepseek.com"></label>
+              <label class="preference"><span>API Key <small id="rerank-key-hint">DeepSeek 需要</small></span><input name="rerankKey" type="password" autocomplete="new-password" placeholder="输入服务密钥"></label>
+              <div class="preference">
+                <label id="rerank-model-label" for="rerank-model-select">模型</label>
+                <div class="model-control">
+                  <span id="rerank-model-display" class="model-name">待读取</span>
+                  <select id="rerank-model-select" name="rerankModel" aria-labelledby="rerank-model-label" hidden disabled></select>
+                  <button id="rerank-detect" type="button" class="button">读取模型</button>
+                </div>
+              </div>
+            </div>
+          </fieldset>
+          <p id="rerank-inactive" class="card-note" hidden>重排已关闭。</p>
+          <div class="model-health" data-api-health>
+            <span id="rerank-service-light" class="status-light" data-state="off" role="img" aria-label="未启用"></span>
+            <span id="rerank-detection" class="status" role="status"></span>
+          </div>
+          <div class="model-process" data-process hidden>
+            <span class="status-light" data-process-light role="img"></span><output aria-live="polite"></output>
+            <button type="button" class="button primary" data-action="start">启动</button>
+            <button type="button" class="button" data-action="stop" hidden>停止</button>
+          </div>
+          <p class="status model-feedback" data-feedback role="status"></p>
+          <div class="pane-save group-save"><span id="save-rerank-status" class="status" role="status"></span><button type="button" class="button" data-save-pane="models" data-save-status="save-rerank-status" aria-label="保存模型与召回设置">保存</button></div>
+        </section>
+        <section class="group model-card" data-role="embed" aria-labelledby="memory-embedding-title">
+          <header class="model-card-head"><h2 id="memory-embedding-title" tabindex="-1">记忆嵌入</h2></header>
+          <p class="card-note" id="embed-fingerprint-status" hidden></p>
+          <div id="embed-index-warning" class="index-warning" role="status" hidden>
+            <strong></strong><p></p>
+          </div>
+          <fieldset id="embed-fields" aria-labelledby="memory-embedding-title">
+            <div class="preference">
+              <span id="embed-source-label">模型来源</span>
+              <div class="recall-mode-options" role="radiogroup" aria-labelledby="embed-source-label">
+                <label><input type="radio" name="embedSource" value="local"><span>本地 llama.cpp</span></label>
+                <label><input type="radio" name="embedSource" value="external" checked><span>外部 API</span></label>
+              </div>
+            </div>
+            <div data-local hidden></div>
+            <div data-external>
 
-        <div class="group-heading"><h2 id="memory-embedding-title" tabindex="-1">记忆嵌入</h2></div>
-        <div class="group" role="group" aria-labelledby="memory-embedding-title">
-          <fieldset id="embed-fields">
-            <div class="preference model-choice">
-              <span id="embed-model-label">模型</span>
-              <span id="embed-model-display" class="model-name">待读取</span>
-              <select id="embed-model-select" name="embedModel" aria-labelledby="embed-model-label" hidden disabled></select>
+              <label class="preference"><span>服务基地址</span><input type="url" name="embedUrl" spellcheck="false"></label>
+              <label class="preference"><span>API Key <small>可选</small></span><input name="embedKey" type="password" autocomplete="new-password" placeholder="输入服务密钥"></label>
+              <div class="preference">
+                <label id="embed-model-label" for="embed-model-select">模型</label>
+                <div class="model-control">
+                  <span id="embed-model-display" class="model-name">待读取</span>
+                  <select id="embed-model-select" name="embedModel" aria-labelledby="embed-model-label" hidden disabled></select>
+                  <button id="embed-detect" type="button" class="button">读取模型</button>
+                </div>
+              </div>
             </div>
             <div class="preference">
               <span id="dimensions-label">向量维度</span>
@@ -273,12 +294,51 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
               </div>
               <input type="hidden" name="dimensions">
             </div>
-            <label class="preference"><span>服务基地址</span><input type="url" name="embedUrl" spellcheck="false"></label>
-            <label class="preference"><span>API Key <small>可选</small></span><input type="password" name="embedKey" autocomplete="new-password" placeholder="输入嵌入服务密钥"></label>
           </fieldset>
-          <p id="embed-inactive" class="preference status" hidden>当前召回方式无需嵌入。</p>
+          <p id="embed-inactive" class="card-note" hidden>仅关键词召回无需嵌入模型。</p>
+          <div class="model-health" data-api-health>
+            <span id="embed-service-light" class="status-light" data-state="off" role="img" aria-label="未启用"></span>
+            <span id="embed-detection" class="status" role="status"></span>
+          </div>
+          <div class="model-process" data-process hidden>
+            <span class="status-light" data-process-light role="img"></span><output aria-live="polite"></output>
+            <button type="button" class="button primary" data-action="start">启动</button>
+            <button type="button" class="button" data-action="stop" hidden>停止</button>
+          </div>
+          <p class="status model-feedback" data-feedback role="status"></p>
           <div class="pane-save group-save"><span id="save-models-status" class="status" role="status"></span><button type="button" class="button" data-save-pane="models" aria-label="保存模型与召回设置">保存</button></div>
-        </div>
+        </section>
+        <template id="local-model-fields">
+          <button type="button" class="button install-model" data-action="install" hidden>安装服务</button>
+          <div data-config hidden>
+            <div class="preference"><span>GGUF 模型</span><div class="model-control">
+              <output data-key="model" class="model-filename" aria-label="GGUF 文件">未选择模型</output>
+              <button type="button" class="button" data-action="pick" data-kind="model">选择文件</button>
+            </div></div>
+            <div class="preference"><span>服务地址</span><div class="model-control">
+              <output data-address class="model-address">启动后显示</output>
+              <button type="button" class="button token-copy" data-action="copy" title="复制服务地址" aria-label="复制服务地址" disabled><span class="token-copy-icon" aria-hidden="true"></span></button>
+            </div></div>
+            <details class="model-runtime">
+              <summary>运行设置 <span data-device></span></summary>
+              <div class="preference"><span>llama-server</span><div class="model-control">
+                <output data-key="server" class="model-filename" aria-label="llama-server 文件"></output>
+                <button type="button" class="button" data-action="pick" data-kind="server">选择程序</button>
+              </div></div>
+              <label class="preference"><span>端口</span><input data-key="port" type="number" min="1" max="65535"></label>
+              <label class="preference"><span>仅用 CPU 和内存</span><input class="switch" data-key="cpu" type="checkbox" role="switch"></label>
+            </details>
+          </div>
+        </template>
+        <dialog id="install-model-runtime" aria-labelledby="install-runtime-title">
+          <h2 id="install-runtime-title">安装本地 llama.cpp</h2>
+          <p>安装官方运行时，或选择已有的 llama-server。</p>
+          <div class="local-actions">
+            <button type="button" class="button" data-action="cancel">取消</button>
+            <button type="button" class="button" data-action="existing">选择已有程序</button>
+            <button type="button" class="button primary" data-action="download">安装运行时</button>
+          </div>
+        </dialog>
       </section>
 
       <section class="pane" id="dsh" aria-labelledby="dsh-title" hidden>
@@ -304,33 +364,32 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
           </div>
         </div>
 
-        <div class="group-heading"><h2>记忆服务连接</h2></div>
-        <div class="group">
+        <div class="group-heading"><h2 id="agent-connection-title">记忆服务连接</h2></div>
+        <section class="group agent-connection" aria-labelledby="agent-connection-title">
           <div class="preference service-field">
-            <div>
-              <label for="dsh-service-url">记忆服务地址</label>
-              <p id="dsh-service-url-help">使用本地记忆服务的时候留空。<br>连接其他设备上的服务时，请填写可访问的 HTTP(S) 地址。</p>
-            </div>
+            <label for="dsh-service-url">记忆服务地址</label>
             <input id="dsh-service-url" type="url" name="serviceUrl" placeholder="http://127.0.0.1:8787" spellcheck="false" aria-describedby="dsh-service-url-help">
+            <p class="connection-help" id="dsh-service-url-help">使用本地记忆服务的时候留空。连接其他设备上的服务时，请填写可访问的 HTTP(S) 地址。</p>
           </div>
           <div class="preference service-field">
-            <div>
-              <label for="memory-token">记忆服务令牌</label>
-              <p id="memory-token-help">记忆服务和 DSH 共用这个令牌。首次配置保留自动生成的值，已有部署填回服务正在使用的令牌。</p>
-              <p id="new-token-help">已有部署更换令牌时，重新导出并替换服务和 DSH 两份配置，再重启两端。</p>
-            </div>
+            <label for="memory-token">记忆服务令牌</label>
             <div class="field-action">
               <input id="memory-token" name="token" type="password" autocomplete="new-password" required minlength="24" maxlength="256" aria-describedby="memory-token-help">
               <button id="copy-token" type="button" class="button token-copy" aria-label="复制记忆服务令牌" title="复制记忆服务令牌"><span class="token-copy-icon" aria-hidden="true"></span></button>
               <button id="new-token" type="button" class="button" aria-describedby="new-token-help">重新生成</button>
               <span id="copy-token-status" class="token-copy-status" role="status"></span>
             </div>
+            <div class="connection-help">
+              <p id="memory-token-help">记忆服务和 DSH 共用这个令牌。首次配置保留自动生成的值，已有部署填回服务正在使用的令牌。</p>
+              <p id="new-token-help">已有部署更换令牌时，重新导出并替换服务和 DSH 两份配置，再重启两端。</p>
+            </div>
           </div>
-        </div>
+        </section>
 
         <div class="group-heading"><h2 id="recording-title" tabindex="-1">记录与提取</h2></div>
         <div class="group">
           <label class="preference"><span>保存文字副本 <small class="detail">在「历史原文」查看新完成的回合</small></span><input class="switch" name="captureTurns" type="checkbox" role="switch" checked></label>
+          <label class="preference"><span>允许读取历史原文 <small class="detail">允许绑定的聊天会话搜索、展开当前范围的旧原文，用于回忆</small></span><input class="switch" name="allowHistoryRead" type="checkbox" role="switch"></label>
           <label class="preference"><span>自动提取事实 <small class="detail">回合结束后记入可长期使用的事实</small></span><input class="switch" name="extraction" type="checkbox" role="switch" checked></label>
           <fieldset id="extraction-fields">
             <label class="preference"><span>DSH 认证路由</span><select name="extractionProvider"><option value="">沿用会话模型和认证</option><option value="deepseek-account">DeepSeek 账号</option><option value="deepseek-official">DeepSeek API Key</option></select></label>
@@ -343,59 +402,83 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
         </footer>
       </section>
 
-      <section class="pane" id="memories" aria-labelledby="memories-title" hidden>
+      <section class="pane console-pane" id="memories" aria-labelledby="memories-title" hidden>
         <header class="pane-header">
-          <h1 id="memories-title" tabindex="-1">记忆</h1>
-          <p>查看记住了什么、回查原话，并处理更正。</p>
+          <h1 id="memories-title" tabindex="-1">记忆库</h1>
         </header>
-        <div class="memory-toolbar">
-          <div class="memory-filters"><label for="memory-pool-view">记忆池</label><select id="memory-pool-view"><option value="fish">fish</option></select></div>
-          <div class="memory-filters">
-            <label for="memory-context-mode">记忆范围</label>
-            <select id="memory-context-mode"><option value="real">现实／线上对话</option><option value="roleplay">角色扮演</option><option value="legacy">旧记忆／待归类</option></select>
-            <span id="memory-roleplay-fields" hidden>
+        <section class="group console-card" aria-labelledby="memory-query-title">
+          <h2 class="console-card-title" id="memory-query-title">查找记忆</h2>
+          <div class="memory-query-body">
+            <div class="memory-filters">
+              <div class="memory-field">
+                <label for="memory-pool-view">记忆池</label>
+                <select id="memory-pool-view"><option value="fish">fish</option></select>
+              </div>
+              <div class="memory-field">
+                <label for="memory-context-mode">记忆范围</label>
+                <select id="memory-context-mode"><option value="real">现实／线上对话</option><option value="roleplay">角色扮演</option><option value="legacy">旧记忆／待归类</option></select>
+              </div>
+              <button id="memory-context-apply" class="button" type="button">查看此范围</button>
+            </div>
+            <div class="memory-filters" id="memory-roleplay-fields" hidden>
               <label for="memory-world">世界</label>
               <input id="memory-world" value="default" maxlength="48" pattern="[a-zA-Z0-9_-]+" size="12" disabled>
               <label for="memory-timeline">剧情线</label>
               <input id="memory-timeline" value="main" maxlength="48" pattern="[a-zA-Z0-9_-]+" size="12" disabled>
-            </span>
-            <button id="memory-context-apply" class="button" type="button">查看此范围</button>
+            </div>
+            <div class="memory-filters" id="memory-character-picker" hidden>
+              <label for="memory-character-context">按角色选择剧情</label>
+              <select id="memory-character-context"><option value="">自填世界和剧情线</option></select>
+            </div>
+            <p id="memory-applied-scope" class="status" role="status"></p>
+            <p id="memory-scope-warning" class="status error" role="status"></p>
+            <div id="memory-query-controls">
+              <div class="memory-search">
+                <input id="memory-query" type="search" aria-label="查找记忆或原文" placeholder="输入关键词" maxlength="2000">
+                <button id="memory-search" class="button primary" type="button">查找</button>
+                <button id="memory-refresh" class="button" type="button">刷新</button>
+              </div>
+              <p id="memory-query-status" class="status" role="status"></p>
+            </div>
           </div>
-          <div class="memory-filters" id="memory-character-picker" hidden><label for="memory-character-context">按角色选择剧情</label><select id="memory-character-context"><option value="">自填世界和剧情线</option></select></div>
-          <p id="memory-applied-scope" class="status" role="status"></p>
-          <p id="memory-scope-warning" class="status result error" role="status"></p>
-        </div>
-        <div id="memory-workspace">
-        <div class="memory-toolbar">
-          <label class="memory-query-label" for="memory-query">查找记忆或原文</label>
-          <div class="memory-search"><input id="memory-query" type="search" placeholder="输入关键词" maxlength="2000"><button id="memory-search" class="button primary" type="button">查找</button><button id="memory-refresh" class="button" type="button">刷新</button></div>
-          <p id="memory-query-status" class="status" role="status"></p>
-          <p id="memory-summary" class="status"></p>
-        </div>
-        <div class="memory-tabs" role="tablist" aria-label="记忆视图">
-          <button type="button" id="memory-tab-facts" role="tab" data-memory-tab="facts" aria-selected="true" aria-controls="memory-panel-facts">已记住</button>
-          <button type="button" id="memory-tab-history" role="tab" data-memory-tab="history" aria-selected="false" aria-controls="memory-panel-history" tabindex="-1">历史原文</button>
-          <button type="button" id="memory-tab-recalls" role="tab" data-memory-tab="recalls" aria-selected="false" aria-controls="memory-panel-recalls" tabindex="-1">召回记录</button>
-        </div>
-        <p id="memory-status" class="status result" role="status" aria-live="polite"></p>
-        <section id="memory-panel-facts" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-facts">
-          <div class="memory-filters"><label for="memory-filter">显示</label><select id="memory-filter"><option value="active">当前记忆</option><option value="conflicts">待处理更正</option><option value="all">包含已忘记</option></select></div>
-          <div id="memory-list" class="memory-list group"></div>
-          <button id="memory-more" type="button" class="button" hidden>加载更多</button>
-          <article id="memory-detail" class="memory-detail group" hidden></article>
         </section>
-        <section id="memory-panel-history" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-history" hidden>
-          <div class="memory-filters"><label for="memory-date">日期</label><input id="memory-date" type="date"><span class="detail">按上海时间查看已保存回合</span></div>
-          <p id="memory-coverage" class="status memory-boundary"></p>
-          <div id="memory-history-list" class="memory-list group"></div>
-          <button id="memory-history-more" type="button" class="button" hidden>加载更多</button>
-          <article id="memory-original" class="memory-detail group" hidden></article>
-        </section>
-        <section id="memory-panel-recalls" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-recalls" hidden>
-          <p class="status memory-boundary">保留最近 50 次召回。输入问题后点击“试一次召回”，查看选中和落选原因。</p>
-          <button id="memory-try-recall" type="button" class="button">试一次召回</button>
-          <div id="memory-recalls" class="memory-recalls"></div>
-        </section>
+        <div class="group console-card" id="memory-workspace">
+          <div class="memory-tabs" role="tablist" aria-label="记忆视图">
+            <button type="button" id="memory-tab-facts" role="tab" data-memory-tab="facts" aria-selected="true" aria-controls="memory-panel-facts">已记住</button>
+            <button type="button" id="memory-tab-history" role="tab" data-memory-tab="history" aria-selected="false" aria-controls="memory-panel-history" tabindex="-1">历史原文</button>
+            <button type="button" id="memory-tab-recalls" role="tab" data-memory-tab="recalls" aria-selected="false" aria-controls="memory-panel-recalls" tabindex="-1">召回记录</button>
+          </div>
+          <p id="memory-status" class="status" role="status" aria-live="polite"></p>
+          <section id="memory-panel-facts" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-facts">
+            <div class="memory-results">
+              <div class="memory-panel-toolbar">
+                <div class="memory-filters"><label for="memory-filter">显示</label><select id="memory-filter"><option value="active">当前记忆</option><option value="conflicts">待处理更正</option><option value="all">包含已忘记</option></select></div>
+                <p id="memory-summary" class="status"></p>
+              </div>
+              <div id="memory-list" class="memory-list"></div>
+              <div class="memory-pagination"><button id="memory-more" type="button" class="button" hidden>加载更多</button></div>
+            </div>
+            <article id="memory-detail" class="memory-detail" hidden></article>
+          </section>
+          <section id="memory-panel-history" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-history" hidden>
+            <div class="memory-results">
+              <div class="memory-panel-toolbar">
+                <div class="memory-filters"><label for="memory-date">日期</label><input id="memory-date" type="date"></div>
+                <span class="status">按上海时间查看已保存回合</span>
+              </div>
+              <p id="memory-coverage" class="status memory-boundary"></p>
+              <div id="memory-history-list" class="memory-list"></div>
+              <div class="memory-pagination"><button id="memory-history-more" type="button" class="button" hidden>加载更多</button></div>
+            </div>
+            <article id="memory-original" class="memory-detail" hidden></article>
+          </section>
+          <section id="memory-panel-recalls" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-recalls" hidden>
+            <div class="memory-panel-toolbar">
+              <p class="status">保留最近 50 次召回。输入问题后可以试一次召回。</p>
+              <button id="memory-try-recall" type="button" class="button">试一次召回</button>
+            </div>
+            <div id="memory-recalls" class="memory-recalls"></div>
+          </section>
         </div>
       </section>
 
@@ -406,11 +489,11 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
         <div class="group">
           <div class="preference export-file">
             <div><h2>服务配置</h2><p><code>fish-memory.env</code> · 保存到项目目录</p></div>
-            <button type="button" id="export-env" class="button primary">导出服务配置…</button>
+            <button type="button" id="export-env" class="button" aria-label="导出服务配置">导出</button>
           </div>
           <div class="preference export-file">
             <div><h2>DSH 配置</h2><p><code>fish-buddy-memory.json</code> · 保存到 DSH 配置目录</p></div>
-            <button type="button" id="export-dsh" class="button primary">导出 DSH 配置…</button>
+            <button type="button" id="export-dsh" class="button" aria-label="导出 DSH 配置">导出</button>
           </div>
         </div>
         <p id="export-status" class="status result" role="status"></p>

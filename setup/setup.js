@@ -14,13 +14,9 @@ const defaultModelAddresses = {
 };
 const modelDefault = name => name === 'rerankUrl' && value('rerankProtocol') === 'chat'
   ? deepSeekJudgeAddress : defaultModelAddresses[name] || '';
-const effectiveAddress = name => value(name) || modelDefault(name);
-const presets = {
-  hypermode: {
-    name: 'Hypermode', embedding: '8', reranker: '8',
-    timing: { vectorMs: 2500, rerankMs: 10000, contextMs: 14000 },
-  },
-  lightweight: { name: 'Lightweight', embedding: '0.6', reranker: null, timing: defaultTiming },
+const effectiveAddress = name => {
+  if (modelPickers.some(picker => picker.source === 'local' && name === picker.prefix + 'Url')) return value(name);
+  return value(name) || modelDefault(name);
 };
 let recallTiming = defaultTiming;
 let dshRecallTimeoutOverride;
@@ -28,6 +24,38 @@ let installedDsh;
 const embeddingPicker = { prefix: 'embed', model: 'embedModel', label: '嵌入', preferred: 'qwen3-embedding-8b', enabled: usesVectorRecall };
 const rerankingPicker = { prefix: 'rerank', model: 'rerankModel', label: '重排', preferred: 'deepseek-flash', enabled: () => checked('reranking') };
 const modelPickers = [embeddingPicker, rerankingPicker];
+for (const picker of modelPickers) {
+  picker.source = 'external';
+  picker.local = { base: '', alias: '' };
+  picker.external = { url: value(picker.prefix + 'Url'), key: '', model: picker.preferred, protocol: 'chat' };
+}
+
+function externalConnection(picker) {
+  return { url: value(picker.prefix + 'Url'), key: value(picker.prefix + 'Key'),
+    model: value(picker.model) || picker.preferred || '',
+    ...(picker === rerankingPicker ? { protocol: value('rerankProtocol') } : {}) };
+}
+
+function applySource(picker, source) {
+  picker.source = source;
+  field(picker.prefix + 'Source').value = source;
+  const local = source === 'local';
+  const external = picker.external;
+  field(picker.prefix + 'Url').value = local ? picker.local.base : external.url;
+  field(picker.prefix + 'Key').value = local ? '' : external.key;
+  if (picker === rerankingPicker) field('rerankProtocol').value = local ? 'rerank' : external.protocol;
+  picker.preferred = local ? picker.local.alias : external.model;
+  picker.connection = undefined;
+  field(picker.model).replaceChildren();
+}
+
+function selectSource(picker, source) {
+  if (source === picker.source) return;
+  if (picker.source === 'external') picker.external = externalConnection(picker);
+  applySource(picker, source);
+  refresh();
+}
+
 const backupButtons = [...document.querySelectorAll('[data-backup]')];
 let useInstalledBackupConfig = true;
 let preparedBackup;
@@ -50,12 +78,14 @@ let modelStatusPending = false;
 let modelStatusTimer;
 let modelSettings = {};
 let embeddingReading;
+let poolIndexReadings;
+let savedEmbeddingReference;
 let rerankingReading;
-const statusLabels = { off: '未启用', fault: '故障', connecting: '正在连接', starting: '准备中', ready: '工作正常',
+const statusLabels = { off: '未启用', fault: '故障', warning: '需要注意', connecting: '正在连接', starting: '准备中', ready: '工作正常',
   idle: '等待上线', partial: '部分在线', expired: '心跳过期' };
 const overviewLights = document.querySelectorAll('#overview-status [data-light]:not(#overview-embed-light, #overview-recall-light)');
 const modelLights = {
-  embedding: el('embed-service-light'), reranking: el('rerank-service-light'), llama: el('llama-component-light'),
+  embedding: el('embed-service-light'), reranking: el('rerank-service-light'),
 };
 const localModelHosts = new Set(['127.0.0.1', '[::1]', 'localhost']);
 const envFields = ['token', 'companion', 'port', 'qdrantUrl', 'embedUrl', 'rerankUrl'];
@@ -63,7 +93,7 @@ const dshFields = ['token', 'serviceUrl', 'extractionModel'];
 const paneFields = {
   service: ['runtime', 'port', 'qdrantUrl', 'qdrantKey'],
   models: ['recallMode', 'dimensions', 'embedUrl', 'embedKey', 'reranking', 'rerankProtocol', 'rerankUrl', 'rerankKey'],
-  dsh: ['serviceUrl', 'token', 'captureTurns', 'extraction', 'extractionProvider', 'extractionModel'],
+  dsh: ['serviceUrl', 'token', 'captureTurns', 'allowHistoryRead', 'extraction', 'extractionProvider', 'extractionModel'],
 };
 let savingPane = false;
 let loadedMemoryConnection;
@@ -80,6 +110,7 @@ const memoryPools = new MemoryPools({
     if (Array.isArray(config.sessionIds)) {
       installedDsh = config;
       field('captureTurns').checked = config.captureTurns === true;
+      field('allowHistoryRead').checked = config.allowHistoryRead === true;
       field('extraction').checked = config.extraction?.enabled !== false;
       const route = config.extraction?.provider;
       const model = config.extraction?.model;
@@ -127,7 +158,7 @@ function openPane(id, focus = true) {
   }
   el('main').scrollTop = 0;
   if (focus) el(`${id}-title`).focus({ preventScroll: true });
-  if (id === 'models') void readActiveModels();
+  if (id === 'models') { void readActiveModels(); void localLlama.refresh(); }
   if (id === 'memories') void memoryViewer.open();
 }
 
@@ -216,8 +247,69 @@ function displayStatusLight(light, reading) {
   light.setAttribute('aria-label', text);
 }
 
+function embeddingChangeWarning() {
+  if (!usesVectorRecall()) return null;
+  const saved = memoryPools.state.preferences?.models;
+  const sameSelection = saved && saved.embedModel === embeddingPicker.preferred
+    && (saved.embedUrl || modelDefault('embedUrl')) === effectiveAddress('embedUrl');
+  const selected = value('embedModel') || (sameSelection ? saved.embedModel : '');
+  const selectedDimensions = Number(value('dimensions') || (sameSelection && selected === saved.embedModel ? saved.dimensions : 0));
+  const fallback = memoryPools.deployedEmbedding ?? savedEmbeddingReference;
+  const pools = poolIndexReadings ?? (fallback ? [{ embedding: { indexed: fallback } }] : []);
+  const warnings = [];
+  for (const { name, embedding, pending, archivePending } of pools) {
+    const { indexed, configured, rebuilding, observedDimensions } = embedding;
+    const pool = name ? `记忆池「${name}」` : '已保存的配置';
+    if (validDimensions(observedDimensions) && configured && observedDimensions !== configured.dimensions) {
+      warnings.push({ state: 'fault', title: '服务输出维度不匹配',
+        detail: `${pool}的运行配置为 ${configured.dimensions} 维，服务实际返回 ${observedDimensions} 维。请测试嵌入维度，保存并启动正确的配置，维度变化后须重建旧记忆的向量索引。` });
+      continue;
+    }
+    const fingerprint = embedding.fingerprint;
+    const sameShape = selected === configured?.model && selectedDimensions === configured?.dimensions;
+    const localChanged = sameShape && embeddingPicker.source === 'local' && embeddingPicker.local.sha256
+      && fingerprint?.sha256 && fingerprint.sha256 !== embeddingPicker.local.sha256;
+    if (fingerprint?.state === 'changed' || localChanged) {
+      const local = localChanged || fingerprint.method === 'gguf-sha256';
+      warnings.push({ state: 'warning', title: local ? '同名 GGUF 已变化' : '同名模型输出已变化',
+        detail: pool + (local ? '的 GGUF 文件 SHA-256 与索引基线不同。'
+          : '的固定文本连续两轮检测到向量偏移。') + '如要使用新模型，请按新配置重启记忆服务，复核后将重建向量索引。' });
+      continue;
+    }
+    if (!indexed) continue;
+    const model = selected || configured?.model;
+    const dimensions = selectedDimensions || (model === configured?.model ? configured?.dimensions : null);
+    const dimChanged = validDimensions(dimensions) && validDimensions(indexed.dimensions) && dimensions !== indexed.dimensions;
+    const modelChanged = model && indexed.model && model !== indexed.model;
+    const before = [indexed.model, indexed.dimensions && `${indexed.dimensions} 维`].filter(Boolean).join(' · ') || '旧索引';
+    const after = [model || configured?.model, dimensions ? `${dimensions} 维` : '维度待检测'].filter(Boolean).join(' · ');
+    const applied = configured && model === configured.model && (!dimensions || dimensions === configured.dimensions);
+    if (applied && rebuilding) {
+      warnings.push({ state: dimChanged || (indexed.dimensions && indexed.dimensions !== configured?.dimensions) ? 'fault' : 'warning',
+        title: '向量索引重建中', detail: `${pool}正在从「${before}」重建至「${configured.model} · ${configured.dimensions} 维」。待处理温记忆 ${pending} 条、冷档 ${archivePending} 页。` });
+    } else if (applied && (dimChanged || modelChanged)) {
+      warnings.push({ state: dimChanged ? 'fault' : 'warning', title: '向量索引待重建',
+        detail: `${pool}已加载「${after}」，旧索引为「${before}」。正在等待索引初始化，如持续等待请检查 Qdrant 连接。` });
+    } else if (dimChanged || modelChanged) {
+      const apply = nativeHost ? '请在「服务与存储」关闭正在运行的服务，再点「保存并启动」。'
+        : '请在「导出与备份」导出服务配置，按新配置重启记忆服务。';
+      warnings.push({ state: dimChanged ? 'fault' : 'warning', title: dimChanged ? '维度变化 · 需重建' : '模型变化 · 需重建',
+        detail: `${pool}从「${before}」切换到「${after}」。${dimChanged ? '新旧维度不兼容。' : '不同模型的向量空间可能不同。'}${apply}服务将自动重建索引。` });
+    } else if (!indexed.model && !indexed.dimensions && model) {
+      warnings.push({ state: 'warning', title: '旧索引待核对', detail: `${pool}已有向量，但旧版未记录模型信息。应用新配置后，服务会核对索引并按需重建。` });
+    }
+  }
+  if (!warnings.length) return null;
+  const first = warnings.find(item => item.state === 'fault') ?? warnings[0];
+  return { state: first.state, title: first.title, detail: warnings.map(item => item.detail).join(' ')
+    + (poolIndexReadings ? ' 重建完成后才能完整地用新模型向量召回旧记忆，期间仍可用关键词查找。'
+      : ' 当前未取得索引状态。如果已有向量，须重建索引才能用新模型完整召回旧记忆。') };
+}
+
 function overviewEmbeddingStatus() {
   if (!usesVectorRecall()) return { state: 'off', detail: '仅关键词召回无需嵌入。' };
+  const failure = embeddingPicker.connection?.dimensionError;
+  if (failure && failure.id === value('embedModel')) return { state: 'fault', detail: failure.text };
   if (embeddingReading?.state === 'ready' && !value('dimensions')) {
     return { state: 'fault', detail: '向量维度未知，请在「记忆嵌入」点击「测试」。' };
   }
@@ -230,8 +322,38 @@ function overviewRecallStatus() {
 }
 
 function displayOverviewModelStatus() {
-  displayStatusLight(el('overview-embed-light'), overviewEmbeddingStatus());
+  const reports = poolIndexReadings?.map(row => row.embedding.fingerprint).filter(Boolean) || [];
+  const fingerprint = reports.find(row => ['unavailable', 'unstable', 'changed'].includes(row.state)) || reports[0];
+  const note = el('embed-fingerprint-status');
+  note.hidden = !usesVectorRecall() || !fingerprint;
+  if (!note.hidden) {
+    const method = fingerprint.method === 'gguf-sha256' ? 'GGUF SHA-256' : '固定文本向量';
+    const result = { unchecked: '等待检测', matched: '已建立基线并通过检测', changed: '已确认变化',
+      unstable: '两轮结果不一致，等待复测', unavailable: '暂时无法完成检测，稍后重试' };
+    note.textContent = '运行中记忆库 · ' + method + ' · ' + result[fingerprint.state];
+  }
+  const warning = embeddingChangeWarning();
+  const box = el('embed-index-warning');
+  box.hidden = !warning;
+  const summary = el('summary-embed');
+  const dimensions = value('dimensions');
+  summary.textContent = warning?.title ?? (usesVectorRecall()
+    ? `${value('embedModel').split(/[/\\]/).pop() || '未识别到模型'} · ${dimensions ? dimensions + ' 维' : '维度未知'}` : '未启用');
+  summary.dataset.state = warning?.state ?? '';
+  if (warning) {
+    box.dataset.state = warning.state;
+    const title = box.querySelector('strong');
+    if (title.textContent !== warning.title) title.textContent = warning.title;
+    const detail = box.querySelector('p');
+    if (detail.textContent !== warning.detail) detail.textContent = warning.detail;
+  }
+  const reading = warning ?? overviewEmbeddingStatus();
+  displayStatusLight(el('overview-embed-light'), reading);
+  displayStatusLight(modelLights.embedding, reading);
   displayStatusLight(el('overview-recall-light'), overviewRecallStatus());
+  for (const row of document.querySelectorAll('.overview-row')) {
+    row.title = row.querySelector('.row-value').textContent + ' · ' + row.querySelector('.status-light').title;
+  }
 }
 
 const heartbeatClock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai',
@@ -274,6 +396,12 @@ function displayRuntime({ program, indexes, lights }) {
     if (entry.extraction) items.push(extraction[entry.extraction]);
     if (entry.lastHeartbeatAt) items.push(`心跳 ${clock(entry.lastHeartbeatAt)}`);
     if (entry.lastError) items.push(`最近错误 ${errorStages[entry.lastError.stage] ?? '会话报告'} ${clock(entry.lastError.at)}`.trim());
+    if (entry.lastChatInterruption) {
+      const chat = entry.lastChatInterruption;
+      const stages = { before_request: '模型请求准备中', awaiting_response: '等待模型回复', streaming: '接收模型回复中',
+        tool_call: '工具调用阶段', after_tool: '收到工具结果后' };
+      items.push(`聊天中断 · 第 ${chat.turn} 轮 / 第 ${chat.step} 步 · ${stages[chat.stage]} · ${chat.toolResults} 个工具结果 · ${chat.code} ${clock(chat.at)}`);
+    }
     details.textContent = items.filter(Boolean).join(' · ');
     row.append(details);
     return row;
@@ -345,17 +473,25 @@ function displayOverviewStatus(result) {
     }
     displaySessionLight(light, reading, result);
   }
+  if (Array.isArray(result.indexes)) {
+    const pools = result.indexes.filter(item => item.vector?.embedding);
+    poolIndexReadings = pools.length ? pools.map(({ name, vector, archiveIndex }) => ({
+      name, embedding: vector.embedding, pending: vector.pending, archivePending: archiveIndex?.pending ?? 0,
+    })) : undefined;
+  }
   displayRuntime(result);
+  displayOverviewModelStatus();
 }
 
 async function refreshOverviewStatus() {
   clearTimeout(statusTimer);
-  if (!statusVisible || document.hidden || statusPending) return;
+  if (!(statusVisible || modelStatusVisible) || document.hidden || statusPending) return;
   statusPending = true;
   const request = overviewStatusRequest();
   const requestKey = JSON.stringify(request);
   if (requestKey !== statusRequestKey) {
     statusRequestKey = requestKey;
+    poolIndexReadings = undefined;
     lastStatus = undefined;
   }
   try {
@@ -377,7 +513,7 @@ async function refreshOverviewStatus() {
     }
   } finally {
     statusPending = false;
-    if (statusVisible && !document.hidden) statusTimer = setTimeout(refreshOverviewStatus, 4000);
+    if ((statusVisible || modelStatusVisible) && !document.hidden) statusTimer = setTimeout(refreshOverviewStatus, 4000);
   }
 }
 
@@ -421,8 +557,20 @@ function refresh() {
   const usesDeepSeek = value('rerankProtocol') === 'chat' && effectiveAddress('rerankUrl').replace(/\/+$/, '') === deepSeekJudgeAddress;
   el('rerank-key-hint').textContent = usesDeepSeek ? 'DeepSeek 需要' : '按服务要求';
   showFields('embed-fields', vector);
-  el('embed-inactive').hidden = vector;
+
   showFields('rank-fields', checked('reranking'));
+  for (const picker of modelPickers) {
+    const card = el('models').querySelector('[data-role=' + picker.prefix + ']');
+    const local = picker.source === 'local';
+    const active = picker.enabled();
+    card.querySelector('[data-external]').hidden = local;
+    // Hidden URL fields still supply the active route to configuration export.
+    for (const input of card.querySelectorAll('[data-external] input, [data-external] select')) input.disabled = local;
+    card.querySelector('[data-local]').hidden = !local;
+    card.querySelector('[data-api-health]').hidden = local || !active;
+    el(picker.prefix + '-inactive').hidden = active;
+    localLlama.show(picker.prefix, { local, active, base: picker.local.base });
+  }
   updateModelPickers();
   updateDimensionDisplay();
   updateModelSettings();
@@ -434,9 +582,6 @@ function refresh() {
   const compose = value('runtime') === 'compose';
   refreshServiceGuide(compose);
   el('summary-qdrant').textContent = summarizeQdrant(compose);
-  const dimension = value('dimensions');
-  el('summary-embed').textContent = vector
-    ? `${value('embedModel').split(/[/\\]/).pop() || '未识别到模型'} · ${dimension ? dimension + ' 维' : '维度未知'}` : '未启用';
   const judgement = usesDeepSeek ? 'DeepSeek 判别' : value('rerankProtocol') === 'chat' ? 'API 判别' : '重排';
   el('summary-recall').textContent = (vector ? '关键词 + 向量' : '仅关键词') + (checked('reranking') ? ` · ${judgement}` : '');
   displayOverviewModelStatus();
@@ -450,19 +595,6 @@ function newToken() {
 function matchesModel(id, alias) {
   const name = id.split(/[/\\]/).pop().toLowerCase().replaceAll('_', '-');
   return name === alias || name.startsWith(alias + '-') || name.startsWith(alias + '.');
-}
-
-function applyPreset(preset) {
-  field('recallMode').value = 'hybrid';
-  if (preset.reranker && value('rerankProtocol') !== 'rerank') setRerankProtocol('rerank');
-  field('reranking').checked = preset.reranker !== null;
-  preferModel(embeddingPicker, `qwen3-embedding-${preset.embedding}b`);
-  if (preset.reranker) preferModel(rerankingPicker, `qwen3-reranker-${preset.reranker}b`);
-  recallTiming = preset.timing;
-  dshRecallTimeoutOverride = preset.timing.contextMs;
-  report('preset-status', '已应用 ' + preset.name + '。');
-  refresh();
-  void readActiveModels();
 }
 
 function address(name) {
@@ -532,6 +664,8 @@ async function serviceConfig() {
     throw new Error('请检查重排服务设置，并点击「读取模型」。');
   }
   const vars = {
+    ...(typeof memoryPools.windowsSystemCa === 'boolean' && value('runtime') === 'node'
+      ? { FISH_MEMORY_WINDOWS_SYSTEM_CA: checked('windowsSystemCa') ? '1' : '0' } : {}),
     FISH_MEMORY_TOKEN: token(),
     FISH_MEMORY_COMPANION: memoryPools.state.pools[0],
     FISH_MEMORY_POOLS: memoryPools.state.pools.join(','),
@@ -541,6 +675,7 @@ async function serviceConfig() {
     FISH_MEMORY_EMBED_URL: vector ? serviceAddress('embedUrl') : '',
     FISH_MEMORY_EMBED_MODEL: value('embedModel'),
     FISH_MEMORY_EMBED_DIM: value('dimensions') || '4096',
+    FISH_MEMORY_EMBED_GGUF_SHA256: vector && embeddingPicker.source === 'local' ? embeddingPicker.local.sha256 || '' : '',
     FISH_MEMORY_EMBED_KEY: vector ? value('embedKey') : '',
     FISH_MEMORY_VECTOR_TIMEOUT_MS: String(recallTiming.vectorMs),
     FISH_MEMORY_RERANK_URL: checked('reranking') ? serviceAddress('rerankUrl') : '',
@@ -583,8 +718,10 @@ function dshSettings(sessionIds) {
   }
   const config = {
     serviceUrl, token: token(), sessionIds, pools: memoryPools.bindings('dsh'),
-    captureTurns: checked('captureTurns'), extraction,
+    captureTurns: checked('captureTurns'), allowHistoryRead: checked('allowHistoryRead'), extraction,
   };
+  if (typeof memoryPools.windowsSystemCa === 'boolean') config.windowsSystemCa = checked('windowsSystemCa');
+  else if (typeof installedDsh?.windowsSystemCa === 'boolean') config.windowsSystemCa = installedDsh.windowsSystemCa;
   const timeout = dshRecallTimeoutOverride ?? (installedDsh ? installedDsh.recallTimeoutMs : recallTiming.contextMs);
   if (timeout != null) config.recallTimeoutMs = timeout;
   if (installedDsh?.sessionContexts) {
@@ -596,9 +733,22 @@ function dshSettings(sessionIds) {
 
 function settingsSnapshot(pane) {
   const settings = Object.fromEntries(paneFields[pane].map(name => [name,
-    ['reranking', 'captureTurns', 'extraction'].includes(name) ? checked(name) : value(name)]));
+    ['reranking', 'captureTurns', 'allowHistoryRead', 'extraction'].includes(name) ? checked(name) : value(name)]));
+  if (pane === 'service') {
+    const windowsSystemCa = typeof memoryPools.windowsSystemCa === 'boolean' ? checked('windowsSystemCa')
+      : memoryPools.state.preferences?.service?.windowsSystemCa;
+    if (typeof windowsSystemCa === 'boolean') settings.windowsSystemCa = windowsSystemCa;
+  }
   if (pane === 'models') {
-    for (const picker of modelPickers) settings[picker.model] = value(picker.model) || picker.preferred || '';
+    const indexed = poolIndexReadings?.find(pool => pool.embedding.indexed?.model)?.embedding.indexed;
+    const reference = indexed ?? memoryPools.deployedEmbedding ?? savedEmbeddingReference;
+    if (reference) settings.embeddingReference = reference;
+    settings.connections = {};
+    for (const picker of modelPickers) {
+      settings[picker.model] = value(picker.model) || picker.preferred || '';
+      settings.connections[picker.prefix] = { source: picker.source, local: { ...picker.local },
+        external: picker.source === 'external' ? externalConnection(picker) : { ...picker.external } };
+    }
     settings.recallTiming = recallTiming;
     if (dshRecallTimeoutOverride !== undefined) settings.dshRecallTimeoutMs = dshRecallTimeoutOverride;
   }
@@ -606,7 +756,13 @@ function settingsSnapshot(pane) {
 }
 
 function restorePaneSettings() {
-  const preferences = memoryPools.state.preferences ?? {};
+  const preferences = { ...memoryPools.state.preferences };
+  el('windows-system-ca-row').hidden = typeof memoryPools.windowsSystemCa !== 'boolean';
+  field('windowsSystemCa').checked = preferences.service?.windowsSystemCa ?? memoryPools.windowsSystemCa ?? false;
+  if (memoryPools.embeddingDefaults) {
+    // Actual user-saved model settings always include an address or source.
+    preferences.models = { ...preferences.models, ...memoryPools.embeddingDefaults, recallMode: 'hybrid' };
+  }
   for (const [pane, names] of Object.entries(paneFields)) {
     for (const name of names) {
       const saved = preferences[pane]?.[name];
@@ -618,9 +774,26 @@ function restorePaneSettings() {
     }
   }
   if (preferences.models) {
+    const saved = preferences.models;
+    savedEmbeddingReference = saved.embeddingReference ?? (saved.recallMode === 'hybrid' && saved.embedModel
+      && validDimensions(Number(saved.dimensions)) ? { model: saved.embedModel, dimensions: Number(saved.dimensions) } : null);
     for (const picker of modelPickers) {
       const id = preferences.models[picker.model];
       if (typeof id === 'string' && id) preferModel(picker, id);
+      const saved = preferences.models.connections?.[picker.prefix];
+      if (saved && ['local', 'external'].includes(saved.source)) {
+        const external = saved.external ?? {};
+        for (const key of Object.keys(picker.external)) {
+          if (typeof external[key] === 'string') picker.external[key] = external[key];
+        }
+        if (/^http:\/\/127\.0\.0\.1:\d{1,5}\/v1$/.test(saved.local?.base) && typeof saved.local.alias === 'string') {
+          picker.local = { base: saved.local.base, alias: saved.local.alias,
+            sha256: /^[a-f0-9]{64}$/.test(saved.local.sha256) ? saved.local.sha256 : undefined };
+        }
+        applySource(picker, saved.source);
+      } else {
+        picker.external = externalConnection(picker);
+      }
     }
     const timing = preferences.models.recallTiming;
     if (timing && Object.keys(defaultTiming).every(key => Number.isInteger(timing[key]) && timing[key] >= 100 && timing[key] <= 25000)) {
@@ -637,19 +810,27 @@ function restorePaneSettings() {
 async function savePane(button) {
   if (savingPane) return;
   const pane = button.dataset.savePane;
-  const status = `save-${pane}-status`;
+  const saveButtons = form.querySelectorAll(`[data-save-pane="${pane}"]`);
+  const status = button.dataset.saveStatus ?? `save-${pane}-status`;
   savingPane = true;
-  button.disabled = true;
+  for (const saveButton of saveButtons) {
+    saveButton.disabled = true;
+    if (saveButton !== button) report(saveButton.dataset.saveStatus ?? `save-${pane}-status`, '');
+  }
   report(status, '正在保存…');
   let saved = false;
   try {
     await memoryPools.flush();
+    if (pane === 'models') await localLlama.save();
     const preferences = settingsSnapshot(pane);
     const managedConfig = pane === 'dsh' && memoryPools.managedDsh ? dshSettings(sessions()) : null;
     const state = await memoryPools.save(state => {
       state.preferences = { ...state.preferences, [pane]: preferences };
     }, false);
     saved = true;
+    if (pane === 'models' && !savedEmbeddingReference && validDimensions(Number(preferences.dimensions))) {
+      savedEmbeddingReference = { model: preferences.embedModel, dimensions: Number(preferences.dimensions) };
+    }
     if (managedConfig) {
       await memoryPools.request('apply-managed-dsh', { config: managedConfig, revision: state.revision });
       statusUsesDraft = false;
@@ -660,7 +841,7 @@ async function savePane(button) {
     report(status, saved ? `设置已保存。测试聊天配置未应用。${error.message}` : error.message || '保存失败。', true);
   } finally {
     savingPane = false;
-    button.disabled = false;
+    for (const saveButton of saveButtons) saveButton.disabled = false;
     refresh();
     void refreshOverviewStatus();
   }
@@ -877,7 +1058,7 @@ function localModelBase(base) {
 
 async function probeModel(settings, readHealth) {
   if (!settings) return { state: 'off' };
-  const { key, id, dimensions, configured, tested } = settings;
+  const { key, id, configured, tested } = settings;
   try {
     const base = configured ? settings.base : localModelBase(settings.base);
     if (!base) {
@@ -905,33 +1086,10 @@ async function probeModel(settings, readHealth) {
       }
     }
     const actual = selected.meta?.n_embd;
-    if (dimensions && Number.isInteger(actual) && actual !== dimensions) {
-      return { state: 'fault', detail: `模型报告 ${actual} 维，当前设置为 ${dimensions} 维。` };
-    }
     return { state: 'ready', detail: '所选模型可用。', dimensions: actual };
   } catch {
     return { state: 'fault', detail: '模型服务地址无效、无法连接或返回无效数据。' };
   }
-}
-
-async function probeLlama(services, readHealth) {
-  const readings = await Promise.all(services.map(async service => {
-    try {
-      const base = localModelBase(service.base);
-      if (!base) return { state: 'off' };
-      const { code, body } = await readHealth(base, service.key);
-      if (code === 200 && body?.status === 'ok') return { state: 'ready' };
-      if (code === 503 && modelLoading(body)) return { state: 'starting', detail: 'llama.cpp 正在加载模型。' };
-      const detail = code === 200 ? 'llama.cpp 健康接口返回了无效数据。' : modelResponseError(code);
-      return { state: 'fault', detail };
-    } catch {
-      return { state: 'fault', detail: '无法连接配置的本机 llama.cpp 服务。' };
-    }
-  }));
-  return readings.find(reading => reading.state === 'fault')
-    || readings.find(reading => reading.state === 'starting')
-    || readings.find(reading => reading.state === 'ready')
-    || { state: 'off' };
 }
 
 function updateModelSettings() {
@@ -948,8 +1106,7 @@ function updateModelSettings() {
   const next = {
     embedding: embedding ? embed : null,
     reranking: reranking ? rerank : null,
-    llama: [embedding ? embed : null, reranking && value('rerankProtocol') === 'rerank' ? rerank : null]
-      .filter(Boolean).map(({ base, key }) => ({ base, key })),
+
   };
   const changed = Object.keys(next).filter(name => JSON.stringify(next[name]) !== JSON.stringify(modelSettings[name]));
   if (!changed.length) return;
@@ -964,6 +1121,7 @@ function updateModelSettings() {
 const modelStatusInView = () => (modelStatusVisible || statusVisible) && !document.hidden;
 
 async function refreshModelStatus() {
+  await modelPreferencesReady;
   clearTimeout(modelStatusTimer);
   if (!modelStatusInView() || modelStatusPending) return;
   modelStatusPending = true;
@@ -976,14 +1134,20 @@ async function refreshModelStatus() {
   };
   try {
     await Promise.all(Object.entries(settings).map(async ([name, config]) => {
-      const reading = await (name === 'llama' ? probeLlama(config, readHealth) : probeModel(config, readHealth));
+      const reading = await probeModel(config, readHealth);
       if (settings !== modelSettings) return;
       displayStatusLight(modelLights[name], reading);
+      const picker = name === 'embedding' ? embeddingPicker : rerankingPicker;
+      if (picker.source === 'external' && !picker.connection?.failed && !picker.connection?.pending) {
+        report(picker.prefix + '-detection', reading.detail || statusLabels[reading.state], reading.state === 'fault');
+      }
       if (name === 'embedding') {
         embeddingReading = reading;
-        if (validDimensions(reading.dimensions) && !config.dimensions && embeddingPicker.connection?.models?.has(config.id)) {
-          embeddingPicker.connection.models.set(config.id, reading.dimensions);
-          refresh();
+        const connection = embeddingPicker.connection;
+        if (validDimensions(reading.dimensions) && connection?.models?.has(config.id)
+            && connection.models.get(config.id) !== reading.dimensions) {
+          connection.models.set(config.id, reading.dimensions);
+          void testSelectedEmbedding();
         }
       } else if (name === 'reranking') {
         rerankingReading = reading;
@@ -999,7 +1163,7 @@ async function refreshModelStatus() {
 }
 
 function modelConnectionKey(picker) {
-  return JSON.stringify([effectiveAddress(picker.prefix + 'Url'), value(picker.prefix + 'Key')]);
+  return JSON.stringify([picker.source, effectiveAddress(picker.prefix + 'Url'), value(picker.prefix + 'Key')]);
 }
 
 function updateModelPickers() {
@@ -1017,13 +1181,11 @@ function updateModelPickers() {
     display.textContent = connection?.models?.size ? select.value
       : connection?.pending ? '正在读取…' : connection?.failed ? '未识别到模型' : '待读取';
     display.title = display.textContent;
+    el(picker.prefix + '-detect').disabled = !picker.enabled() || Boolean(connection?.pending);
+    const reading = picker === embeddingPicker ? embeddingReading : rerankingReading;
+    report(picker.prefix + '-detection', connection?.failed || connection?.pending ? connection.message
+      : reading?.detail || connection?.message || '等待读取模型。', Boolean(connection?.failed || reading?.state === 'fault'));
   }
-  const active = modelPickers.filter(picker => picker.enabled());
-  el('detect').disabled = !active.length || active.some(picker => picker.connection?.pending);
-  const messages = active.filter(picker => picker.connection?.message)
-    .map(picker => `${picker.label}：${picker.connection.message}`);
-  report('detection', messages.join('\n') || '读取已启用的嵌入和重排模型。',
-    active.some(picker => picker.connection?.failed));
 }
 
 function chooseDiscoveredModel(picker) {
@@ -1032,13 +1194,13 @@ function chooseDiscoveredModel(picker) {
   const select = field(picker.model);
   const current = select.value;
   const preferred = picker.preferred;
-  const matching = preferred ? ids.filter(id => matchesModel(id, preferred)) : [];
+  const matching = ids.includes(preferred) ? [preferred] : preferred ? ids.filter(id => matchesModel(id, preferred)) : [];
   const choices = matching.length ? matching : ids;
   const id = choices.includes(current) ? current : choices[0];
   select.replaceChildren(...ids.map(candidate => new Option(candidate, candidate)));
   select.value = id;
   const description = ids.length === 1 ? '已自动选择服务提供的模型。' : `已读取 ${ids.length} 个模型，可在列表中选择。`;
-  connection.message = preferred && !matching.length ? `服务未提供预设模型。${description}` : description;
+  connection.message = preferred && !matching.length ? `服务未提供首选模型。${description}` : description;
 }
 
 function preferModel(picker, alias) {
@@ -1065,22 +1227,23 @@ function updateDimensionDisplay() {
   const connection = embeddingPicker.connection;
   const id = value('embedModel');
   const reported = connection?.models?.get(id);
-  const dimensions = validDimensions(reported) ? reported : connection?.testedDimensions.get(id);
+  const tested = connection?.testedDimensions.get(id);
+  const dimensions = tested ?? (validDimensions(reported) ? reported : null);
   const testing = connection?.dimensionTest?.id === id;
   const problem = connection?.dimensionError?.id === id ? connection.dimensionError.text : '';
-  field('dimensions').value = dimensions ?? '';
-  el('dimensions-display').value = dimensions ? `${dimensions} 维`
-    : testing ? '正在测试向量维度…' : '维度未知，请点击测试';
-  el('test-dimensions').hidden = Boolean(dimensions);
+  field('dimensions').value = testing || problem ? '' : dimensions ?? '';
+  el('dimensions-display').value = testing ? '正在测试向量维度…' : !problem && dimensions
+    ? `${dimensions} 维` : '维度未知，请点击测试';
+  el('test-dimensions').textContent = dimensions && !problem ? '重新测试' : '测试';
   el('test-dimensions').disabled = testing || connection?.pending || !connection?.base || !id;
   el('dimensions-error').textContent = problem;
   el('dimensions-error').hidden = !problem;
 }
 
 async function testSelectedEmbedding() {
-  if (!usesVectorRecall() || el('test-dimensions').disabled || el('test-dimensions').hidden) return;
   const connection = embeddingPicker.connection;
   const id = value('embedModel');
+  if (!usesVectorRecall() || !connection?.models?.has(id) || connection.dimensionTest?.id === id) return;
   const probe = { id };
   connection.dimensionTest = probe;
   connection.dimensionError = undefined;
@@ -1122,8 +1285,9 @@ async function discoverModels(picker, connection) {
   }
 }
 
-function readActiveModels(force = false) {
-  return Promise.all(modelPickers.filter(picker => picker.enabled()).map(picker => {
+async function readActiveModels(force = false, pickers = modelPickers) {
+  await modelPreferencesReady;
+  return Promise.all(pickers.filter(picker => picker.enabled() && (picker.source === 'external' || picker.local.base)).map(picker => {
     const signature = modelConnectionKey(picker);
     const previous = picker.connection?.signature === signature ? picker.connection : undefined;
     if (!force && previous) return previous.task;
@@ -1132,7 +1296,10 @@ function readActiveModels(force = false) {
     picker.connection = connection;
     connection.task = discoverModels(picker, connection).finally(() => {
       connection.pending = false;
-      if (connection === picker.connection) refresh();
+      if (connection === picker.connection) {
+        refresh();
+        if (picker === embeddingPicker && !connection.failed) return testSelectedEmbedding();
+      }
     });
     refresh();
     return connection.task;
@@ -1155,13 +1322,50 @@ const memoryViewer = window.createMemoryViewer(async (operation, args, target) =
   return { serviceUrl: config.serviceUrl, token: config.token };
 });
 
-void memoryPools.ready.then(restorePaneSettings);
+const localLlama = createLocalLlamaManager(async payload => {
+  if (nativeHost) return nativeHost.postMessage({ action: 'local-llama', ...payload });
+  const response = await fetch('/api/local-llama', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}, (role, { base, alias, sha256 }, started = false) => {
+  const picker = modelPickers.find(item => item.prefix === role);
+  if (!started && picker.local.base === base && picker.local.alias === alias && picker.local.sha256 === sha256) return;
+  picker.local = { base, alias, sha256 };
+  if (picker.source === 'local') {
+    applySource(picker, 'local');
+    refresh();
+    if (base) {
+      void readActiveModels(true, [picker]);
+      if (started && role === 'embed') void recheckEmbeddingIdentity();
+    }
+  }
+});
+const modelPreferencesReady = memoryPools.ready.then(restorePaneSettings);
 for (const button of document.querySelectorAll('[data-save-pane]')) {
   button.addEventListener('click', () => void savePane(button));
 }
 
-el('detect').addEventListener('click', () => void readActiveModels(true));
-el('test-dimensions').addEventListener('click', testSelectedEmbedding);
+for (const picker of modelPickers) {
+  for (const radio of field(picker.prefix + 'Source')) {
+    radio.addEventListener('change', () => selectSource(picker, radio.value));
+  }
+  el(picker.prefix + '-detect').addEventListener('click', () => void readActiveModels(true, [picker]));
+}
+async function recheckEmbeddingIdentity() {
+  try {
+    await memoryPools.request('memory', { ...memoryPools.connection(), operation: 'checkEmbedding', args: {} });
+    await refreshOverviewStatus();
+  } catch {
+    report('embed-detection', '无法复核运行中记忆库的嵌入指纹，请检查记忆服务连接和版本。', true);
+  }
+}
+
+el('test-dimensions').addEventListener('click', async () => {
+  await testSelectedEmbedding();
+  await recheckEmbeddingIdentity();
+});
 
 for (const button of document.querySelectorAll('[data-go]')) {
   button.addEventListener('click', () => {
@@ -1173,13 +1377,11 @@ for (const button of document.querySelectorAll('[data-go]')) {
     }
   });
 }
-for (const button of document.querySelectorAll('[data-preset]')) {
-  button.addEventListener('click', () => applyPreset(presets[button.dataset.preset]));
-}
 
 for (const picker of modelPickers) {
   field(picker.model).addEventListener('change', () => {
-    picker.preferred = undefined;
+    picker.preferred = value(picker.model);
+    if (picker === embeddingPicker) void testSelectedEmbedding();
   });
 }
 form.addEventListener('change', () => {
@@ -1290,6 +1492,7 @@ if (nativeHost || location.protocol !== 'file:') {
   document.addEventListener('visibilitychange', refreshOverviewStatus);
   const modelObserver = new IntersectionObserver(([entry]) => {
     modelStatusVisible = entry.isIntersecting;
+    void refreshOverviewStatus();
     void refreshModelStatus();
   });
   modelObserver.observe(el('models'));

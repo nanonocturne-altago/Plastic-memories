@@ -1,4 +1,6 @@
 import { strict as assert } from 'node:assert';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -6,7 +8,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
-import { tempDir, startMemory, startSetup, token } from './helpers.mjs';
+import { tempDir, startMemory, startSetup, startTestQdrant, token } from './helpers.mjs';
 
 test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释，窄屏和原文转义正常', { timeout: 60000 }, async t => {
   assert(process.env.FISH_MEMORY_TEST_BROWSER_MODULE, '设置 FISH_MEMORY_TEST_BROWSER_MODULE 为 puppeteer-core 模块路径');
@@ -27,6 +29,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
   await writeFile(paired, JSON.stringify(installed));
   await memory.call('/v1/dsh-status', { instanceId: 'browser-fixture',
     sessions: [{ id: 's1', binding: 'ready', extraction: 'off',
+      lastChatInterruption: { stage: 'after_tool', turn: 1, step: 2, toolResults: 1, code: 'TRANSPORT', at: '2026-11-21T02:00:00.000Z' },
       lastError: { stage: 'extraction-model', at: '2026-11-21T02:00:00.000Z' } }] });
   const dshRecords = join(dir, 'stage-data', 'profile', 'conversations');
   await mkdir(dshRecords, { recursive: true });
@@ -80,10 +83,10 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
         }) });
       }
       if (!request.url().endsWith('/api/models')) return request.continue();
-      const { base } = JSON.parse(request.postData());
+      const { base, model: probe } = JSON.parse(request.postData());
       const model = base.includes(':18435') ? { id: 'qwen3-embedding-8b', meta: { n_embd: 4096 } } : { id: 'deepseek-flash', meta: {} };
       return request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(apiModelsAvailable
-        ? { code: 200, body: { data: [model] } } : { code: 503, body: {} }) });
+        ? { code: 200, body: { data: [probe ? { embedding: Array(4096).fill(1) } : model] } } : { code: 503, body: {} }) });
     });
     await page.setViewport({ width: 1180, height: 940 });
     await page.goto(setup.base, { waitUntil: 'networkidle0' });
@@ -118,7 +121,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     }));
     assert.deepEqual(actions, { overviewActions: false, overviewSave: false, memorySave: false,
       service: ['logs', '保存', '保存并启动', '关闭服务'], modelsAtEmbedding: true, dshFooter: ['保存'],
-      exportPage: '导出与备份', exportNavigation: '导出与备份', exportSave: false, exportButtons: ['导出服务配置…', '导出 DSH 配置…'],
+      exportPage: '导出与备份', exportNavigation: '导出与备份', exportSave: false, exportButtons: ['导出', '导出'],
       backupButtons: ['service', 'dsh', 'memory', 'archive', 'vectors'],
       backupCategories: ['服务配置', 'DSH 配置', '记忆数据库', '冷档', '向量快照'], backupFooter: ['恢复备份', '全量备份'] });
     await page.waitForFunction(() => ['sessions', 'extraction'].every(kind =>
@@ -137,7 +140,24 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.match(await page.$eval('#summary-extract', el => el.textContent), /自动提取已关闭/u);
     assert.match(await page.$eval('#overview-indexes', element => element.textContent), /会话冷档向量/u);
     assert.match(await page.$eval('#overview-session-list', element => element.textContent), /最近错误 提取模型请求/u);
+    assert.match(await page.$eval('#overview-session-list', element => element.textContent), /第 1 轮 \/ 第 2 步 · 收到工具结果后 · 1 个工具结果 · TRANSPORT/u);
     await page.click('.nav-item[data-go=dsh]');
+    for (const width of [1010, 700, 320]) {
+      await page.setViewport({ width, height: 940 });
+      assert(await page.evaluate(() => {
+        const bounds = id => document.getElementById(id).getBoundingClientRect();
+        const url = bounds('dsh-service-url'), token = bounds('memory-token');
+        const copy = bounds('copy-token'), generate = bounds('new-token');
+        const card = document.querySelector('.agent-connection').getBoundingClientRect();
+        return ['dsh-service-url-help', 'memory-token-help', 'new-token-help'].every(id => {
+          const help = bounds(id);
+          return help.left >= card.left + 10 && help.right <= card.right - 10
+            && help.width >= card.width - 40 && help.top >= (id === 'dsh-service-url-help' ? url.bottom : generate.bottom);
+        }) && Math.abs(url.left - token.left) < 1 && Math.abs(url.right - generate.right) < 1
+          && copy.left >= token.right && generate.left >= copy.right;
+      }), `连接说明应独占一行，两组控件应在 ${width}px 窗口对齐`);
+    }
+    await page.setViewport({ width: 1180, height: 940 });
     await page.click('#copy-token');
     await page.waitForFunction(() => document.querySelector('#copy-token').dataset.copyState === 'done');
     assert.equal(await page.evaluate(expected => window.copiedFixture === expected, token), true);
@@ -152,12 +172,17 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.equal(await page.$eval('[name=extraction]', el => el.checked), false);
     assert.equal(await page.$eval('[name=captureTurns]', el => el.checked), false);
     const unchanged = await downloadDsh();
+    assert.equal(await page.$eval('#windows-system-ca-row', element => element.hidden), process.platform !== 'win32');
+    assert.equal(unchanged.windowsSystemCa, process.platform === 'win32' ? false : undefined);
     assert.equal(unchanged.captureTurns, false);
+    assert.equal(unchanged.allowHistoryRead, false);
     assert.deepEqual(unchanged.extraction, installed.extraction);
     assert.equal(unchanged.recallTimeoutMs, 19000);
     assert.deepEqual(unchanged.sessionContexts, installed.sessionContexts);
     assert.deepEqual(unchanged.sessionIds.sort(), ['s1', 's2']);
     await page.click('.nav-item[data-go=dsh]');
+    await page.click('[name=allowHistoryRead]');
+    assert.equal(await page.$eval('[name=captureTurns]', el => el.checked), false);
     await page.click('[name=captureTurns]');
     assert.equal(await page.$eval('[name=captureTurns]', el => el.checked), true);
     await page.click('fieldset[aria-label="fish 的会话绑定"] input[value=s3]');
@@ -243,6 +268,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     const beforeDraft = memoryRequests.length;
     await editScope('roleplay');
     await page.waitForSelector('#memory-workspace[hidden]');
+    assert(await page.$eval('#memory-query-controls', controls => controls.hidden));
     assert.match(await page.$eval('#memory-applied-scope', element => element.textContent), /fish.*现实.*请点击.*查看此范围/u);
     await page.evaluate(() => {
       for (const selector of ['#memory-search', '#memory-refresh', '[data-key="preference.drink"]', '#memory-detail > .button.primary']) {
@@ -314,6 +340,15 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     await page.$eval('[name=embedKey]', element => { element.value = 'fixture-embedding-key'; element.dispatchEvent(new Event('change', { bubbles: true })); });
     await page.waitForFunction(() => document.querySelector('[name=rerankModel]').value === 'deepseek-flash'
       && document.querySelector('[name=embedModel]').value === 'qwen3-embedding-8b');
+    await page.click('[name=rerankSource][value=local] + span');
+    assert.equal(await page.$eval('[name=rerankKey]', input => input.value), '');
+    assert.equal(await page.$eval('[name=rerankProtocol]', input => input.value), 'rerank');
+    assert.equal(await page.$eval('[name=embedKey]', input => input.value), 'fixture-embedding-key');
+    assert.deepEqual(await page.$$eval('#models .group-save [data-save-pane]', buttons =>
+      buttons.map(button => button.closest('.model-card').dataset.role)), ['rerank', 'embed']);
+    await page.click('[name=rerankSource][value=external] + span');
+    await page.waitForFunction(() => document.querySelector('[name=rerankModel]').value === 'deepseek-flash');
+    assert.equal(await page.$eval('[name=rerankKey]', input => input.value), 'fixture-only-key');
     if (output) await page.screenshot({ path: join(output, 'api-judgment-setup.png') });
     await page.click('.nav-item[data-go=export]');
     await page.click('#export-env');
@@ -335,13 +370,28 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.equal(await page.$eval('.pane:not([hidden])', element => element.id), 'export');
     const dshExport = await downloadDsh();
     assert.equal(dshExport.captureTurns, true);
+    assert.equal(dshExport.allowHistoryRead, true);
     assert.deepEqual(dshExport.extraction, installed.extraction);
     assert.equal(dshExport.recallTimeoutMs, 19000);
     assert.deepEqual(dshExport.sessionContexts, installed.sessionContexts);
     assert.deepEqual([...dshExport.sessionIds].sort(), ['s1', 's2', 's3']);
 
-    assert(await page.$eval('#backup', button =>
-      Math.abs(button.getBoundingClientRect().right - button.closest('footer').getBoundingClientRect().right) < 1));
+    const backupAlignment = () => page.$eval('#export', pane => {
+      const rect = selector => pane.querySelector(selector).getBoundingClientRect();
+      const backup = rect('#backup'), restore = rect('#restore-backup');
+      const sameRightEdge = [...pane.querySelectorAll('.preference > button')]
+        .every(button => Math.abs(backup.right - button.getBoundingClientRect().right) < 1);
+      return { sameRightEdge, sameRow: backup.top === restore.top && backup.bottom === restore.bottom };
+    });
+    assert.deepEqual(await backupAlignment(), { sameRightEdge: true, sameRow: true });
+    const desktopViewport = page.viewport();
+    await page.setViewport({ width: 320, height: 680 });
+    await page.$eval('#backup-status', status => {
+      status.textContent = '已恢复（2 个记忆池）到 /some/long/folder/Plastic memories 恢复-2026-11-25-abcdef012345';
+    });
+    assert.deepEqual(await backupAlignment(), { sameRightEdge: true, sameRow: true });
+    await page.$eval('#backup-status', status => { status.textContent = ''; });
+    await page.setViewport(desktopViewport);
     await page.evaluate(() => { Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }); });
     const downloadBackup = async (category, prefix) => {
       const selector = `[data-backup=${category}]`;
@@ -402,15 +452,31 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     };
     await page.$eval('[name=qdrantUrl]', el => { el.value = 'http://127.0.0.1:13400'; });
     await savePane('service');
-    await savePane('models');
+    assert(await page.evaluate(() => {
+      const controls = [...document.querySelectorAll('#service-runtime, #service-port, #add-pool-toggle, #service-qdrant-url, #service-qdrant-key')];
+      const right = controls[0].getBoundingClientRect().right;
+      return controls.every(control => Math.abs(control.getBoundingClientRect().right - right) < 1);
+    }), '服务配置的输入框及记忆池添加按钮应对齐');
+    await page.click('.nav-item[data-go=models]');
+    await page.click('[data-role=embed] [data-save-pane=models]');
+    await page.waitForFunction(() => document.querySelector('#save-models-status').textContent.includes('已保存'));
+    await page.$eval('[name=rerankKey]', input => {
+      input.value = 'fixture-rerank-saved-key';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.click('[data-role=rerank] [data-save-pane=models]');
+    await page.waitForFunction(() => document.querySelector('#save-rerank-status').textContent.includes('已保存'));
+    assert.equal(await page.$eval('#save-models-status', status => status.textContent), '');
     await savePane('dsh');
     const saved = JSON.parse(await readFile(join(dir, 'config/console-state.json'), 'utf8')).preferences;
     assert.equal(saved.service.qdrantUrl, 'http://127.0.0.1:13400');
     assert.equal(saved.models.rerankModel, 'deepseek-flash');
     assert.equal(saved.dsh.captureTurns, true);
+    assert.equal(saved.dsh.allowHistoryRead, true);
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForFunction(() => document.querySelector('[name=qdrantUrl]').value === 'http://127.0.0.1:13400');
-    assert.equal(await page.$eval('[name=rerankKey]', el => el.value), 'fixture-only-key');
+    assert.equal(await page.$eval('[name=allowHistoryRead]', el => el.checked), true);
+    assert.equal(await page.$eval('[name=rerankKey]', el => el.value), 'fixture-rerank-saved-key');
     assert.equal(await page.$eval('[name=captureTurns]', el => el.checked), true);
     await page.click('.nav-item[data-go=dsh]');
     await page.click('#read-stage-sessions');
@@ -424,8 +490,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.deepEqual(reduced.extraction, { ...installed.extraction, enabled: true });
 
     await page.click('.nav-item[data-go=models]');
-    await page.click('[data-preset=hypermode]');
-    assert.equal((await downloadDsh()).recallTimeoutMs, 14000);
+    assert.equal(await page.$('[data-preset]'), null);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });
@@ -546,3 +611,141 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });
+
+test('嵌入告警跟踪实际向量、配置保存和跨服务重启的重建，完成后可召回旧记忆',
+  { timeout: 60000, skip: !process.env.FISH_MEMORY_TEST_QDRANT_BIN }, async t => {
+    const root = await tempDir();
+    const address = await startTestQdrant(t, join(root, 'qdrant'));
+    const original = 'fixture/original', equivalent = 'fixture/another', wider = 'fixture/wider';
+    let originalDimension = 3, pauseWrites = false, drift = 0;
+    const provider = createServer(async (req, res) => {
+      if (req.url === '/v1/models') {
+        // The advertised width can differ from the embedding endpoint's output.
+        return res.end(JSON.stringify({ data: [{ id: original }, { id: equivalent }, { id: wider, meta: { n_embd: 3 } }] }));
+      }
+      if (req.url !== '/v1/embeddings') return res.writeHead(404).end();
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { model, input } = JSON.parse(Buffer.concat(chunks));
+      if (pauseWrites && input !== 'Plastic memories 维度检测') return res.writeHead(503).end();
+      const size = model === wider ? 4 : model === original ? originalDimension : 3;
+      const vector = [1 - drift, drift, ...Array(size - 2).fill(0)];
+      res.end(JSON.stringify({ data: [{ embedding: vector }] }));
+    }).listen(0, '127.0.0.1');
+    await once(provider, 'listening');
+    t.after(() => new Promise(resolve => provider.close(resolve)));
+    const embedUrl = `http://127.0.0.1:${provider.address().port}/v1`;
+    const paired = join(root, 'paired.json');
+    const launch = async (model, size) => {
+      const memory = await startMemory(t, join(root, 'data'), {
+        FISH_MEMORY_EMBED_MODEL: model, FISH_MEMORY_EMBED_DIM: String(size),
+        FISH_MEMORY_QDRANT_URL: address, FISH_MEMORY_EMBED_URL: embedUrl,
+      });
+      await writeFile(paired, JSON.stringify({ serviceUrl: memory.base, token, sessionIds: [] }));
+      return memory;
+    };
+    let memory = await launch(original, 3);
+    const current = async () => (await memory.call('/v1/status')).body.vector;
+    assert.equal((await current()).embedding.indexed, null);
+    await memory.call('/v1/remember', { requestId: 'bookmark', key: 'bookmark', text: '青瓷书签存放在第三个抽屉。' });
+    for (let i = 0; i < 80 && !(await current()).embedding.indexed; i++) await setTimeout(100);
+    const before = await current();
+    assert.deepEqual(before.embedding.indexed, { model: original, dimensions: 3 });
+    await mkdir(join(root, 'config'));
+    await writeFile(join(root, 'config/console-state.json'), JSON.stringify({ version: 1, revision: 0,
+      activePool: 'fish', pools: ['fish'], sessions: [], preferences: { models: {
+        recallMode: 'hybrid', embedUrl, embedModel: original, dimensions: '3', reranking: false,
+      } } }));
+    const setup = await startSetup(t, root, paired);
+    const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+    const browser = await puppeteer.launch({ executablePath: process.env.FISH_MEMORY_TEST_CHROME
+      || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const go = id => page.click(`.nav-item[data-go=${id}]`);
+    const alert = (state, title) => page.waitForFunction((state, title) => {
+      const box = document.querySelector('#embed-index-warning');
+      return !box.hidden && box.dataset.state === state && box.querySelector('strong').textContent === title
+        && document.querySelector('#overview-embed-light').dataset.state === state
+        && document.querySelector('#summary-embed').textContent === title;
+    }, {}, state, title);
+    await page.goto(setup.base);
+    await go('models');
+    await page.waitForFunction(() => document.querySelector('[name=dimensions]').value === '3');
+    assert(await page.$eval('#embed-index-warning', node => node.hidden));
+    const waitCheck = async () => {
+      const previous = (await current()).embedding.fingerprint.checkedAt;
+      await page.click('#test-dimensions');
+      for (let i = 0; i < 100; i++) {
+        const fingerprint = (await current()).embedding.fingerprint;
+        if (fingerprint.checkedAt !== previous) return fingerprint.state;
+        await setTimeout(50);
+      }
+      assert.fail('界面未触发运行中记忆库的指纹复核');
+    };
+    for (const variation of [0, 0.015, 0]) {
+      drift = variation;
+      assert.equal(await waitCheck(), 'matched');
+      assert(await page.$eval('#embed-index-warning', node => node.hidden));
+    }
+    drift = 1;
+    assert.equal(await waitCheck(), 'changed');
+    await alert('warning', '同名模型输出已变化');
+    await go('overview');
+    assert.equal(await page.$eval('#summary-embed', node => node.textContent), '同名模型输出已变化');
+    await go('models');
+    await page.reload();
+    await alert('warning', '同名模型输出已变化');
+    await go('models');
+    drift = 0;
+    assert.equal(await waitCheck(), 'matched');
+    await page.waitForFunction(() => document.querySelector('#embed-index-warning').hidden);
+    await page.select('[name=embedModel]', equivalent);
+    await alert('warning', '模型变化 · 需重建');
+    await page.select('[name=embedModel]', original);
+    await page.waitForFunction(() => document.querySelector('#embed-index-warning').hidden);
+    originalDimension = 4;
+    await page.click('#test-dimensions');
+    await alert('fault', '维度变化 · 需重建');
+    await memory.call('/v1/context', { query: '另一个独立查询' });
+    await alert('fault', '服务输出维度不匹配');
+    originalDimension = 3;
+    await memory.call('/v1/context', { query: '另一个独立查询' });
+    await page.select('[name=embedModel]', wider);
+    await alert('fault', '维度变化 · 需重建');
+    const detail = await page.$eval('#embed-index-warning p', node => node.textContent);
+    assert.match(detail, /original · 3 维/);
+    assert.match(detail, /wider · 4 维/);
+    await page.click('[data-role=embed] [data-save-pane=models]');
+    await page.waitForFunction(() => document.querySelector('#save-models-status').textContent.includes('已保存'));
+    await page.reload();
+    await alert('fault', '维度变化 · 需重建');
+    await page.click('.overview-row[data-section=memory-embedding-title]');
+    assert(await page.$eval('#embed-index-warning', node => node.getBoundingClientRect().height > 0));
+
+    await memory.stop();
+    pauseWrites = true;
+    memory = await launch(wider, 4);
+    await alert('fault', '向量索引重建中');
+    assert.equal((await current()).pending, 1);
+    assert.match((await memory.call('/v1/context', { query: '青瓷书签' })).body.memories[0].text, /第三个抽屉/);
+    await memory.stop();
+    memory = await launch(wider, 4);
+    await page.reload();
+    await alert('fault', '向量索引重建中');
+    assert.deepEqual((await current()).embedding.indexed, before.embedding.indexed);
+    pauseWrites = false;
+    await page.waitForFunction(() => document.querySelector('#embed-index-warning').hidden
+      && document.querySelector('#overview-embed-light').dataset.state === 'ready');
+    const after = await current();
+    assert.equal(after.pending, 0);
+    assert.equal(after.embedding.rebuilding, false);
+    assert.deepEqual(after.embedding.indexed, { model: wider, dimensions: 4 });
+    assert.notEqual(before.collection, after.collection);
+    const recalled = (await memory.call('/v1/context', { query: '午后的那件小东西' })).body;
+    assert.equal(recalled.mode, 'hybrid');
+    assert.match(recalled.memories[0].text, /青瓷书签/);
+    assert.deepEqual(errors, []);
+  });

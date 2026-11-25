@@ -93,7 +93,10 @@ class MemoryPools {
 
   async load() {
     try {
-      const { state, connection, managedDsh } = await this.request('console-state');
+      const { state, connection, managedDsh, embeddingDefaults, deployedEmbedding, windowsSystemCa } = await this.request('console-state');
+      this.windowsSystemCa = windowsSystemCa;
+      this.embeddingDefaults = embeddingDefaults;
+      this.deployedEmbedding = deployedEmbedding;
       this.state = state;
       this.setManagedDsh(managedDsh);
       if (connection) this.connected(connection);

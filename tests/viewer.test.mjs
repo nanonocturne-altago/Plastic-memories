@@ -32,3 +32,31 @@ test('查看界面通过已配对连接读写，桥接仅允许固定操作并�
   assert.deepEqual(viewerRoute('remember', { ...value, serviceUrl: 'http://foreign.invalid', origin: 'dsh-extracted' }).body, value);
   assert.equal((await memory.call('/v1/memory?key=fact.test')).body.current.revision, 3);
 });
+
+test('控制台读取实例的嵌入连接，已保存的地址和来源优先', async t => {
+  const dir = await tempDir();
+  const url = 'http://127.0.0.1:18436/v1';
+  await writeFile(join(dir, 'fish-memory.env'), [
+    'FISH_MEMORY_EMBED_URL=' + url, 'FISH_MEMORY_EMBED_MODEL=test-embed', 'FISH_MEMORY_EMBED_KEY=fixture-only',
+  ].join('\n'));
+  const { base } = await startSetup(t, dir, join(dir, 'paired.json'));
+  async function consoleState(payload = {}) {
+    const response = await fetch(base + '/api/console-state', { method: 'POST',
+      headers: { 'content-type': 'application/json', Origin: base }, body: JSON.stringify(payload) });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  let { state } = await consoleState();
+  state.preferences = { models: { recallMode: 'keyword', reranking: false, rerankProtocol: 'chat' } };
+  ({ state } = await consoleState({ state }));
+  assert.deepEqual((await consoleState()).embeddingDefaults,
+    { embedUrl: url, embedModel: 'test-embed', embedKey: 'fixture-only' });
+  for (const saved of [{ embedUrl: '' }, { embedUrl: 'http://127.0.0.1:9999/v1' },
+    { connections: { embed: { source: 'local' } } }]) {
+    state.preferences.models = saved;
+    ({ state } = await consoleState({ state }));
+    const result = await consoleState();
+    assert.equal(result.embeddingDefaults, undefined);
+    assert.deepEqual(result.state.preferences.models, saved);
+  }
+});

@@ -14,7 +14,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources/setup" "$staging/SetupIcon.icons
 
 target="$arch-apple-macosx13.0"
 xcrun --sdk macosx swiftc -swift-version 5 -target "$target" -O -parse-as-library \
-    "$project_dir/macos/SetupApp.swift" "$project_dir/macos/SystemResources.swift" \
+    "$project_dir/macos/SetupApp.swift" "$project_dir/macos/LocalLlamaBridge.swift" "$project_dir/macos/SystemResources.swift" \
     "$project_dir/macos/ServiceDeployment.swift" "$project_dir/macos/PoolSettings.swift" -o "$contents/MacOS/PlasticMemories"
 xcrun --sdk macosx swiftc -swift-version 5 -target "$target" -O \
     "$project_dir/macos/SetupIcon.swift" -o "$staging/draw-icon"
@@ -30,7 +30,9 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$staging/SetupIcon.iconset" -o "$contents/Resources/SetupIcon.icns"
 cp "$project_dir/macos/Info.plist" "$contents/Info.plist"
-cp "$project_dir/setup/index.html" "$project_dir/setup/style.css" "$project_dir/setup/setup.js" "$project_dir/setup/memories.js" "$project_dir/setup/pools.js" "$contents/Resources/setup/"
+cp "$project_dir/setup/index.html" "$project_dir/setup/local-llama.js" "$project_dir/setup/style.css" "$project_dir/setup/setup.js" "$project_dir/setup/memories.js" "$project_dir/setup/pools.js" "$contents/Resources/setup/"
+python3 "$project_dir/scripts/prepare-mac-model-runtime.py" "$arch" "$contents"
+/usr/bin/codesign --force --sign - "$contents/MacOS/node"
 /usr/bin/codesign --force --sign - "$staging/Plastic memories.app"
 
 if [ -e "$app_path" ]; then

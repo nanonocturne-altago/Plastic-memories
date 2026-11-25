@@ -2,6 +2,7 @@
 // headers or an arbitrary HTTP method to the local bridge.
 import { normalizeScope } from '../dsh/scope.mjs';
 const operations = {
+  checkEmbedding: ['POST', '/v1/embedding-check', []],
   contexts: ['GET', '/v1/contexts', []],
   stats: ['GET', '/v1/stats', []],
   list: ['GET', '/v1/memories', ['query', 'kind', 'status', 'offset', 'limit']],

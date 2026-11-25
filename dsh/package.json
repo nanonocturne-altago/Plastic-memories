@@ -15,6 +15,7 @@
     "scope.mjs",
     "roleplay.mjs",
     "memory-contract.mjs",
+    "windows-system-ca.mjs",
     "cordis.patch.yml"
   ],
   "dsh": {

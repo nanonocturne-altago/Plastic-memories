@@ -1,0 +1,103 @@
+--- a/setup/index.html
++++ b/setup/index.html
+@@ -211,6 +211,16 @@
+           <h1 id="models-title" tabindex="-1">模型与召回</h1>
+           <p>从模型服务读取模型，并设置记忆召回方式。</p>
+         </header>
++        <div class="group-heading"><h2 id="presets-title">模型预设</h2></div>
++        <div class="group preset-list" role="group" aria-labelledby="presets-title">
++          <button type="button" class="preset" data-preset="hypermode">
++            <strong>Hypermode</strong><span>8B 嵌入 · 8B 重排</span>
++          </button>
++          <button type="button" class="preset" data-preset="lightweight">
++            <strong>Lightweight</strong><span>0.6B 嵌入 · 关闭重排</span>
++          </button>
++        </div>
++        <p id="preset-status" class="status result" role="status"></p>
+         <section id="local-llama" aria-labelledby="local-llama-title" hidden>
+           <div class="group-heading"><h2 id="local-llama-title">本地 llama.cpp</h2></div>
+           <button type="button" class="button" data-action="install">安装服务</button>
+--- a/setup/setup.js
++++ b/setup/setup.js
+@@ -15,6 +15,13 @@
+ const modelDefault = name => name === 'rerankUrl' && value('rerankProtocol') === 'chat'
+   ? deepSeekJudgeAddress : defaultModelAddresses[name] || '';
+ const effectiveAddress = name => value(name) || modelDefault(name);
++const presets = {
++  hypermode: {
++    name: 'Hypermode', embedding: '8', reranker: '8',
++    timing: { vectorMs: 2500, rerankMs: 10000, contextMs: 14000 },
++  },
++  lightweight: { name: 'Lightweight', embedding: '0.6', reranker: null, timing: defaultTiming },
++};
+ let recallTiming = defaultTiming;
+ let dshRecallTimeoutOverride;
+ let installedDsh;
+@@ -445,6 +452,19 @@
+   return name === alias || name.startsWith(alias + '-') || name.startsWith(alias + '.');
+ }
+ 
++function applyPreset(preset) {
++  field('recallMode').value = 'hybrid';
++  if (preset.reranker && value('rerankProtocol') !== 'rerank') setRerankProtocol('rerank');
++  field('reranking').checked = preset.reranker !== null;
++  preferModel(embeddingPicker, `qwen3-embedding-${preset.embedding}b`);
++  if (preset.reranker) preferModel(rerankingPicker, `qwen3-reranker-${preset.reranker}b`);
++  recallTiming = preset.timing;
++  dshRecallTimeoutOverride = preset.timing.contextMs;
++  report('preset-status', '已应用 ' + preset.name + '。');
++  refresh();
++  void readActiveModels();
++}
++
+ function address(name) {
+   const raw = effectiveAddress(name);
+   if (!raw) return '';
+@@ -1173,6 +1193,9 @@
+   });
+ }
+ 
++for (const button of document.querySelectorAll('[data-preset]')) {
++  button.addEventListener('click', () => applyPreset(presets[button.dataset.preset]));
++}
+ for (const picker of modelPickers) {
+   field(picker.model).addEventListener('change', () => {
+     picker.preferred = undefined;
+--- a/setup/style.css
++++ b/setup/style.css
+@@ -247,6 +247,23 @@
+ .resource-value { color: var(--text); font-size: 20px; font-weight: 650; line-height: 1.4; }
+ .resource-value.unavailable { color: var(--muted); font-size: 13px; line-height: 28px; }
+ .resource-detail { overflow-wrap: anywhere; }
++.status.result:empty { display: none; }
++.preset-list { display: grid; grid-template-columns: 1fr 1fr; padding: 4px; gap: 4px; }
++.preset {
++  display: grid;
++  gap: 2px;
++  padding: 9px 10px;
++  border: 0;
++  border-radius: 7px;
++  background: var(--field);
++  color: var(--text);
++  text-align: start;
++  cursor: pointer;
++}
++.preset:hover { background: var(--button-hover); }
++.preset:focus-visible { outline-offset: 0; }
++.preset strong { font-size: 12px; font-weight: 650; }
++.preset span { color: var(--muted); font-size: 11px; }
+ .status.result:empty { display: none; }
+ .overview-list { overflow: clip; }
+ .overview-row {
+--- a/tests/ui.integration.mjs
++++ b/tests/ui.integration.mjs
+@@ -424,7 +424,8 @@
+     assert.deepEqual(reduced.extraction, { ...installed.extraction, enabled: true });
+ 
+     await page.click('.nav-item[data-go=models]');
+-    assert.equal(await page.$('[data-preset]'), null);
++    await page.click('[data-preset=hypermode]');
++    assert.equal((await downloadDsh()).recallTimeoutMs, 14000);
+     assert.deepEqual(errors, []);
+   } finally { await browser.close(); }
+ });

@@ -63,6 +63,8 @@ export function openStore(path) {
   const insertEvidence = db.prepare(`INSERT OR IGNORE INTO memory_evidence
     (id,memory_key,revision,quote,status,session_id,turn_id,recorded_at,speaker) VALUES(?,?,?,?,?,?,?,?,?)`);
   const readEvidence = db.prepare('SELECT * FROM memory_evidence WHERE memory_key=? AND revision=? ORDER BY recorded_at DESC,id');
+  const indexedContent = db.prepare(`SELECT EXISTS(SELECT 1 FROM memories WHERE indexed_revision>0 AND deleted=0)
+    OR EXISTS(SELECT 1 FROM archive_vector_pages WHERE chunks>0) AS present`);
   const pendingRows = db.prepare('SELECT * FROM memories WHERE indexed_revision<revision ORDER BY updated_at,key LIMIT 16');
   const pendingCount = db.prepare('SELECT count(*) AS count FROM memories WHERE indexed_revision<revision');
   const indexed = db.prepare('UPDATE memories SET indexed_revision=? WHERE id=? AND revision=?');
@@ -354,10 +356,33 @@ export function openStore(path) {
     currentById(id, scope) { const row = byId.get(id); return row && (!scope || row.scope_key === scopeKey(scope)) ? hydrate(row) : null; },
     pending: () => pendingRows.all().map(hydrate), pendingCount: () => pendingCount.get().count,
     indexed: row => indexed.run(row.revision, row.id, row.revision),
-    useIndex(fingerprint, empty) {
-      transaction(() => { if (empty || setting.get('index')?.value !== fingerprint) {
-        db.exec('UPDATE memories SET indexed_revision=0'); setSetting.run('index', fingerprint);
-      } });
+    embeddingIdentity: key => readSetting('embedding-identity-v1:' + key),
+    saveEmbeddingIdentity: (key, record) => writeSetting('embedding-identity-v1:' + key, record),
+    indexProfile() { return readSetting('index-profile'); },
+    hasIndexedContent() { return Boolean(indexedContent.get().present); },
+    indexFingerprint() { return setting.get('index')?.value; },
+    useIndex(fingerprint, empty, profile, hadIndexedContent) {
+      return transaction(() => {
+        const previous = setting.get('index')?.value;
+        const changed = previous && previous !== fingerprint;
+        let from = readSetting('index-profile')?.from ?? null;
+        if (changed && !from && (hadIndexedContent || indexedContent.get().present)) {
+          // Older stores have a fingerprint but no recoverable model name or dimension.
+          from = readSetting('index-profile')?.active ?? {};
+        }
+        if (empty || previous !== fingerprint) {
+          db.exec('UPDATE memories SET indexed_revision=0');
+          setSetting.run('index', fingerprint);
+        }
+        const record = { active: profile, from };
+        writeSetting('index-profile', record);
+        return record;
+      });
+    },
+    finishIndexRebuild(profile) {
+      const record = { active: profile, from: null };
+      writeSetting('index-profile', record);
+      return record;
     },
   };
 }

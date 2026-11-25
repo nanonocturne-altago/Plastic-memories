@@ -33,11 +33,13 @@ test('可选适配器遵守宿主绑定、范围和取消，冷档在换模型�
   { skip: !process.env.FISH_MEMORY_TEST_QDRANT_BIN }, async t => {
     const directory = await tempDir();
     const address = await startTestQdrant(t, join(directory, 'qdrant'));
+    let pauseArchive = false;
     const embeddings = createServer(async (req, res) => {
       if (req.url !== '/v1/embeddings') return res.writeHead(404).end();
       const parts = [];
       for await (const part of req) parts.push(part);
       const { input } = JSON.parse(Buffer.concat(parts));
+      if (pauseArchive && input.includes('### 用户')) return res.writeHead(503).end();
       const vector = /青瓷唱片|老式密纹/u.test(input) ? [1, 0, 0] : [0, 1, 0];
       res.end(JSON.stringify({ data: [{ embedding: vector }] }));
     }).listen(0, '127.0.0.1');
@@ -134,9 +136,23 @@ test('可选适配器遵守宿主绑定、范围和取消，冷档在换模型�
 
     const before = await indexed(store);
     await store.stop();
+    pauseArchive = true;
     const upgraded = await launch('replacement');
+    let stalled;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const { body } = await upgraded.call('/v1/status', undefined, { headers });
+      if (body.vector.state === 'ready' && !body.vector.pending && body.archiveIndex.state === 'degraded'
+          && body.archiveIndex.pending > 0) { stalled = body.vector.embedding; break; }
+      await setTimeout(100);
+    }
+    assert.equal(stalled?.rebuilding, true);
+    assert.deepEqual(stalled.indexed, { model: 'initial', dimensions: 3 });
+    pauseArchive = false;
     const after = await indexed(upgraded);
     assert.notEqual(before, after);
+    const rebuilt = (await upgraded.call('/v1/status', undefined, { headers })).body.vector.embedding;
+    assert.deepEqual(rebuilt.indexed, { model: 'replacement', dimensions: 3 });
+    assert.equal(rebuilt.rebuilding, false);
     await upgraded.stop();
     const collection = `${address}/collections/${after}`;
     const { result: info } = await (await fetch(collection)).json();

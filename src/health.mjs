@@ -117,7 +117,7 @@ export function createHealthOverview(config, index, now = Date.now) {
       return { id, pool: config.companion, online: Boolean(live),
         state: live?.binding ?? (expired ? 'expired' : 'idle'),
         extraction: live?.extraction ?? null, lastHeartbeatAt: stamp === undefined ? null : new Date(stamp).toISOString(),
-        lastError: last?.error ?? null };
+        lastError: last?.error ?? null, lastChatInterruption: last?.chat ?? null };
     });
   }
 
@@ -153,8 +153,10 @@ export function createHealthOverview(config, index, now = Date.now) {
         const fallback = fault && previous?.fault !== fault ? { stage: fault, at: new Date(time).toISOString() } : null;
         const errorReport = session.lastError ?? fallback;
         const error = errorReport && (!previous?.error || errorReport.at >= previous.error.at) ? errorReport : previous?.error ?? null;
+        const incoming = session.lastChatInterruption;
+        const chat = incoming && (!previous?.chat || incoming.at >= previous.chat.at) ? incoming : previous?.chat;
         lastSeen.delete(session.id);
-        lastSeen.set(session.id, { at: time, instanceId, fault, error });
+        lastSeen.set(session.id, { at: time, instanceId, fault, error, chat });
       }
       while (lastSeen.size > 2048) lastSeen.delete(lastSeen.keys().next().value);
       if (sessions.length) clients.set(instanceId, { sessions, at: time });
@@ -166,7 +168,17 @@ export function createHealthOverview(config, index, now = Date.now) {
         modelHealth(config.embedUrl, config.embedKey, config.embedModel, config.dimensions, index.lastEmbedding()),
         modelHealth(config.rerankUrl, config.rerankKey, config.rerankModel, undefined, lastRerank),
       ]);
-      return { memory, embedding, reranking, ...summarizeDSH(sessionEntries(sessionIds), extractionEnabled) };
+      const profile = index.status?.().embedding;
+      let embeddingStatus = embedding;
+      if (profile?.configured && profile.observedDimensions && profile.observedDimensions !== config.dimensions) {
+        embeddingStatus = status('fault', `实际输出 ${profile.observedDimensions} 维，运行配置为 ${config.dimensions} 维。请核对配置并重建向量索引。`);
+      } else if (profile?.fingerprint?.state === 'changed') {
+        embeddingStatus = status('warning', '同名嵌入模型的指纹已变化。旧向量索引已暂停，请核对模型后重启服务以重建。');
+      } else if (profile?.rebuilding) {
+        embeddingStatus = status(profile.indexed?.dimensions && profile.indexed.dimensions !== config.dimensions ? 'fault' : 'warning',
+          '嵌入索引正在重建，完成后可完整召回旧记忆。');
+      }
+      return { memory, embedding: embeddingStatus, reranking, ...summarizeDSH(sessionEntries(sessionIds), extractionEnabled) };
     },
   };
 }

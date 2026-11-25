@@ -224,6 +224,8 @@ test('概览使用经认证的 DSH 回报更新绑定和提取状态', async t =
   assert.deepEqual(states(await lamp(configured)), ['ready', 'ready']);
   const failed = report('fault', 'fault');
   const error = { stage: 'extraction-write', at: '2026-11-21T02:00:00.000Z' };
+  const chat = { stage: 'after_tool', code: 'TRANSPORT', turn: 2, step: 2, toolResults: 1, at: error.at };
+  failed.sessions[0].lastChatInterruption = chat;
   failed.sessions[0].lastError = error;
   await call('/v1/dsh-status', failed);
   assert.deepEqual(states(await lamp(configured)), ['fault', 'fault']);
@@ -233,6 +235,9 @@ test('概览使用经认证的 DSH 回报更新绑定和提取状态', async t =
   await call('/v1/dsh-status', { instanceId: 'second-plugin', sessions: [] });
   assert.deepEqual(states(await lamp(configured)), ['idle', 'idle']);
   assert.deepEqual((await lamp(configured)).sessions.entries[0].lastError, error);
+  assert.deepEqual((await lamp(configured)).sessions.entries[0].lastChatInterruption, chat);
+  failed.sessions[0].lastChatInterruption = { ...chat, code: 'untrusted private text' };
+  assert.equal((await call('/v1/dsh-status', failed)).status, 400);
   assert.deepEqual(states(await lamp()), ['off', 'off']);
 });
 

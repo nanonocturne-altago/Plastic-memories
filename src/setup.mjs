@@ -12,7 +12,16 @@ import { findLocalSession, readLocalDshSessions } from './stage-sessions.mjs';
 import { projectDirectory, readConsoleState, readServiceSettings, saveConsoleState } from './console-state.mjs';
 import { requestViewer } from './viewer.mjs';
 
+import { useWindowsSystemCa } from '../dsh/windows-system-ca.mjs';
+import { LocalLlama } from './local-llama.mjs';
+
+const windowsSystemCa = process.platform === 'win32' ? process.env.FISH_MEMORY_WINDOWS_SYSTEM_CA === '1' : undefined;
+useWindowsSystemCa(windowsSystemCa);
+const localLlama = new LocalLlama(join(process.env.FISH_MEMORY_SETUP_DIR || projectDirectory, 'local-llama'),
+  join(projectDirectory, 'llama-runtime'));
+
 const assets = {
+  '/local-llama.js': ['local-llama.js', 'text/javascript; charset=utf-8'],
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'],
@@ -252,7 +261,7 @@ async function restore(req, res) {
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
-const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, async (req, res) => {
+export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, async (req, res) => {
   res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
@@ -283,7 +292,22 @@ const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, asyn
     try {
       const payload = await readObject(req, 512 * 1024);
       if (payload.state) return res.end(JSON.stringify({ state: await saveConsoleState(payload.state, process.env.FISH_MEMORY_SETUP_DIR) }));
-      return res.end(JSON.stringify({ state: await readConsoleState(process.env.FISH_MEMORY_SETUP_DIR), connection: await consoleConnection({ useInstalled: true }) }));
+      const directory = process.env.FISH_MEMORY_SETUP_DIR;
+      const state = await readConsoleState(directory);
+      const models = state.preferences?.models ?? {};
+      const env = await readServiceSettings(directory);
+      const deployedEmbedding = env.FISH_MEMORY_EMBED_URL && env.FISH_MEMORY_EMBED_MODEL
+        ? { model: env.FISH_MEMORY_EMBED_MODEL, dimensions: Number(env.FISH_MEMORY_EMBED_DIM || 4096) } : null;
+      let embeddingDefaults;
+      // Legacy portable profiles seeded only the recall switches. Keep imported
+      // defaults separate from saved drafts, including an explicitly empty URL.
+      if (directory && !Object.hasOwn(models, 'embedUrl') && !models.connections?.embed && !models.embedKey) {
+        if (env.FISH_MEMORY_EMBED_URL) {
+          embeddingDefaults = { embedUrl: env.FISH_MEMORY_EMBED_URL, embedKey: env.FISH_MEMORY_EMBED_KEY || '',
+            embedModel: env.FISH_MEMORY_EMBED_MODEL || '' };
+        }
+      }
+      return res.end(JSON.stringify({ state, embeddingDefaults, deployedEmbedding, windowsSystemCa, connection: await consoleConnection({ useInstalled: true }) }));
     } catch (error) {
       return res.writeHead(400).end(JSON.stringify({ error: error.message || '无法保存记忆池设置。' }));
     }
@@ -303,6 +327,12 @@ const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, asyn
     } catch {
       return res.writeHead(502).end(JSON.stringify({ error: '无法读取记忆池。请检查记忆服务的运行状态、地址和令牌。' }));
     }
+  }
+  if (req.method === 'POST' && req.url === '/api/local-llama') {
+    if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try { return res.end(JSON.stringify(await localLlama.request(await readObject(req, 16 * 1024)))); }
+    catch (error) { return res.writeHead(400).end(JSON.stringify({ error: error.message })); }
   }
   if (req.method === 'POST' && req.url === '/api/models') {
     if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();
@@ -387,3 +417,6 @@ const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, asyn
   return res.writeHead(404).end();
 });
 server.listen(port, bind, () => console.log(`Plastic memories 配置界面 http://${bind}:${server.address().port}/`));
+
+server.on('close', () => localLlama.close());
+process.on('exit', () => localLlama.close());

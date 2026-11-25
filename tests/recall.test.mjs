@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { buildContext } from '../src/context.mjs';
+import { rerank } from '../src/rerank.mjs';
 import { openStore } from '../src/store.mjs';
 import { tempDir, startMemory } from './helpers.mjs';
 
@@ -162,6 +163,9 @@ test('对话 API 判别使用真实查询和候选编号，拒绝越界或截断
     assert.equal(body.model, 'deepseek-flash'); assert.equal(body.thinking.type, 'disabled');
     const state = JSON.parse(body.messages[1].content);
     assert.equal(state.query, '酸奶'); assert.equal(state.candidates.length, 2);
+    if (malformed === 'http') return res.writeHead(503).end('private provider error');
+    if (malformed === 'json') return res.end('invalid');
+    if (malformed === 'timeout') return;
     const selected = malformed ? [999] : [state.candidates.find(row => row.text.includes('桃子')).index];
     res.end(JSON.stringify({ choices: [{ finish_reason: malformed === 'truncated' ? 'length' : 'stop', message: { content: JSON.stringify({ selected }) } }] }));
   });
@@ -169,18 +173,77 @@ test('对话 API 判别使用真实查询和候选编号，拒绝越界或截断
   t.after(() => new Promise(resolve => judge.close(resolve)));
   const { call } = await startMemory(t, await tempDir(), {
     FISH_MEMORY_RERANK_URL: `http://127.0.0.1:${judge.address().port}`, FISH_MEMORY_RERANK_MODEL: 'deepseek-flash',
-    FISH_MEMORY_RERANK_PROTOCOL: 'chat', FISH_MEMORY_RERANK_KEY: 'fixture-only', FISH_MEMORY_RERANK_MIN_SCORE: '0',
+    FISH_MEMORY_RERANK_PROTOCOL: 'chat', FISH_MEMORY_RERANK_KEY: 'fixture-only', FISH_MEMORY_RERANK_TIMEOUT_MS: '350', FISH_MEMORY_RERANK_MIN_SCORE: '0',
   });
   for (const [key, text] of [['one', '用户喜欢草莓酸奶'], ['two', '用户买了桃子酸奶']]) await call('/v1/remember', { requestId: key, key, text });
   const selected = (await call('/v1/context', { query: '酸奶' })).body;
   assert.equal(selected.reranked, true); assert.deepEqual(selected.memories.map(row => row.key), ['two']);
   assert.equal(selected.trace.decisionProtocol, 'chat');
-  for (const error of ['bounds', 'truncated']) {
+  assert.equal(selected.trace.rerankDiagnostic.reason, 'success');
+  assert.equal(selected.trace.rerankDiagnostic.attempted, true);
+  for (const [error, reason] of Object.entries({ bounds: 'invalid_decision', truncated: 'incomplete_response',
+    http: 'http_error', json: 'invalid_json', timeout: 'timeout' })) {
     malformed = error;
     const fallback = (await call('/v1/context', { query: '酸奶' })).body;
     assert.equal(fallback.reranked, false); assert.equal(fallback.strategy, 'conservative_fallback');
     assert.equal(fallback.memories.length, 2);
+    const { rerankDiagnostic: diagnostic } = fallback.trace;
+    assert.equal(diagnostic.reason, reason);
+    assert.equal(diagnostic.attempted, true);
+    assert(diagnostic.durationMs > 0 && diagnostic.durationMs <= fallback.trace.durationMs);
+    assert.equal(diagnostic.httpStatus, error === 'http' ? 503 : undefined);
+    const traces = (await call('/v1/recalls')).body.traces;
+    assert.deepEqual(traces.find(trace => trace.id === fallback.trace.id).rerankDiagnostic, diagnostic);
   }
+  const skipped = (await call('/v1/context', { query: '' })).body;
+  assert.deepEqual(skipped.trace.rerankDiagnostic, { reason: 'empty_query', attempted: false, attempts: 0, durationMs: 0 });
+});
+
+test('网络回退只保留已知的底层错误码，兼容嵌套原因与多地址连接失败', async t => {
+  const cause = new Error('private address and token');
+  cause.code = 'untrusted-private-value';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed', { cause }); });
+  const cfg = { rerankUrl: 'https://unused.invalid', rerankTimeout: 1000 };
+  for (const code of ['UNKNOWN_NETWORK_ERROR', 'ECONNREFUSED']) {
+    if (code === 'ECONNREFUSED') cause.cause = new AggregateError([Object.assign(new Error(), { code })]);
+    const { diagnostic } = await rerank('测试', [{ text: '候选' }], cfg);
+    assert.equal(diagnostic.networkCode, code);
+    assert.equal(diagnostic.reason, 'network_error');
+    assert.deepEqual(Object.keys(diagnostic).sort(), ['attempted', 'attempts', 'durationMs', 'firstNetworkCode', 'networkCode', 'reason']);
+  }
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('瞬时错误只补试一次，两次请求共用截止信号，证书错误直接回退', async t => {
+  const cfg = { rerankUrl: 'https://judge.invalid', rerankTimeout: 1500, rerankProtocol: 'rerank' };
+  const rows = [{ text: '测试样本', key: 'sample' }];
+  const signals = [];
+  let failures = [];
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    signals.push(signal);
+    const cause = failures.shift();
+    if (cause) throw new TypeError('fetch failed', { cause });
+    return Response.json({ results: [{ index: 0, relevance_score: 1 }] });
+  });
+  for (const [codes, reason] of [[['ECONNRESET'], 'success'], [['EAI_AGAIN', 'ECONNRESET'], 'network_error']]) {
+    signals.length = 0;
+    failures = codes.map(code => ({ code }));
+    const { diagnostic } = await rerank('标签', rows, cfg);
+    assert.equal(diagnostic.reason, reason);
+    assert.equal(diagnostic.firstNetworkCode, codes[0]);
+    assert.equal(diagnostic.attempts, 2);
+    assert.equal(signals.length, 2);
+    assert.equal(signals[0], signals[1]);
+  }
+  failures = [new AggregateError([{ code: 'UND_ERR_SOCKET' }, { code: 'SELF_SIGNED_CERT_IN_CHAIN' }])];
+  const cert = await rerank('标签', rows, cfg);
+  assert.equal(cert.diagnostic.attempts, 1);
+  assert.equal(cert.diagnostic.firstNetworkCode, 'SELF_SIGNED_CERT_IN_CHAIN');
+  failures = [{ code: 'ECONNRESET' }];
+  const timedOut = await rerank('标签', rows, { ...cfg, rerankTimeout: 30 });
+  assert.equal(timedOut.diagnostic.reason, 'timeout');
+  assert.equal(timedOut.diagnostic.attempts, 1);
+  assert.equal(timedOut.diagnostic.firstNetworkCode, 'ECONNRESET');
 });
 
 test('不同小数和标识符不被展示去重隐藏，字数预算留有明确诊断', async t => {

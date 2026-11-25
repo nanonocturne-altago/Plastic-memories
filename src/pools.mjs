@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createHealthOverview } from './health.mjs';
 import { createHistoryService } from './history.mjs';
 import { openStore } from './store.mjs';
+import { createIdentitySampler } from './embedding-identity.mjs';
 import { createVectorIndex } from './vector.mjs';
 
 export const validPoolName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name);
@@ -24,6 +25,7 @@ export async function openMemoryPools(config) {
     records = [config.companion];
   }
   const pools = new Map();
+  const sampleEmbedding = createIdentitySampler(config);
   const primaryName = records[0];
   let saving = Promise.resolve();
 
@@ -35,7 +37,7 @@ export async function openMemoryPools(config) {
     await mkdir(poolConfig.archiveDir, { recursive: true });
     const store = openStore(join(dataDir, 'fish-memory.sqlite'));
     const history = createHistoryService(poolConfig, store);
-    const index = createVectorIndex(poolConfig, store, history);
+    const index = createVectorIndex(poolConfig, store, history, sampleEmbedding);
     return { config: poolConfig, store, index, health: createHealthOverview(poolConfig, index),
       history };
   }

@@ -62,3 +62,8 @@ export function groundedMetadata(kind, metadata, evidence, scope) {
       && /(?:已经|刚才|都|已).*(?:完成|练完|做完|兑现|办完|结束)/u.test(item.quote))) value.status = 'completed';
   return value;
 }
+
+// Only these public classifications may be included in chat interruption reports.
+export const chatInterruptionStages = ['before_request', 'awaiting_response', 'streaming', 'tool_call', 'after_tool'];
+export const chatFailureCodes = ['TRANSPORT', 'NETWORK_ERROR', 'HTTP_ERROR', 'RATE_LIMITED',
+  'UNAVAILABLE', 'TIMEOUT', 'AUTHENTICATION', 'SERVER_ERROR', 'INTERRUPTED', 'UNKNOWN'];

@@ -2,7 +2,9 @@
   "serviceUrl": "http://127.0.0.1:8787",
   "token": "replace-with-fish-memory-token",
   "sessionIds": ["replace-with-dsh-session-id"],
+  "windowsSystemCa": false,
   "captureTurns": false,
+  "allowHistoryRead": false,
   "recallTimeoutMs": 12000,
   "extraction": { "enabled": true }
 }

@@ -125,7 +125,7 @@ Object.assign(process.env, { DSH_HOME: home, DEEPSEEK_BASE_URL: endpoint,
 });
 const config = join(home, 'fish-buddy-memory.json');
 function serviceConfig(sessionIds) {
-  return writeFile(config, JSON.stringify({ serviceUrl: memory, token: fakeToken, sessionIds, captureTurns: true }));
+  return writeFile(config, JSON.stringify({ serviceUrl: memory, token: fakeToken, sessionIds, captureTurns: true, allowHistoryRead: true }));
 }
 function stage() { return createDeepSeekProvider({ directory: stageDir, onChange: () => {} }); }
 let app;

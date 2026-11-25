@@ -78,7 +78,8 @@ final class ServiceDeployment {
     func savedSettings(in directory: URL) throws -> [String: String] {
         let content = try readConfig(directory.appendingPathComponent("fish-memory.env"))
             ?? readConfig(directory.appendingPathComponent(".env")) ?? ""
-        let keys = ["FISH_MEMORY_TOKEN", "FISH_MEMORY_PORT", "FISH_MEMORY_COMPANION", "FISH_MEMORY_POOLS", "FISH_MEMORY_DATA_DIR"]
+        let keys = ["FISH_MEMORY_TOKEN", "FISH_MEMORY_PORT", "FISH_MEMORY_COMPANION", "FISH_MEMORY_POOLS", "FISH_MEMORY_DATA_DIR",
+                    "FISH_MEMORY_EMBED_URL", "FISH_MEMORY_EMBED_MODEL", "FISH_MEMORY_EMBED_DIM"]
         return Dictionary(uniqueKeysWithValues: keys.compactMap { key in setting(key, in: content).map { (key, $0) } })
     }
 

@@ -114,7 +114,7 @@ export async function buildContext(query, config, store, index, reportRerank, sc
   if (openThreads.length) lines.push(`【未完成的事】\n${openThreads.map(row => `- ${row.date} ${display(row)}`).join('\n')}`);
   if (memories.length) lines.push(`【相关记忆】\n${memories.map(row => `- ${row.date} ${display(row)}`).join('\n')}`);
   const mode = queryTerms.length ? (vectorResults ? 'hybrid' : 'keyword') : 'hot';
-  const trace = store.recordRecall({ query, scope, mode, strategy, reranked: reranked.reranked, decisionProtocol: config.rerankProtocol ?? 'rerank',
+  const trace = store.recordRecall({ query, scope, mode, strategy, reranked: reranked.reranked, rerankDiagnostic: reranked.diagnostic, decisionProtocol: config.rerankProtocol ?? 'rerank',
     vectorMinScore: vectorMin, vectorCandidateMinScore: profile.minScore, rerankMinScore: rerankMin, staleVectorCount,
     durationMs: Math.round((performance.now() - started) * 100) / 100,
     candidates: [...diagnostics.values()].map(({ row, ...entry }) => entry) });

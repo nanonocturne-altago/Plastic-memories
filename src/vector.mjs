@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createIdentityCheck, createIdentitySampler } from './embedding-identity.mjs';
 import { historyId } from './history-store.mjs';
 import { realScope, scopeKey } from '../dsh/scope.mjs';
 
@@ -23,16 +24,35 @@ async function jsonRequest(service, url, { method = 'GET', headers, body, signal
   return response.json();
 }
 
-export function createVectorIndex(config, store, history) {
+export function createVectorIndex(config, store, history, sample = createIdentitySampler(config)) {
   const enabled = Boolean(config.embedUrl);
-  const vectorSignature = hash([store.id, config.embedUrl, config.embedModel, config.dimensions]);
-  const prefix = `fish_buddy_${config.companion}_${vectorSignature.slice(0, 16)}`;
-  const collection = prefix + '_warm_v1';
-  const collectionUrl = `${config.qdrantUrl}/collections/${collection}`;
-  const archiveUrl = `${config.qdrantUrl}/collections/${prefix}_archive_v1`;
-  const signature = hash([collection, config.qdrantUrl]);
-  const archiveSignature = hash(['archive-pages-v1', archiveUrl]);
-  const metadata = { store_id: store.id, embedding_signature: vectorSignature };
+  const identity = createIdentityCheck(config, store, sample);
+  const pendingAtStart = identity.awaitingGeneration;
+  function collectionNames(generation) {
+    const parts = [store.id, config.embedUrl, config.embedModel, config.dimensions];
+    if (generation) parts.push(generation);
+    const vectorSignature = hash(parts);
+    const prefix = `fish_buddy_${config.companion}_${vectorSignature.slice(0, 16)}`;
+    const collection = prefix + '_warm_v1';
+    const collectionUrl = `${config.qdrantUrl}/collections/${collection}`;
+    const archiveUrl = `${config.qdrantUrl}/collections/${prefix}_archive_v1`;
+    const signature = hash([collection, config.qdrantUrl]);
+    const archiveSignature = hash(['archive-pages-v1', archiveUrl]);
+    const metadata = { store_id: store.id, embedding_signature: vectorSignature };
+    return { generation, collection, collectionUrl, archiveUrl, signature, archiveSignature, metadata };
+  }
+  let names = collectionNames(identity.generation);
+  async function checkIdentity(force = false) {
+    await identity.check(force);
+    if (identity.generation !== names.generation) names = collectionNames(identity.generation);
+  }
+  function ensureCompatible() {
+    if (identity.blocked) throw Error('嵌入指纹已变化，旧索引暂停使用。');
+  }
+  const configured = enabled ? { model: config.embedModel, dimensions: config.dimensions } : null;
+  const hadIndexedContent = store.hasIndexedContent();
+  let profile = store.indexProfile();
+  let observedDimensions = null;
   let ready = false;
   let state = enabled ? 'starting' : 'disabled';
   let syncTask;
@@ -46,8 +66,9 @@ export function createVectorIndex(config, store, history) {
   let paused = false;
   let lastEmbedding;
 
-  async function qdrant(path, options = {}, target = collectionUrl) {
+  async function qdrant(path, options = {}, target = names.collectionUrl) {
     const headers = config.qdrantKey ? { 'api-key': config.qdrantKey } : {};
+    if (options.method && options.method !== 'GET') ensureCompatible();
     const value = await jsonRequest('Qdrant', `${target}${path}`, {
       signal: AbortSignal.timeout(4000), ...options, headers,
     });
@@ -59,8 +80,8 @@ export function createVectorIndex(config, store, history) {
     const parameters = info.config?.params?.vectors;
     const collectionMetadata = info.config?.metadata;
     if (parameters?.size !== config.dimensions || parameters.distance !== 'Cosine'
-        || collectionMetadata?.store_id !== metadata.store_id
-        || collectionMetadata.embedding_signature !== metadata.embedding_signature) {
+        || collectionMetadata?.store_id !== names.metadata.store_id
+        || collectionMetadata.embedding_signature !== names.metadata.embedding_signature) {
       throw new Error('Qdrant collection schema or owner mismatch');
     }
   }
@@ -75,7 +96,7 @@ export function createVectorIndex(config, store, history) {
       if (err.status !== 404) throw err;
       try {
         await qdrant('', {
-          ...options, method: 'PUT', body: { vectors: { size: config.dimensions, distance: 'Cosine' }, metadata },
+          ...options, method: 'PUT', body: { vectors: { size: config.dimensions, distance: 'Cosine' }, metadata: names.metadata },
         }, target);
         created = true;
       } catch (creationError) {
@@ -88,19 +109,21 @@ export function createVectorIndex(config, store, history) {
   }
 
   async function initialize() {
-    const { info, created } = await openCollection(collectionUrl);
-    store.useIndex(signature, created || info.points_count === 0);
+    if (pendingAtStart) { await checkIdentity(); ensureCompatible(); }
+    const { info, created } = await openCollection(names.collectionUrl);
+    profile = store.useIndex(names.signature, created || info.points_count === 0, configured, hadIndexedContent);
     ready = true;
   }
 
   async function checkArchiveCollection(signal) {
-    const { info, created } = await openCollection(archiveUrl, signal);
+    if (pendingAtStart) { await checkIdentity(); ensureCompatible(); }
+    const { info, created } = await openCollection(names.archiveUrl, signal);
     if (created) store.history.resetArchiveIndex();
     else if (info.points_count === 0) {
       const counted = await qdrant('/points/count', {
         method: 'POST', body: { exact: true },
         ...(signal ? { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) } : {}),
-      }, archiveUrl);
+      }, names.archiveUrl);
       if (counted.count === 0) store.history.resetArchiveIndex();
     }
   }
@@ -123,14 +146,14 @@ export function createVectorIndex(config, store, history) {
     if (points.length) {
       const result = await qdrant('/points?wait=true', {
         signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]), method: 'PUT', body: { points },
-      }, archiveUrl);
+      }, names.archiveUrl);
       if (result?.status !== 'completed') throw new Error('Archive vector write not confirmed');
     }
     const removed = await qdrant('/points/delete?wait=true', {
       signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]), method: 'POST',
       body: { filter: { must: [{ key: 'document_id', match: { value: documentId } }],
         must_not: [{ key: 'page_hash', match: { value: contentHash } }] } },
-    }, archiveUrl);
+    }, names.archiveUrl);
     if (removed?.status !== 'completed') throw new Error('Archive vector replacement not confirmed');
     return points.length;
   }
@@ -138,15 +161,15 @@ export function createVectorIndex(config, store, history) {
   function markArchiveSaved({ sourcePath, documentId, contentHash, conversationId, checksum, page }, chunks) {
     const record = { sourcePath, documentId, contentHash, conversationId, checksum, page };
     archivePages.set(sourcePath, record);
-    store.history.markArchiveIndexed(record, archiveSignature, chunks);
+    store.history.markArchiveIndexed(record, names.archiveSignature, chunks);
     failedArchivePages.delete(sourcePath);
   }
 
   function archiveStatus() {
     const total = archivePages.size;
-    const pending = [...archivePages.values()].filter(page => !store.history.archiveIndexed(page, archiveSignature)).length;
+    const pending = [...archivePages.values()].filter(page => !store.history.archiveIndexed(page, names.archiveSignature)).length;
     return { state: archiveState === 'ready' && pending ? 'indexing' : archiveState, total, pending,
-      indexed: total - pending, collection: enabled ? archiveUrl.split('/').at(-1) : null };
+      indexed: total - pending, collection: enabled ? names.archiveUrl.split('/').at(-1) : null };
   }
 
   async function synchronizeArchives() {
@@ -162,7 +185,7 @@ export function createVectorIndex(config, store, history) {
       let processed = 0;
       for (const source of archivePages.values()) {
         if (stopping || paused || processed >= 2) break;
-        if (store.history.archiveIndexed(source, archiveSignature)) continue;
+        if (store.history.archiveIndexed(source, names.archiveSignature)) continue;
         if ((failedArchivePages.get(source.sourcePath)?.retryAt ?? 0) > Date.now()) continue;
         processed++;
         try {
@@ -190,16 +213,21 @@ export function createVectorIndex(config, store, history) {
   }
 
   async function embed(input, signal) {
+    await checkIdentity();
+    ensureCompatible();
     const headers = config.embedKey ? { authorization: `Bearer ${config.embedKey}` } : {};
     try {
       const result = await jsonRequest('Embeddings', `${config.embedUrl}/embeddings`, {
         method: 'POST', body: { model: config.embedModel, input }, signal, headers,
       });
       const vector = result.data?.[0]?.embedding;
-      if (!Array.isArray(vector) || vector.length !== config.dimensions
-          || !vector.every(Number.isFinite) || !vector.some(value => value !== 0)) {
+      if (Array.isArray(vector) && vector.length && vector.every(Number.isFinite) && vector.some(value => value !== 0)) {
+        observedDimensions = vector.length;
+      } else throw new Error('Invalid embedding vector');
+      if (observedDimensions !== config.dimensions) {
         throw new Error('Embedding vector dimensions or values mismatch');
       }
+      ensureCompatible();
       lastEmbedding = true;
       return vector;
     } catch (err) {
@@ -211,13 +239,15 @@ export function createVectorIndex(config, store, history) {
   async function synchronize() {
     try {
       if (!ready) await initialize();
+      await checkIdentity();
+      ensureCompatible();
       for (const row of store.pending()) {
         if (stopping || paused) return;
         if (row.deleted) {
           await qdrant('/points/delete?wait=true', { method: 'POST', body: { points: [row.id] } });
         } else {
           const vector = await embed(row.text, AbortSignal.timeout(12000));
-          await qdrant('/points?wait=true', {
+          const result = await qdrant('/points?wait=true', {
             method: 'PUT',
             body: {
               points: [{ id: row.id, vector, payload: {
@@ -226,6 +256,7 @@ export function createVectorIndex(config, store, history) {
               } }],
             },
           });
+          if (result?.status !== 'completed') throw new Error('Vector write not confirmed');
         }
         store.indexed(row);
       }
@@ -245,7 +276,7 @@ export function createVectorIndex(config, store, history) {
           with_payload: archive ? ['conversation_id', 'document_id', 'source_path', 'scope_key', 'page_hash', 'start', 'end']
             : ['revision', 'scope_key'],
           filter: { must: [{ key: 'scope_key', match: { value: scopeKey(scope) } }] } },
-      }, archive ? archiveUrl : collectionUrl);
+      }, archive ? names.archiveUrl : names.collectionUrl);
       return Array.isArray(found.points) ? found.points : null;
     } catch (err) {
       if (err.status === 404) {
@@ -277,8 +308,14 @@ export function createVectorIndex(config, store, history) {
   return {
     archivePage,
     archiveStatus,
+    checkIdentity,
     markArchiveSaved,
-    status: () => ({ state, collection: enabled ? collection : null, pending: store.pendingCount() }),
+    status() {
+      const indexed = profile?.from ?? (store.hasIndexedContent() || (!ready && hadIndexedContent)
+        ? profile?.active ?? (store.indexFingerprint() === names.signature ? configured : {}) : null);
+      return { state, collection: enabled ? names.collection : null, pending: store.pendingCount(),
+        embedding: { indexed, configured, observedDimensions, fingerprint: enabled ? identity.status() : null, rebuilding: Boolean(profile?.from && enabled) } };
+    },
     lastEmbedding: () => lastEmbedding,
     async checkQdrant() {
       const signal = AbortSignal.timeout(1800);
@@ -297,6 +334,10 @@ export function createVectorIndex(config, store, history) {
       if (!syncTask) syncTask = synchronize().finally(() => { syncTask = undefined; });
       if (history && !archiveTask) archiveTask = synchronizeArchives().finally(() => { archiveTask = undefined; });
       await Promise.all([syncTask, archiveTask]);
+      if (profile?.from && ready && state === 'ready' && !store.pendingCount()
+          && (!history || archiveStatus().state === 'ready')) {
+        profile = store.finishIndexRebuild(configured);
+      }
     },
     async whilePaused(task) {
       paused = true;
@@ -308,7 +349,7 @@ export function createVectorIndex(config, store, history) {
     async close() {
       stopping = true;
       archiveLifetime.abort();
-      await Promise.all([syncTask, archiveTask]);
+      await Promise.all([syncTask, archiveTask, identity.settled()]);
     },
     async search(query, scope = realScope, options) {
       return (await searchSimilar(query, scope, options)).warm;

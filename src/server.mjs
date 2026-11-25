@@ -10,7 +10,8 @@ import { buildContext } from './context.mjs';
 import { archiveFolder, conversationPageChars, HistoryError } from './history.mjs';
 import { historyId } from './history-store.mjs';
 import { summarizeDSH } from './health.mjs';
-import { evidenceInScope, groundedMetadata, memoryKinds, memoryMetadata } from '../dsh/memory-contract.mjs';
+import { chatFailureCodes, chatInterruptionStages, evidenceInScope, groundedMetadata, memoryKinds, memoryMetadata } from '../dsh/memory-contract.mjs';
+import { useWindowsSystemCa } from '../dsh/windows-system-ca.mjs';
 import { normalizeScope, realScope, scopeKey } from '../dsh/scope.mjs';
 import { normalizeRoleplayProfile, normalizeWorldBook } from '../dsh/roleplay.mjs';
 import { openMemoryPools, validPoolName } from './pools.mjs';
@@ -189,6 +190,7 @@ function recordResult(response, result) {
   send(response, 200, result);
 }
 
+useWindowsSystemCa(process.env.FISH_MEMORY_WINDOWS_SYSTEM_CA === '1');
 const config = loadConfig();
 const program = await readProgramBuild();
 process.umask(0o077);
@@ -449,6 +451,13 @@ async function routePool(request, response, { pathname, searchParams, method, co
     return send(response, 200, await history.expand({ documentId,
       offset: integer(body.offset, 'offset', 0, 5000000, 0), maxChars: integer(body.maxChars, 'maxChars', 100, 6000, 2500), scope }));
   }
+  if (pathname === '/v1/embedding-check' && method === 'POST') {
+    if (config.embedUrl && !backupActive) {
+      // The UI polls existing per-pool status. Slow providers need not hold a desktop bridge request open.
+      for (const pool of pools.all()) void pool.index.checkIdentity(true);
+    }
+    return send(response, 200, { checking: Boolean(config.embedUrl) && !backupActive });
+  }
   if (pathname === '/v1/overview-status' && method === 'POST') {
     const { sessionIds = [], extractionEnabled, sessionOnly, pools: requestedPools } = await readJson(request);
     if (!Array.isArray(sessionIds) || (extractionEnabled !== undefined && typeof extractionEnabled !== 'boolean')) {
@@ -486,6 +495,15 @@ async function routePool(request, response, { pathname, searchParams, method, co
         throw new HttpError(400, '会话状态无效');
       }
       const info = { id: id(item.id, 'sessionId'), binding: item.binding, extraction: item.extraction };
+      if (item.lastChatInterruption !== undefined) {
+        const chat = item.lastChatInterruption;
+        if (!chatInterruptionStages.includes(chat?.stage) || !chatFailureCodes.includes(chat.code) || !chat.at
+            || ![chat.turn, chat.step, chat.toolResults].every(value => Number.isSafeInteger(value) && value >= 0)) {
+          throw new HttpError(400, '聊天中断记录无效');
+        }
+        info.lastChatInterruption = { stage: chat.stage, code: chat.code, at: eventTime(chat.at),
+          turn: chat.turn, step: chat.step, toolResults: chat.toolResults };
+      }
       if (item.lastError !== undefined) {
         if (!dshErrorStages.has(item.lastError?.stage) || !item.lastError.at) throw new HttpError(400, '会话错误状态无效');
         info.lastError = { stage: item.lastError.stage, at: eventTime(item.lastError.at) };
@@ -586,7 +604,7 @@ async function routePool(request, response, { pathname, searchParams, method, co
   throw new HttpError(404, '未知的记忆接口');
 }
 
-const server = createServer({ headersTimeout: 10000, requestTimeout: 15000 }, (request, response) => {
+export const server = createServer({ headersTimeout: 10000, requestTimeout: 15000 }, (request, response) => {
   route(request, response).catch(err => {
     if (err instanceof HttpError || err instanceof HistoryError) return send(response, err.status, { error: err.message });
     console.error(`[fish-memory] 请求失败 (${err.code || err.name})`);
@@ -599,7 +617,7 @@ server.listen(config.port, config.host, () => {
   for (const pool of pools.all()) void pool.index.sync();
 });
 const poll = setInterval(() => { for (const pool of pools.all()) void pool.index.sync(); }, 1200);
-function shutdown() {
+export function shutdown() {
   clearInterval(poll);
   server.close(async () => {
     await pools.close();

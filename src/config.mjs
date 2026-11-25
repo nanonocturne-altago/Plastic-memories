@@ -52,6 +52,8 @@ export function loadConfig(env = process.env) {
   const qdrantUrl = url('FISH_MEMORY_QDRANT_URL', env.FISH_MEMORY_QDRANT_URL);
   const embedUrl = url('FISH_MEMORY_EMBED_URL', env.FISH_MEMORY_EMBED_URL);
   const embedModel = env.FISH_MEMORY_EMBED_MODEL?.trim();
+  const embedGgufSha256 = env.FISH_MEMORY_EMBED_GGUF_SHA256 || '';
+  if (embedGgufSha256 && !/^[a-f0-9]{64}$/.test(embedGgufSha256)) throw Error('无效的嵌入 GGUF SHA-256。');
   const rerankUrl = url('FISH_MEMORY_RERANK_URL', env.FISH_MEMORY_RERANK_URL);
   const rerankModel = env.FISH_MEMORY_RERANK_MODEL?.trim();
   const rerankProtocol = env.FISH_MEMORY_RERANK_PROTOCOL || 'rerank';
@@ -78,7 +80,7 @@ export function loadConfig(env = process.env) {
     throw new Error('FISH_MEMORY_PORT 必须是 1–65535 的整数');
   }
   return {
-    token, companion, pools, dataDir, archiveDir, qdrantUrl, embedUrl, embedModel, dimensions, port,
+    token, companion, pools, dataDir, archiveDir, qdrantUrl, embedUrl, embedModel, embedGgufSha256, dimensions, port,
     configDir: resolve(env.FISH_MEMORY_CONFIG_DIR || './config'),
     rerankUrl, rerankModel, rerankProtocol, vectorMinScore, vectorCandidateMinScore, lexicalMinCoverage, recallScoreMargin, rerankMinScore,
     vectorTimeout: timeout(env.FISH_MEMORY_VECTOR_TIMEOUT_MS, 900, 'FISH_MEMORY_VECTOR_TIMEOUT_MS'),
