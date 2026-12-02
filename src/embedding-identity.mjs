@@ -71,6 +71,8 @@ export function createIdentityCheck(config, store, sample) {
   // Compare aliases across endpoint moves as well. Mode and width changes use their own baseline.
   const key = digest([config.embedModel, config.dimensions, config.embedGgufSha256 ? 'gguf' : 'api-v1']);
   let record = store.embeddingIdentity(key);
+  const request = config.embedRebuildId;
+  const unapplied = () => Boolean(request && request !== record?.appliedRequest);
   let initial = true, next = 0, task, checkedAt = null;
   let state = record?.pending ? 'changed' : 'unchecked';
   function save(nextRecord) {
@@ -91,24 +93,25 @@ export function createIdentityCheck(config, store, sample) {
           next = Date.now() + 60_000;
           return;
         }
-        if (initial && record.pending && similar(record.pending, confirmed)) {
-          save({ baseline: confirmed, generation: randomUUID(), pending: null });
+        if (initial && (unapplied() || (record.pending && similar(record.pending, confirmed)))) {
+          save({ ...record, baseline: confirmed, generation: randomUUID(), pending: null });
         } else if (!record.pending || !similar(record.pending, confirmed)) {
           save({ ...record, pending: confirmed });
         }
       }
+      if (unapplied()) save({ ...record, appliedRequest: request });
       initial = false;
       state = record.pending ? 'changed' : 'matched';
       next = Date.now() + interval;
     } catch {
       state = record?.pending ? 'changed' : 'unavailable';
-      next = Date.now() + 30_000;
+      next = Date.now() + 5000;
     } finally { checkedAt = new Date().toISOString(); }
   }
   return {
     settled: () => task,
     get generation() { return record?.generation || ''; },
-    get awaitingGeneration() { return initial && Boolean(record?.pending); },
+    get awaitingGeneration() { return initial && (unapplied() || Boolean(record?.pending)); },
     get blocked() { return Boolean(record?.pending); },
     status() {
       return { state, checkedAt, method: config.embedGgufSha256 ? 'gguf-sha256' : 'api-probes',

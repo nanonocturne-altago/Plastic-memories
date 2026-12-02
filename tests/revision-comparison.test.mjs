@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { startComparison, collectChat, collectFacts, comparisonReceipt, comparisonStream, revisionAccessNote } from '../dsh/revision-comparison.mjs';
+
+const question = '请分别说明旧聊天当时怎么说，现行记忆写在哪里。';
+const corrected = { key: 'box', text: '现行位置是书架。', revision: 2, manualAction: 'manual_correct' };
+
+test('来源对照看用户问的内容，保留现状、版本存取、格式与普通任务的回答方式', () => {
+  for (const query of [question, '原来是从哪儿改到哪儿？', '第 1 版写的是什么？', '旧聊天和记忆里写的一样吗', '原先叫什么？']) assert.ok(startComparison(query), query);
+  for (const query of ['我以前住在这里，现在住在别处。', '怎么改代码？', '以前说过的署名原话是什么？', '请把资料里以前写的《值班室巡检记录》从原名改成晚班巡查，好吗？', '旧版正文在哪里可以查看？',
+    '只回答现行位置，昨天原话是什么不必答。', '用 JSON 格式对比旧聊天和现在的位置。',
+    '旧聊天跟现在写的一样吗？顺便帮我写一封信。', '不用对比旧聊天，现在是什么？']) assert.equal(startComparison(query), undefined, query);
+});
+
+test('只列本轮返回的来源，拒绝越界编号或自由改写，原文许可和实际有无引文分别判定', () => {
+  const c = startComparison(question);
+  collectChat(c, '用户：\n我把它放在窗台。\n\n助手：\n收到。');
+  assert.equal(comparisonReceipt(c, true), undefined);
+  collectFacts(c, [corrected, { key: 'other', revision: 1, manualAction: 'manual_add', text: '其他条目。' }]);
+  const open = comparisonReceipt(c, true), closed = comparisonReceipt(c, false);
+  const answer = open.render('{"current":[1,1,99],"chat":[1]}');
+  assert.match(answer, /旧聊天原文\n> 我把它放在窗台。/);
+  assert.match(answer, /第 2 版）\n> 现行位置是书架。/);
+  assert.equal(answer.split(revisionAccessNote).length, 2);
+  assert.match(answer, /旧聊天里的原话，还是.*更正前.*正文？$/u);
+  assert.doesNotMatch(answer, /其他条目|收到/);
+  assert.doesNotMatch(closed.instruction + closed.render('{"current":[1],"chat":[1]}'), /窗台/);
+  assert.match(closed.render('{}'), /关闭了原文读取/);
+  assert.match(open.render('{"chat":[99]}'), /取得了聊天片段，其中未能核实/);
+  for (const json of ['从窗台改成书架', '{"chat":["窗台"],"current":[999]}', 'null']) assert.doesNotMatch(open.render(json), /窗台|书架/);
+  const fresh = startComparison(question);
+  collectFacts(fresh, [corrected]);
+  assert.match(comparisonReceipt(fresh, true).render('{}'), /没有读到.*聊天片段/);
+  collectFacts(c, [{ ...corrected, revision: 3, manualAction: 'manual_undo' }, corrected]);
+  assert.equal(comparisonReceipt(c, true), undefined);
+});
+
+test('来源选择在成功答复后显示，中间的判断、错误或中断不能冒充回复', async () => {
+  const c = startComparison(question);
+  collectFacts(c, [corrected]);
+  const receipt = comparisonReceipt(c, false);
+  const message = text => [{ type: 'block-start', index: 0, blockType: 'text' }, { type: 'text-delta', index: 0, text },
+    { type: 'block-end', index: 0, block: { type: 'text', text } }];
+  const finish = kind => ({ type: 'finish', reason: { kind } });
+  const tool = { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'recall' } };
+  const run = (chunks, selected = receipt) => Array.fromAsync(comparisonStream(chunks, selected));
+  const json = '{"current":[1],"chat":[]}';
+  const done = await run([...message(json), finish('stop')]);
+  assert.equal(done[1].text, done[2].block.text);
+  assert.equal(done[1].text, receipt.render(json));
+  for (const kind of ['error','length','tool-calls']) assert.deepEqual(await run([...message(json), finish(kind)]), [finish(kind)]);
+  assert.deepEqual(await run([...message('猜测'), tool, finish('stop')]), [tool, finish('stop')]);
+  assert.deepEqual(await run([...message('猜测'), tool, finish('tool-calls')], null), [tool, finish('tool-calls')]);
+  assert.equal((await run([...message('没有查到'), finish('stop')], null))[1].text, '没有查到');
+  await assert.rejects(Array.fromAsync(comparisonStream([...message(json), finish('stop')], receipt, AbortSignal.abort())), /abort/i);
+});

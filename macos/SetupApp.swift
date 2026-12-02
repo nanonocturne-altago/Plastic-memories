@@ -146,6 +146,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
     private let configurationFiles = Set(["fish-memory.env", "fish-buddy-memory.json"])
     private let resources = SystemResources()
     private let localLlama = LocalLlamaBridge()
+    private var installingDSHPlugin = false
     private var backupActive = false
     private var serviceStarting = false
     private let deploymentPathKey = "FishMemoryDeploymentPath"
@@ -232,6 +233,33 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
                 let sample = await resources.sample()
                 replyHandler(sample.webValues, nil)
             }
+        case "export-plugin-guide":
+            guard let guide = Bundle.main.url(forResource: "HOST-COMPATIBILITY", withExtension: "md", subdirectory: "dsh") else {
+                replyHandler(nil, "应用内缺少插件兼容指南。")
+                return
+            }
+            save(defaultName: guide.lastPathComponent, title: "导出插件兼容指南", write: { destination in
+                try Self.writeConfiguration(Data(contentsOf: guide), to: destination)
+            }, reply: replyHandler)
+        case "dsh-plugin":
+            guard let operation = payload["operation"] as? String, ["status", "install"].contains(operation),
+                  let profile = payload["profile"] as? String, let root = Bundle.main.resourceURL else {
+                replyHandler(nil, "插件请求无效。")
+                return
+            }
+            if installingDSHPlugin { replyHandler(nil, "正在安装插件，请稍候。"); return }
+            let installer = DSHPluginInstaller(resources: root.appendingPathComponent("dsh"))
+            let installing = operation == "install"
+            if installing { installingDSHPlugin = true }
+            Task {
+                defer { if installing { installingDSHPlugin = false } }
+                do {
+                    let result = try await Task.detached(priority: .userInitiated) {
+                        try installing ? installer.install(profile: profile) : installer.status(profile: profile)
+                    }.value
+                    replyHandler(result, nil)
+                } catch { replyHandler(nil, error.localizedDescription) }
+            }
         case "local-llama":
             localLlama.request(payload, reply: replyHandler)
         case "models":
@@ -291,6 +319,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
                        let model = settings["FISH_MEMORY_EMBED_MODEL"], !model.isEmpty {
                         result["deployedEmbedding"] = ["model": model, "dimensions": Int(settings["FISH_MEMORY_EMBED_DIM"] ?? "4096") ?? 0] as [String: Any]
                     }
+                    result["deployment"] = deploymentInfo(directory, settings)
                     result["managedDsh"] = try managedDshInfo()
                     replyHandler(result, nil)
                 }
@@ -307,6 +336,8 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
                 try applyManagedDsh(payload)
                 replyHandler(["applied": true], nil)
             } catch { replyHandler(nil, error.localizedDescription) }
+        case "restart-embedding":
+            restartEmbedding(payload, reply: replyHandler)
         case "start-service":
             startService(payload, webView: message.webView, reply: replyHandler)
         case "stop-service":
@@ -350,9 +381,9 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         }
     }
 
-    private func deploymentDirectory() async -> URL? {
+    private func deploymentDirectory(choose: Bool = false) async -> URL? {
         if ServiceDeployment.usesTestLauncher, ServiceDeployment.isProject(consoleDirectory()) { return consoleDirectory() }
-        if let path = UserDefaults.standard.string(forKey: deploymentPathKey) {
+        if !choose, let path = UserDefaults.standard.string(forKey: deploymentPathKey) {
             let directory = URL(fileURLWithPath: path, isDirectory: true)
             if ServiceDeployment.isProject(directory) { return directory }
         }
@@ -384,12 +415,13 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         serviceStarting = true
         Task {
             defer { serviceStarting = false }
-            guard let directory = await deploymentDirectory() else { reply(["cancelled": true], nil); return }
+            let choose = payload["chooseDirectory"] as? Bool == true
+            if choose && ServiceDeployment.usesTestLauncher { reply(["error": "专用测试启动器使用固定的服务目录。"], nil); return }
+            guard let directory = await deploymentDirectory(choose: choose) else { reply(["cancelled": true], nil); return }
             guard ServiceDeployment.isProject(directory) else {
                 reply(["error": "请选择 Plastic memories 项目目录。"], nil)
                 return
             }
-            UserDefaults.standard.set(directory.path, forKey: deploymentPathKey)
             @MainActor func progress(_ text: String) {
                 guard let data = try? JSONSerialization.data(withJSONObject: text, options: [.fragmentsAllowed]),
                       let argument = String(data: data, encoding: .utf8) else { return }
@@ -397,14 +429,52 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
             }
             progress("正在检查部署环境…")
             do {
-                let result = try await deployment.start(in: directory, mode: mode, config: config, port: port,
+                var result = try await deployment.start(in: directory, mode: mode, config: config, port: port,
                                                         progress: progress, save: Self.writeConfiguration)
+                UserDefaults.standard.set(directory.path, forKey: deploymentPathKey)
+                do {
+                    let settings = try deployment.savedSettings(in: directory)
+                    result["deployment"] = deploymentInfo(directory, settings)
+                    if let submitted = payload["preferences"] as? [String: Any] {
+                        var state = try PoolSettings.read(in: directory, settings: settings)
+                        var groups = state["preferences"] as? [String: [String: Any]] ?? [:]
+                        groups["service"] = submitted.filter { ["runtime","port","qdrantUrl","qdrantKey","windowsSystemCa"].contains($0.key) }
+                        state["preferences"] = groups
+                        result["state"] = try PoolSettings.save(state, in: directory, settings: settings)
+                    }
+                } catch {
+                    result["preferenceError"] = "部署配置已写入，控制台设置未能同步。请重新打开后核对。"
+                }
                 reply(result, nil)
             } catch {
                 let reason = (error as? DeploymentFailure)?.message ?? (error as? SetupFailure)?.message
                     ?? "无法完成启动。请核对部署目录或查看日志。"
                 reply(["error": reason], nil)
             }
+        }
+    }
+
+    private func restartEmbedding(_ payload: [String: Any], reply: @escaping (Any?, String?) -> Void) {
+        guard !serviceStarting else { reply(nil, "已有服务操作正在执行。"); return }
+        guard let embedding = payload["embedding"] as? [String: Any], let mode = payload["mode"] as? String,
+              ["node","compose"].contains(mode), let url = payload["serviceUrl"] as? String, let token = payload["token"] as? String else {
+            reply(nil, "请先连接当前部署并检测嵌入模型。"); return
+        }
+        serviceStarting = true
+        Task {
+            defer { serviceStarting = false }
+            var directory = consoleDirectory()
+            if !ServiceDeployment.isProject(directory) {
+                guard let chosen = await deploymentDirectory(choose: true) else { reply(["cancelled": true], nil); return }
+                directory = chosen
+            }
+            guard ServiceDeployment.isProject(directory) else { reply(nil, "请选择包含 src/server.mjs 的 Plastic memories 服务目录。"); return }
+            do {
+                let result = try await deployment.restartEmbedding(in: directory, mode: mode, embedding: embedding,
+                    serviceUrl: url, token: token, progress: { _ in }, save: Self.writeConfiguration)
+                UserDefaults.standard.set(directory.path, forKey: deploymentPathKey)
+                reply(result, nil)
+            } catch { reply(nil, error.localizedDescription) }
         }
     }
 
@@ -486,6 +556,24 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         let candidate = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         if ServiceDeployment.isProject(candidate) { return candidate }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/FishBuddyMemory", isDirectory: true)
+    }
+
+    private func deploymentInfo(_ directory: URL, _ settings: [String: String]) -> [String: Any] {
+        let port = settings["FISH_MEMORY_PORT"] ?? "8787"
+        var info: [String: Any] = ["port": port, "managed": ServiceDeployment.usesTestLauncher,
+            "qdrantUrl": settings["FISH_MEMORY_QDRANT_URL"] ?? "", "qdrantKey": settings["FISH_MEMORY_QDRANT_KEY"] ?? ""]
+        if let number = Int(port), (1...65535).contains(number), let token = settings["FISH_MEMORY_TOKEN"], !token.isEmpty {
+            info["connection"] = ["serviceUrl": "http://127.0.0.1:\(number)", "token": token]
+            info["stopped"] = deployment.stoppedPort(in: directory) == number
+        }
+        for name in ["fish-memory.env", ".env"] {
+            let file = directory.appendingPathComponent(name)
+            if let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
+                info["modifiedAt"] = modified.timeIntervalSince1970 * 1000
+                break
+            }
+        }
+        return info
     }
 
     private func consoleConnection(payload: [String: Any]) throws -> [String: Any]? {
@@ -600,9 +688,20 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         }
         let name = payload["name"] as? String
         if let name, !PoolSettings.validName(name) { throw SetupFailure(message: "请输入有效的记忆池名称。") }
-        var request = try memoryRequest(config, path: "/v1/pools", body: name.map { ["name": $0] } ?? [:])
-        if name == nil { request.httpMethod = "GET"; request.httpBody = nil }
-        request.timeoutInterval = 8
+        let operation = payload["operation"] as? String
+        if let operation, !["removal-preview", "remove", "purpose"].contains(operation) { throw SetupFailure(message: "无效的记忆池操作。") }
+        var body: [String: Any] = [:]
+        body["name"] = name
+        body["ticket"] = payload["ticket"] as? String
+        body["purpose"] = payload["purpose"] as? String
+        body["expectedPurpose"] = payload["expectedPurpose"] as? String
+        body["storeId"] = payload["storeId"] as? String
+        body["allowPending"] = payload["allowPending"] as? Bool
+        body["recreate"] = payload["recreate"] as? Bool
+        let path = "/v1/pools" + (operation.map { "/" + $0 } ?? "")
+        var request = try memoryRequest(config, path: path, body: body)
+        if name == nil && operation == nil { request.httpMethod = "GET"; request.httpBody = nil }
+        request.timeoutInterval = operation == nil ? 8 : 120
         let (data, response) = try await querySession.data(for: request)
         guard let http = response as? HTTPURLResponse,
               let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -648,6 +747,10 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
 
     private func fetchMemory(_ payload: [String: Any]) async throws -> [String: Any] {
         let operations: [String: (String, String, [String])] = [
+            "status": ("GET", "/v1/status", []),
+            "layers": ("GET", "/v1/layers", ["view"]),
+            "project": ("POST", "/v1/project-page", ["action","title","epoch","revision","policy","route","sections","draftId","sectionId","restoreRevision"]),
+            "objectReview": ("POST", "/v1/object-review", ["id","text","discard"]),
             "checkEmbedding": ("POST", "/v1/embedding-check", []),
             "contexts": ("GET", "/v1/contexts", []),
             "stats": ("GET", "/v1/stats", []),
@@ -657,6 +760,7 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
             "recall": ("POST", "/v1/context", ["query"]),
             "history": ("POST", "/v1/history/search", ["query", "date", "kind", "limit", "cursor"]),
             "expand": ("POST", "/v1/history/expand", ["documentId", "offset", "maxChars"]),
+            "manual": ("POST", "/v1/manual-memory", ["action", "requestId", "key", "text", "kind", "expectedRevision"]),
             "remember": ("POST", "/v1/remember", ["requestId", "key", "text", "kind", "importance", "expectedRevision", "metadata"]),
             "classify": ("POST", "/v1/classify", ["requestId", "key", "expectedRevision", "targetScope"]),
             "restore": ("POST", "/v1/restore", ["requestId", "key", "revision", "expectedRevision"]),
@@ -929,14 +1033,14 @@ private final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDeleg
         }
     }
 
-    private func save(defaultName: String, zip: Bool = false, write: @escaping @Sendable (URL) throws -> Void,
+    private func save(defaultName: String, zip: Bool = false, title: String? = nil, write: @escaping @Sendable (URL) throws -> Void,
                       reply: @escaping (Any?, String?) -> Void) {
         guard let window, window.attachedSheet == nil else {
             reply(nil, "请先结束当前的保存操作。")
             return
         }
         let panel = NSSavePanel()
-        panel.title = zip ? "保存记忆备份" : "保存配置"
+        panel.title = title ?? (zip ? "保存记忆备份" : "保存配置")
         panel.prompt = "保存"
         panel.nameFieldStringValue = defaultName
         if zip { panel.allowedContentTypes = [.zip] }

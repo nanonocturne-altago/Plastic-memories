@@ -12,11 +12,16 @@
     "index.mjs",
     "provider.mjs",
     "extract.mjs",
+    "write-review.mjs",
+    "source-statements.mjs",
     "scope.mjs",
     "roleplay.mjs",
+    "revision-comparison.mjs",
     "memory-contract.mjs",
     "windows-system-ca.mjs",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "HOST-COMPATIBILITY.md",
+    "ANSWERING.md"
   ],
   "dsh": {
     "bundle": {

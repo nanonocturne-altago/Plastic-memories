@@ -103,11 +103,17 @@ export function createFishMemoryProvider({ serviceUrl, token, getBinding, reques
       if (!binding) throw new Error('当前会话尚未绑定记忆池');
       return call('remember', binding, { signal, body: { ...fact, sessionId: source.sessionId ?? undefined } });
     },
-    async saveTurn({ source, turnId, user, assistant, eventAt, userTruncated, assistantTruncated }, { signal } = {}) {
+    async recordCompaction({ source, compactionId, eventAt, shadowedSeqs }, { signal } = {}) {
+      const binding = await bindingFor(source, signal);
+      if (!binding) throw new Error('当前会话尚未绑定记忆池');
+      return call('session-compactions', binding, { signal, body: { sessionId: source.sessionId, compactionId, eventAt, shadowedSeqs } });
+    },
+    async saveTurn({ source, archive, turnId, user, assistant, eventAt, userTruncated, assistantTruncated }, { signal } = {}) {
       const binding = await bindingFor(source, signal);
       if (!binding) throw new Error('当前会话尚未绑定记忆池');
       return call('turns', binding, { signal, timeout: 3000,
-        body: { sessionId: source.sessionId, turnId, user, assistant, eventAt, userTruncated, assistantTruncated } });
+        body: { sessionId: source.sessionId, turnId, user, assistant, eventAt, userTruncated, assistantTruncated,
+          archive: { seqs: archive?.seqs, fullUser: archive?.fullUser, fullAssistant: archive?.fullAssistant, title: source.title || undefined } } });
     },
   };
 }

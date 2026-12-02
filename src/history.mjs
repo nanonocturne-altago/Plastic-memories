@@ -1,6 +1,6 @@
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { localDate } from './date.mjs';
+import { dayOffset, localDate, localTimestamp, systemTimeZone } from './date.mjs';
 import { historyId } from './history-store.mjs';
 import { terms } from './text.mjs';
 import { legacyScope, realScope, scopeKey } from '../dsh/scope.mjs';
@@ -28,9 +28,9 @@ const maxArchiveBytes = 2 * 1024 * 1024;
 export const conversationPageChars = 8000;
 const conversationsPath = 'contexts/real/conversations';
 const archivePagePath = /^contexts\/real\/conversations\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/([a-f0-9]{64})\/(\d{4}-\d{2}-\d{2})-(\d{6,})\.md$/;
-const source = row => ({ documentId: row.id, kind: row.kind, title: row.title,
+const source = (row, volume) => ({ documentId: row.id, kind: row.kind, title: row.title,
   date: row.date, eventAt: row.event_at, sessionId: row.session_id, turnId: row.turn_id,
-  path: row.source_path, truncated: Boolean(row.truncated) });
+  path: row.source_path, ...(volume ? { volume } : {}), truncated: Boolean(row.truncated) });
 
 async function safePageFile(root, sourcePath) {
   const file = join(root, sourcePath);
@@ -61,6 +61,7 @@ function excerpt(text, query, max = 320) {
 
 export function createHistoryService(config, store) {
   let refreshTask;
+  let archiveTimes = new Map();
   let archiveStatus = { available: true, skipped: 0 };
   const seen = new Map();
   let indexedSources = new Map();
@@ -106,7 +107,7 @@ export function createHistoryService(config, store) {
   }
 
   async function scan() {
-    const ids = new Set();
+    const ids = new Set(), times = new Map();
     let skipped = 0, files = 0, complete = true;
     async function walk(folder, scope, depth = 0) {
       if (depth > 12) { skipped++; complete = false; return; }
@@ -125,22 +126,33 @@ export function createHistoryService(config, store) {
         const id = scope.mode === 'legacy' ? historyId('archive', path) : historyId('archive', scopeKey(scope), path);
         try {
           const stat = await lstat(file);
-          if (!stat.isFile() || stat.size > maxArchiveBytes) { skipped++; continue; }
+          const volume = store.volumes?.describe(path);
+          if (!stat.isFile() || (!volume && stat.size > maxArchiveBytes)) { skipped++; continue; }
           ids.add(id);
           const signature = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
-          if (seen.get(id) === signature && store.history.get(id)) continue;
-          const text = await readFile(file, 'utf8');
           const candidate = /\d{4}-\d{2}-\d{2}/.exec(path)?.[0];
-          const validDate = candidate && Number.isFinite(Date.parse(candidate))
-            && new Date(`${candidate}T00:00:00Z`).toISOString().slice(0, 10) === candidate;
-          store.history.put({ id, kind: 'archive', title: entry.name, path,
-            date: validDate ? candidate : localDate(stat.mtime.toISOString()),
-            eventAt: stat.mtime.toISOString(), text, truncated: false, scope });
-          seen.set(id, signature);
+          const declaredDay = candidate && Number.isFinite(Date.parse(candidate))
+            && new Date(`${candidate}T00:00:00Z`).toISOString().slice(0, 10) === candidate ? candidate : null;
+          const contentDay = volume?.latestContentDate ?? declaredDay;
+          if (seen.get(id) !== signature || !store.history.get(id)) {
+            const text = await readFile(file, 'utf8');
+            const date = volume?.date ?? declaredDay ?? localDate(stat.mtime);
+            store.history.put({ id, kind: 'archive', title: entry.name, path, date,
+              eventAt: volume?.eventAt || stat.mtime.toISOString(), text, truncated: false, scope });
+            seen.set(id, signature);
+          }
+          const key = scopeKey(scope);
+          const latest = times.get(key) ?? { latestContentDate: '', lastArchiveWrite: '' };
+          const modified = stat.mtime.toISOString();
+          if (contentDay && contentDay > latest.latestContentDate) latest.latestContentDate = contentDay;
+          if (modified > latest.lastArchiveWrite) latest.lastArchiveWrite = modified;
+          times.set(key, latest);
         } catch { skipped++; complete = false; }
       }
     }
     try {
+      if (store.syncHistoryCalendar()) seen.clear();
+      store.volumes?.flush();
       await walk(config.archiveDir, legacyScope);
       for (const scope of store.contexts().filter(scope => scope.mode !== 'legacy')) await walk(archiveFolder(config, scope), scope);
       if (complete) store.history.removeArchivesExcept(ids);
@@ -149,6 +161,7 @@ export function createHistoryService(config, store) {
     } catch {
       archiveStatus = { available: false, skipped };
     }
+    archiveTimes = times;
   }
 
   async function refresh() {
@@ -156,8 +169,15 @@ export function createHistoryService(config, store) {
     await refreshTask;
   }
 
+  function coverageFor(scope) {
+    const times = archiveStatus.available && archiveTimes.get(scopeKey(scope));
+    return { ...store.history.coverage(scope), latestContentDate: times?.latestContentDate || null,
+      lastArchiveWrite: times?.lastArchiveWrite || null,
+      fileModifiedLocal: times?.lastArchiveWrite ? localTimestamp(times.lastArchiveWrite).replace(/\.\d{3} /, ' ') : null };
+  }
+
   return {
-    refresh,
+    refresh, coverage: coverageFor, coverageAvailable: () => archiveStatus.available,
     conversationPages,
     async readConversationPage(source) {
       const root = await realpath(config.archiveDir);
@@ -207,18 +227,21 @@ export function createHistoryService(config, store) {
       // When a mounted archive cannot be read completely, do not present a cached
       // document as if its source had just been checked.
       const searchKind = archiveStatus.available ? kind : (kind === 'archive' ? 'unavailable' : 'turn');
-      const fingerprint = historyId(store.id, scopeKey(scope), query, date, searchKind);
+      const fingerprint = historyId(store.id, scopeKey(scope), query, date, searchKind, systemTimeZone());
       const after = readSearchCursor(cursor, fingerprint, query);
       const rows = store.history.search(query, { date, kind: searchKind, limit: limit + 1, scope, after });
       const page = rows.slice(0, limit);
       const hits = page.map(row => {
         const snippet = excerpt(row.text, query);
-        return { ...source(row), excerpt: snippet.text, offset: snippet.offset };
+        return { ...source(row, row.source_path && store.volumes?.describe(row.source_path)), excerpt: snippet.text, offset: snippet.offset };
       });
       const last = page.at(-1);
       const nextCursor = rows.length > limit ? Buffer.from(JSON.stringify({ fingerprint, order: last.search_order,
         rank: last.rank, eventAt: last.event_at, id: last.id })).toString('base64url') : null;
-      return { hits, nextCursor, scope, coverage: store.history.coverage(scope), archives: archiveStatus,
+      const coverage = coverageFor(scope);
+      return { hits, nextCursor, scope, coverage, archives: archiveStatus,
+        calendar: { filterOffset: dayOffset(date || localDate(Date.now())),
+          earliestOffset: dayOffset(coverage.earliest), latestOffset: dayOffset(coverage.latest) },
         boundary: '仅检索已保存的文字副本和当前冷档；未保存、已截断或未导入的历史不在覆盖范围。' };
     },
     async expand({ documentId, offset = 0, maxChars = 2500, scope = realScope }) {
@@ -228,7 +251,7 @@ export function createHistoryService(config, store) {
       const chars = Array.from(row.text);
       if (offset > chars.length) throw new HistoryError(400, '展开位置超出原文范围。');
       const end = Math.min(chars.length, offset + maxChars);
-      return { ...source(row), text: chars.slice(offset, end).join(''), offset,
+      return { ...source(row, row.source_path && store.volumes?.describe(row.source_path)), text: chars.slice(offset, end).join(''), offset,
         nextOffset: end < chars.length ? end : null, totalChars: chars.length,
         historical: true };
     },

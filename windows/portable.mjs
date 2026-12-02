@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { readConsoleState, saveConsoleState } from '../src/console-state.mjs';
+import { portableService } from '../src/portable-service.mjs';
 import { loadConfig } from '../src/config.mjs';
 
 const profile = fileURLToPath(new URL('../../profile/', import.meta.url));
@@ -51,7 +52,7 @@ async function start() {
   Object.assign(process.env, {
     FISH_MEMORY_HOST: host, FISH_MEMORY_DATA_DIR: join(profile, 'data'),
     FISH_MEMORY_CONFIG_DIR: join(profile, 'config'), FISH_MEMORY_SETUP_DIR: profile,
-    FISH_MEMORY_SETUP_PORT: '0',
+    FISH_MEMORY_SETUP_PORT: '0', FISH_MEMORY_WINDOWS_PORTABLE: '1',
   });
   const state = await readConsoleState(profile);
   const windowsSystemCa = state.preferences?.service?.windowsSystemCa;
@@ -66,9 +67,9 @@ async function start() {
   }
   // Check before opening the databases, including when another copy is already running.
   await availablePort(config.port);
-  const { server: memory, shutdown } = await import('../src/server.mjs');
+  const managed = portableService(envPath, process.env);
   try {
-    if (!memory.listening) await once(memory, 'listening');
+    await managed.start();
     if (!state.revision && !state.preferences) {
       state.preferences = {
         models: { recallMode: config.embedUrl ? 'hybrid' : 'keyword', reranking: Boolean(config.rerankUrl), rerankProtocol: config.rerankProtocol },
@@ -76,16 +77,17 @@ async function start() {
       };
       await saveConsoleState(state, profile);
     }
-    const { server: ui } = await import('../src/setup.mjs');
+    const { server: ui, manageEmbedding } = await import('../src/setup.mjs');
+    manageEmbedding(managed.restart);
     if (!ui.listening) await once(ui, 'listening');
     const url = `http://${host}:${ui.address().port}/`;
     console.log(`\n控制台地址  ${url}\n记忆服务    ${localUrl}\n数据目录    ${profile}\n\n输入 Q 并回车可关闭服务。`);
     const input = createInterface({ input: process.stdin });
-    const closeConsole = () => { input.close(); ui.close(); };
+    const closeConsole = () => { input.close(); ui.close(); void managed.close().catch(error => console.error(error.message)); };
     process.once('SIGINT', closeConsole);
     process.once('SIGTERM', closeConsole);
     input.on('line', line => {
-      if (line.trim().toLowerCase() === 'q') { closeConsole(); shutdown(); }
+      if (line.trim().toLowerCase() === 'q') closeConsole();
     });
     const browser = spawn(join(process.env.SystemRoot, 'explorer.exe'), [url], {
       cwd: process.env.SystemRoot, stdio: 'ignore', windowsHide: true,
@@ -93,7 +95,7 @@ async function start() {
     browser.on('error', () => console.log('请在浏览器中打开上方控制台地址。'));
     browser.unref();
   } catch (error) {
-    shutdown();
+    await managed.close();
     throw error;
   }
 }

@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, createReadStream, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, fstatSync, mkdirSync, openSync, readSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, delimiter, dirname, extname, isAbsolute, join } from 'node:path';
@@ -25,6 +25,44 @@ function file(path) {
 }
 function defaults(role) {
   return { server: '', model: '', port: role === 'embed' ? 18435 : 18436, cpu: false };
+}
+function runtimeError(code, message) {
+  return Object.assign(new Error(message), { runtimeIssue: { code, message } });
+}
+function portConflict(port) {
+  return runtimeError('port-in-use', '端口 ' + port + ' 已被占用。请在运行设置中更换端口，或手动停止占用它的服务。');
+}
+async function probePort(port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('请输入 1 至 65535 之间的端口。');
+  const probe = createServer();
+  probe.listen(port, host);
+  try { await once(probe, 'listening'); }
+  catch (error) {
+    if (error.code === 'EADDRINUSE') throw portConflict(port);
+    throw Error('端口 ' + port + ' 无法使用，请检查端口和系统权限。');
+  }
+  await new Promise(resolve => probe.close(resolve));
+}
+function failureFromLog(path, config) {
+  let fd;
+  try { fd = openSync(path, 'r'); }
+  catch { return; }
+  let tail;
+  try {
+    const size = fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, 65536));
+    const length = readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    tail = buffer.toString('utf8', 0, length);
+  } finally { closeSync(fd); }
+  if (/address already in use|(?:WSA)?EADDRINUSE/i.test(tail)) return portConflict(config.port);
+  if (config.cpu) return;
+  const deviceCode = /(?:cuda|hip)Error(?:MemoryAllocation|OutOfMemory)|VK_ERROR_OUT_OF_DEVICE_MEMORY|ErrorOutOfDeviceMemory|MTLCommandBufferErrorOutOfMemory/i;
+  const deviceMessage = /(?:CUDA|cuMem|HIP|Metal|Vulkan|GPU|VRAM).{0,160}(?:out of (?:device |GPU )?memory|insufficient (?:device )?memory)|ggml_(?:backend_)?metal.{0,100}failed to allocate (?:a |the )?(?:device )?buffer/i;
+  const hostAllocation = /pinned memory|host (?:memory|buffer)|host[_ ]?(?:malloc|alloc)|mallocHost|MemAllocHost/i;
+  const gpuOOM = tail.split(/\r?\n/).some(line =>
+    !hostAllocation.test(line) && (deviceCode.test(line) || deviceMessage.test(line)));
+  if (gpuOOM) return runtimeError('gpu-memory',
+    '本地重排上次运行时 GPU 内存不足。请启用「仅用 CPU 和内存」，或选择更小的 GGUF 后重新启动。');
 }
 async function findInstalled(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true }).catch(err => {
@@ -117,6 +155,7 @@ export class LocalLlama {
     const profiles = Object.fromEntries(roles.map(role => {
       const config = { ...defaults(role), ...saved[role] };
       return [role, { ...config, server: config.server || executable, state: this.running.get(role)?.state || 'off',
+        ...(role === 'rerank' && saved.rerankGpuFailure ? { gpuFailure: saved.rerankGpuFailure } : {}),
         ...(this.running.get(role)?.sha256 ? { sha256: this.running.get(role).sha256 } : {}) }];
     }));
     return { supported: true, installed: Boolean(executable), bundled: Boolean(bundled), profiles };
@@ -184,19 +223,23 @@ export class LocalLlama {
     const saved = this.profiles();
     this.write({ ...saved, [role]: this.validated(role, data, saved) });
   }
+  recordRerankFailure(config, error) {
+    const saved = this.profiles();
+    if (error?.runtimeIssue?.code === 'gpu-memory') {
+      saved.rerankGpuFailure = { model: config.model, server: config.server, message: error.message };
+    } else if (saved.rerankGpuFailure) delete saved.rerankGpuFailure;
+    else return;
+    this.write(saved);
+  }
   async start(role, config) {
     this.save(role, config);
-    const job = { state: 'starting', cancelled: false, controller: new AbortController() };
+    const job = { port: config.port, state: 'starting', cancelled: false, controller: new AbortController() };
     this.running.set(role, job);
     const { server, model, port, cpu } = config;
     const base = 'http://' + host + ':' + port + '/v1';
     const alias = basename(model, extname(model));
     try {
-      const probe = createServer();
-      probe.listen(port, host);
-      try { await once(probe, 'listening'); }
-      catch { throw Error('端口 ' + port + ' 无法使用，请选择空闲端口。'); }
-      await new Promise(resolve => probe.close(resolve));
+      await probePort(port);
       if (job.cancelled) throw Error('启动已取消。');
       const fingerprint = role === 'embed' ? await hashGguf(model, job.controller.signal) : null;
       if (job.cancelled) throw Error('启动已取消。');
@@ -213,9 +256,16 @@ export class LocalLlama {
       const child = job.child;
       job.done = new Promise(resolve => {
         child.once('error', error => { job.error = error.message; });
-        child.once('close', () => {
+        child.once('close', (code, signal) => {
           job.ended = true;
-          if (this.running.get(role) === job) this.running.delete(role);
+          // While starting, keep the slot until this attempt has finished reading its log.
+          if (job.state === 'running' && this.running.get(role) === job) {
+            this.running.delete(role);
+            if (role === 'rerank' && !job.cancelled && (signal || code !== 0)) {
+              try { this.recordRerankFailure(config, failureFromLog(log, config)); }
+              catch (error) { console.error('保存重排运行诊断失败', error.message); }
+            }
+          }
           resolve();
         });
       });
@@ -238,9 +288,15 @@ export class LocalLlama {
       if (!job.cancelled && !job.ended && job.ready) {
         await fingerprint?.verify();
         if (job.cancelled || job.ended) throw Error('嵌入服务已退出。');
+        if (role === 'rerank') this.recordRerankFailure(config);
         job.state = 'running';
         job.sha256 = fingerprint?.sha256;
         return { base, alias, ...(job.sha256 ? { sha256: job.sha256 } : {}) };
+      }
+      if (role === 'rerank' && !job.cancelled) {
+        const error = failureFromLog(log, config);
+        if (error?.runtimeIssue.code !== 'port-in-use') this.recordRerankFailure(config, error);
+        if (error) throw error;
       }
       throw Error(job.cancelled ? '启动已取消。' : (job.error || '模型启动失败或超时。请检查日志 ' + log));
     } catch (error) {
@@ -260,7 +316,7 @@ export class LocalLlama {
     job.done.finally(() => clearTimeout(timeout));
   }
   close() { for (const job of this.running.values()) this.terminate(job); }
-  async request({ op, role, config, kind, profiles }) {
+  async request({ op, role, config, kind, profiles, diagnostics, port }) {
     if (op === 'status') return this.status();
     if (!asset) throw Error('当前平台支持连接外部模型服务。');
     if (op === 'pick') return this.pick(kind);
@@ -277,8 +333,19 @@ export class LocalLlama {
     }
     if (!roles.includes(role)) throw Error('未知模型用途。');
     if (op === 'save') this.save(role, config);
-    else if (op === 'start') return this.start(role, config);
-    else if (op === 'stop') {
+    else if (op === 'check-port' && role === 'rerank') {
+      if (this.running.get(role)?.port !== port) {
+        try { await probePort(port); }
+        catch (error) { if (error.runtimeIssue) return { issue: error.runtimeIssue }; throw error; }
+      }
+      return {};
+    } else if (op === 'start') {
+      try { return await this.start(role, config); }
+      catch (error) {
+        if (diagnostics && role === 'rerank' && error.runtimeIssue) return { issue: error.runtimeIssue };
+        throw error;
+      }
+    } else if (op === 'stop') {
       const job = this.running.get(role);
       if (job) { this.terminate(job); await job.done; }
     } else throw Error('未知的模型操作。');

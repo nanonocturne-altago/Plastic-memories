@@ -4,9 +4,10 @@ import { clip, limits } from './config.mjs';
 import { localDate } from './date.mjs';
 import { planKeywordQuery, recallTerms, similarMemory } from './text.mjs';
 import { rerank } from './rerank.mjs';
-import { candidateSignals, conservativeCandidates, retrievalProfile } from './retrieval.mjs';
+import { compatibleTitle, candidateSignals, conservativeCandidates, decisionView, historyWitness, normalizeDecisionQuery, previousDecisionWitness, questionTopics, retrievalProfile, topicWitnesses, wantsPreviousValue } from './retrieval.mjs';
+import { matchStatement, sourceStatements } from '../dsh/source-statements.mjs';
 import { normalizeScope, realScope, scopePrompt } from '../dsh/scope.mjs';
-import { labelSpeaker } from '../dsh/memory-contract.mjs';
+import { labelSpeaker, manualRevisionLabel, sourceBasisOf, sourceLabel, unsupportedPrecision } from '../dsh/memory-contract.mjs';
 
 const count = text => Array.from(text).length;
 const isOpenThread = row => row.kind === 'open_thread' && row.metadata?.status !== 'completed';
@@ -30,7 +31,7 @@ function selectRows(rows, charLimit, itemLimit, diagnostics, reason = 'selected'
   return selected;
 }
 
-export async function buildContext(query, config, store, index, reportRerank, scope = realScope, archiveHistory) {
+export async function buildContext(query, config, store, index, reportRerank, scope = realScope, archiveHistory, allowHistoryEvidence = false, refreshArchive = archiveHistory?.refresh) {
   scope = normalizeScope(scope, { allowLegacy: true });
   if (scope.mode === 'legacy') return { scope, context: '旧记忆尚未归类，不自动注入对话。', mode: 'legacy', reranked: false, memories: [], openThreads: [] };
   const started = performance.now();
@@ -49,15 +50,38 @@ export async function buildContext(query, config, store, index, reportRerank, sc
       : queryTerms.length ? index.search(query, scope, searchOptions) : null,
   ]);
   const vectorResults = includeArchive ? vectorSearch.warm : vectorSearch;
-  const historical = includeArchive ? archiveHistory.recallArchive(query, vectorSearch.archive) : [];
   const lexical = singleWord ? store.uniqueWord(singleWord, scope) : store.keywords(queryTerms, scope, profile.limit);
   const { candidates, staleVectorCount } = candidateSignals(query, lexical, vectorResults, store, scope, config, singleWord);
+  // Recheck traceable agent writes from older adapters as well. Manual console
+  // revisions retain their own authority; this check reads only fact evidence.
+  const evidenceDecisions = new Map();
+  const supported = entry => {
+    const row = entry.row;
+    if (!row.session_id || !/(?:次|回|趟|场|考虑|犹豫)/u.test(row.text)) return true;
+    if (!evidenceDecisions.has(row.id)) {
+      const quotes = store.evidence(row).filter(e => e.status === 'verified' && (scope.mode !== 'real' || e.speaker === 'user'));
+      const manual = store.revisionAction(row.key, row.revision, scope)?.startsWith('manual_');
+      evidenceDecisions.set(row.id, manual || !quotes.length || !unsupportedPrecision(row.text, quotes));
+    }
+    return evidenceDecisions.get(row.id);
+  };
+  const topics = questionTopics(normalizeDecisionQuery(query));
+  const { witnesses, decisions } = topicWitnesses(topics, store, scope, config, query);
+  for (const [topic, entry] of witnesses) if (!supported(entry)) { witnesses.delete(topic); decisions.delete(topic); }
+  const previous = [...decisions.values()].some(decision => wantsPreviousValue(query, decision.subject));
+  const prioritize = entries => {
+    const result = new Map();
+    for (const entry of [...witnesses.values(), ...entries.filter(supported)]) if (!result.has(entry.key)) result.set(entry.key, entry);
+    return [...result.values()];
+  };
   const diagnostics = new Map(candidates.map(entry => [entry.key, entry]));
   let admitted;
   if (config.rerankUrl) {
     admitted = candidates.slice(0, profile.poolLimit);
     for (const entry of candidates.slice(profile.poolLimit)) entry.reason = 'candidate_limit';
   } else admitted = conservativeCandidates(candidates, config);
+  admitted = prioritize(admitted).slice(0, profile.poolLimit);
+  for (const entry of witnesses.values()) if (!diagnostics.has(entry.key)) diagnostics.set(entry.key, entry);
   const reranked = await rerank(query, admitted.map(entry => entry.row), config);
   if (reranked.attempted) reportRerank?.(reranked.reranked);
   let strategy = profile.strategy;
@@ -72,37 +96,161 @@ export async function buildContext(query, config, store, index, reportRerank, sc
     const accepted = conservativeCandidates(fallback.candidates, config);
     for (const entry of diagnostics.values()) entry.reason = 'fallback_excluded';
     for (const entry of fallback.candidates) diagnostics.set(entry.key, entry);
-    rankedRows = accepted.map(entry => entry.row);
+    rankedRows = prioritize(accepted).map(entry => entry.row);
     strategy = 'conservative_fallback';
   }
   const current = [];
+  const decisionRows = new Map(), witnessKeys = new Set([...witnesses.values()].map(entry => entry.key));
+  for (const [topic, decision] of decisions) {
+    const view = decisionView(decision, wantsPreviousValue(query, decision.subject), store, scope);
+    const otherTopics = [...witnesses].filter(([other, entry]) => other !== topic && !decisions.has(other) && entry.key === decision.entry.key);
+    for (const [other] of otherTopics) {
+      const clauses = decision.entry.row.text.split(/[。；;]/u).filter(part =>
+        part && !part.includes(decision.subject) && recallTerms(other).some(term => part.includes(term)));
+      if (clauses.length) view.text += ' ' + clauses.join('。') + '。';
+    }
+    const prior = decisionRows.get(decision.entry.key);
+    if (prior) { prior.text += ' ' + view.text; prior.evidence.push(...view.evidence); }
+    else decisionRows.set(decision.entry.key, view);
+  }
+  const directedLookup = topics.length > 0 && !/原文|原话|原句|逐字|历史|旧记录|归档|当时怎么说|记住|记一下|帮我记|记[下来到在为作进]|保存|写入|更正|忘掉|忘记|删除|\b(?:save|remember|forget|delete|update)\b/iu.test(query);
   for (const row of rankedRows) {
     const entry = diagnostics.get(row.key);
     entry.rerankScore = reranked.scores?.[row.key] ?? null;
     if (entry.rerankScore !== null && entry.rerankScore < rerankMin) entry.reason = 'rerank_low';
     else if (store.currentById(row.id, scope)?.revision !== row.revision) entry.reason = 'stale';
-    else current.push(row);
+    else if (!witnessKeys.has(row.key) && (!compatibleTitle(query, row.text)
+        || (directedLookup && /《|另一本|其他刊物/u.test(query)))) entry.reason = 'no_topic_evidence';
+    else if (decisionRows.has(row.key)) current.push({ ...row, text: decisionRows.get(row.key).text });
+    else if (!witnessKeys.has(row.key) && [...decisions.values()].some(d => row.text.includes(d.subject))) {
+      entry.reason = 'superseded_for_topic';
+    } else if (directedLookup && !witnesses.size && entry.rerankScore === null && !entry.matchedTerms.length
+        && entry.vectorScore !== null && entry.vectorScore < vectorMin + (config.recallScoreMargin ?? 0.08)) {
+      // With no requested attribute supported, a marginal whole-query neighbour
+      // is not evidence for any one attribute (e.g. a seal versus a signature).
+      entry.reason = 'no_topic_evidence';
+    } else current.push(row);
   }
   // Promises use their own display budget, but follow the same relevance gate.
   // An unrelated pending task must not be injected into every conversation.
+  const story = scope.mode === 'roleplay';
+  const asksProgress = story && /(?:(?:最后|最新|最近|目前|现在|上次).{0,18}(?:动作|发生|落笔|写到|进展|停在|停到)|(?:剧情|故事|这一章|正文).{0,12}(?:进度|进展|写到哪|停在哪)|where did (?:we|the story) (?:stop|leave off)|latest (?:action|scene))/iu.test(query);
+  const asksMeeting = story && /集合|会合|碰头|见面地点|交接点|约在|约好在哪|约(?:在)?哪里/u.test(query);
+  const lastAction = asksProgress ? store.latestStoryProgress(scope) : null;
+  let timelineGuidance;
+  const meetings = asksMeeting ? store.storyMeetings(scope) : [];
+  const priority = [...(lastAction ? [lastAction] : []), ...meetings];
+  for (const row of priority.reverse()) {
+    if (!diagnostics.has(row.key)) diagnostics.set(row.key, { key: row.key, row });
+    const duplicate = current.findIndex(other => other.key === row.key);
+    if (duplicate >= 0) current.splice(duplicate, 1);
+    current.unshift(row);
+  }
+  const instructions = [];
+  if (lastAction) instructions.push('当前剧情线最近明确记下的正文动作（按叙述回合排序）：' + lastAction.text
+    + ' 回答该动作后即可收住；用户只问进度时不补述地点、工具状态或助手自行添写的细节。');
+  if (asksMeeting) instructions.push(meetings.length
+    ? '本线最近记下的地点约定：' + meetings[0].text + (meetings[1] ? ' 较早的约定：' + meetings[1].text : '')
+      + ' 以同线用户改约的原句为据，仅答旧地点和当前地点。搭子的追问不能把该改约改为待定。单凭改约不可推得已经抵达。'
+    : '旧地点旁的场景只说明当时写到哪里，不可据此宣称全章仍停在那里。');
+  if (asksMeeting && !meetings.length && !lastAction) {
+    const legacyAction = store.latestStoryProgress(scope);
+    if (legacyAction) instructions.push('旧库有些地点摘要附有当时的停笔描述。另按来源回合，最近一次明确的动作是：'
+      + legacyAction.text + '。只问地点时只答地点，不将较早场景说成现在的停笔点。');
+  }
+  timelineGuidance = instructions.join('\n') || undefined;
+  // Unendorsed assistant scenes remain searchable as the assistant's own
+  // contribution. Do not use them to answer a user-confirmation question.
+  const asksAuthor = /(?:助手|搭子|你)(?:自己|当时|原来|后来|曾经|当初|之前)?(?:是怎么|怎么|如何|有没[有]?|曾)?(?:扩写|追问|提议|提过|问过|写过|续写|描写)|谁(?:扩写|追问)/u.test(query);
+  const confirmedOnly = !asksAuthor && (asksProgress || asksMeeting || /用户.{0,5}确认|我.{0,4}确认|已经抵达|确实到场|是否到场|已经到场|真的到了/u.test(query));
+  if (confirmedOnly) {
+    for (let i = current.length - 1; i >= 0; i--) {
+      const row = current[i];
+      const manualAction = store.revisionAction(row.key, row.revision, scope);
+      const basis = sourceBasisOf({ ...row, manualAction, evidence: store.evidence(row) });
+      if (basis === 'assistant_narration' || basis === 'assistant_proposal') {
+        diagnostics.get(row.key).reason = 'assistant_only';
+        current.splice(i, 1);
+      }
+    }
+  }
   const threads = current.filter(isOpenThread);
   const openThreads = selectRows(threads, limits.openChars, limits.openCount, diagnostics, 'open_thread');
   const memories = selectRows(current.filter(row => !isOpenThread(row)), limits.recallChars, limits.recallCount, diagnostics);
   for (const selected of [...memories, ...openThreads]) {
-    selected.evidence = store.evidence({ key: selected.key, revision: selected.revision, scope });
+    const action = store.revisionAction(selected.key, selected.revision, scope);
+    if (action?.startsWith('manual_')) selected.manualAction = action;
+    selected.evidence = decisionRows.get(selected.key)?.evidence ?? store.evidence({ key: selected.key, revision: selected.revision, scope });
+    if (scope.mode === 'real' && !selected.metadata?.sourceBasis && !selected.manualAction && !decisionRows.has(selected.key)
+        && /[次遍回轮]|命名|起名|取名|叫作|叫做/u.test(selected.text)) {
+      // Legacy projection uses only verified evidence already attached to
+      // this revision. Never open archived turns to fill in a missing total.
+      const witnesses = selected.evidence.filter(e => e.status === 'verified' && e.speaker === 'user' && e.quote);
+      const statements = witnesses.flatMap(e => sourceStatements({ user: e.quote }, scope));
+      const source = matchStatement(selected, statements);
+      if (source) {
+        selected.text = source.text;
+        selected.metadata = { ...selected.metadata, ...source.metadata, participants: source.metadata.subject === 'pair' ? ['companion','user'] : ['user'] };
+        selected.sourceProjection = 'verified_user_evidence';
+      }
+    }
   }
+  const selectedKeys = new Set([...memories, ...openThreads].map(row => row.key));
+  const missingTopics = topics.filter(topic => !selectedKeys.has(witnesses.get(topic)?.key));
+  const historyEvidence = allowHistoryEvidence ? missingTopics.filter(topic => !decisions.has(topic)).map(topic => historyWitness(topic, store, scope, wantsPreviousValue(query, topic))).filter(Boolean) : [];
+  const currentAnswerComplete = decisions.size > 0 && !previous && !missingTopics.length
+    && topics.length > 0 && !/原文|原话|原句|逐字|历史|旧记录|当时怎么说/u.test(query);
+  // Bind short status and past-value answers to a single selected decision.
+  // Never let a shortened follow-up tool query silently drop the named work.
+  let decisionAnswer;
+  if (topics.length === 1 && decisions.size === 1 && !missingTopics.length &&
+      !/原文|原话|原句|逐字|版本|修订/u.test(query)) {
+    const decision = decisions.get(topics[0]);
+    if (decision && !decision.text) {
+      const view = decisionRows.get(decision.entry.key);
+      const raw = previous && !view.past && allowHistoryEvidence
+        ? previousDecisionWitness(topics[0], store, scope, decision.entry.row.event_at) : undefined;
+      if (raw) historyEvidence.push(raw);
+      decisionAnswer = { current: decision.subject + '待定', asksPast: previous,
+        ...(previous ? { past: view.past ?? raw?.quote ?? null } : {}) };
+    }
+  }
+  const decisionGuidance = currentAnswerComplete ? '本轮所问各项已有当前有效修订的依据。请直接逐项回答，待定就是当前答案，无需再查旧值。' : decisions.size ? (previous
+    ? '用户询问先前的决定。引用旧值时同时说明该值已被后续修订取代，并说明当前状态。'
+    : '用户询问当前决定。只回答所问属性现行的值或待定状态，无需复述此前选过的值。') : '';
+  // Directed lookup above can still supply another requested attribute.
+  // An unscoped whole-query archive hit must not reintroduce a superseded value.
+  const historical = includeArchive && !decisions.size ? (await archiveHistory.recallArchive(query, vectorSearch.archive))
+    .filter(hit=>compatibleTitle(query,hit.excerpt) && !/另一本|其他刊物/u.test(query)) : [];
+  const allTopicsMissing = directedLookup && !selectedKeys.size && topics.length === missingTopics.length
+    && !historyEvidence.length && !historical.length;
+  let lookupStatus;
+  if (allTopicsMissing) {
+    if (allowHistoryEvidence) await refreshArchive?.();
+    const archiveCandidate = allowHistoryEvidence && topics.some(topic =>
+      store.history.search(topic, { scope, kind: 'archive', limit: 1 }).length);
+    if (!archiveCandidate) lookupStatus = 'no_direct_match';
+  }
+  const partialService = Boolean(config.embedUrl && vectorResults === null)
+    || Boolean(allowHistoryEvidence && archiveHistory?.coverageAvailable?.() === false);
+  const topicCoverage = topics.map(topic => ({ topic, status: !missingTopics.includes(topic) || historyEvidence.some(hit => hit.topic === topic)
+    ? 'supported' : partialService ? 'unavailable' : allowHistoryEvidence ? 'not_found' : 'history_disabled' }));
+  if (lookupStatus && partialService) lookupStatus = 'unavailable';
   const hot = clip(identity.trim(), limits.identity), lines = [scopePrompt(scope)];
+  if (timelineGuidance) lines.push(timelineGuidance);
   let evidenceBudget = limits.evidenceChars;
   const display = row => {
     const label = row.metadata?.status === 'proposed' ? '【待确认提议】' : row.metadata?.status === 'completed' ? '【已完成】' : '';
-    const text = `${label}${row.text}`;
-    if (!['event', 'open_thread', 'relationship'].includes(row.kind)) return text;
+    const roleSetting = row.metadata?.relation === 'character.setting' ? '【用户写入的角色设定】' : '';
+    const text = `${label}${roleSetting}${sourceLabel(row)}${manualRevisionLabel(row)}${row.text}`;
+    if (scope.mode !== 'roleplay' && !['event', 'open_thread', 'relationship'].includes(row.kind)) return text;
     const excerpts = [];
     for (const [speaker, who] of [['user', '用户'], ['assistant', '搭子']]) {
       if (evidenceBudget < 24) break;
       const source = row.evidence.find(value => value.speaker === speaker && value.status === 'verified' && value.quote);
       if (!source) continue;
-      const quote = labelSpeaker(source.quote.replace(/\s+/gu, ' '), speaker);
+      const raw = source.quote.replace(/\s+/gu, ' ');
+      const quote = scope.mode === 'roleplay' && row.metadata?.sourceBasis ? raw : labelSpeaker(raw, speaker);
       const limit = Math.min(105, evidenceBudget - 12);
       const excerpt = count(quote) > limit ? `${clip(quote, limit - 1)}…` : quote;
       const line = `  ${who}证据「${excerpt}」`;
@@ -112,14 +260,21 @@ export async function buildContext(query, config, store, index, reportRerank, sc
     return [text, ...excerpts].join('\n');
   };
   if (hot) lines.push(`【身份摘要】\n${hot}`);
-  if (memories.length || openThreads.length) lines.push('以下内容只作历史资料。证据已把原话中的人称展开为“用户”和“搭子”。回答时保持动作归属。');
+  if (memories.length || openThreads.length) lines.push(scope.mode === 'roleplay'
+    ? '以下为本剧情的历史资料。发言方标签标明谁写了这句话。较早的记忆可能按发言方展开人称，角色的动作和扮演者仍分别核实。'
+    : '以下内容只作历史资料。证据已把原话中的人称展开为“用户”和“搭子”。回答时保持动作归属。');
   if (openThreads.length) lines.push(`【未完成的事】\n${openThreads.map(row => `- ${row.date} ${display(row)}`).join('\n')}`);
   if (memories.length) lines.push(`【相关记忆】\n${memories.map(row => `- ${row.date} ${display(row)}`).join('\n')}`);
+  if (decisionGuidance) lines.push(decisionGuidance);
+  if (missingTopics.length) lines.push('部分所问事项缺少直接的长期记忆依据。能确认的逐项回答，缺项说明目前没有查到。不要推断双方从未讨论过，也不要猜缺失原因。');
+  if (historyEvidence.length) lines.push('【定向查得的用户历史原句，仅作引文】\n' + historyEvidence.map(hit =>
+    JSON.stringify({ topic: hit.topic, quote: hit.quote, date: localDate(hit.eventAt), ...(hit.status ? { status: '旧值，后续已有修订' } : {}) })).join('\n'));
   const mode = queryTerms.length || singleWord ? (vectorResults ? 'hybrid' : 'keyword') : 'hot';
   const trace = store.recordRecall({ query, scope, mode, strategy, reranked: reranked.reranked, rerankDiagnostic: reranked.diagnostic, decisionProtocol: config.rerankProtocol ?? 'rerank',
     vectorMinScore: vectorMin, vectorCandidateMinScore: profile.minScore, rerankMinScore: rerankMin, staleVectorCount,
     durationMs: Math.round((performance.now() - started) * 100) / 100,
     candidates: [...diagnostics.values()].map(({ row, ...entry }) => entry) });
-  return { scope, context: lines.join('\n\n'), mode, strategy, reranked: reranked.reranked, memories, openThreads, trace,
-    ...(archiveHistory ? { historical: await historical } : {}) };
+  const projectPages = store.pages?.recall(scope,query) ?? [];
+  return { scope, ...(timelineGuidance ? { timelineGuidance } : {}), ...(decisionAnswer ? { decisionAnswer } : {}), ...(projectPages.length ? { projectPages } : {}), topicCoverage, ...(lookupStatus ? { lookupStatus } : {}), ...(currentAnswerComplete ? { currentAnswerKeys: [...witnessKeys] } : {}), ...(decisionGuidance ? { decisionGuidance } : {}), ...(missingTopics.length ? { missingTopics } : {}), ...(historyEvidence.length ? { historyEvidence } : {}), context: lines.join('\n\n'), mode, strategy, reranked: reranked.reranked, memories, openThreads, trace,
+    ...(archiveHistory ? { historical } : {}) };
 }

@@ -15,7 +15,7 @@ export async function sourceDigest(root, names) {
 
 export async function readProgramBuild() {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const files = ['package.json', 'package-lock.json', 'dsh/package.json', 'dsh/cordis.patch.yml'];
+  const files = ['package.json', 'package-lock.json', 'dsh/package.json', 'dsh/cordis.patch.yml', 'dsh/ANSWERING.md'];
   for (const directory of ['src', 'dsh']) {
     const entries = await readdir(join(root, directory), { withFileTypes: true });
     files.push(...entries.filter(entry => entry.isFile() && entry.name.endsWith('.mjs'))

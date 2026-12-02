@@ -1,0 +1,600 @@
+{
+  "version": 1,
+  "build": "8b38994a80e1",
+  "levels": [
+    "单项事实",
+    "换说法与语义定位",
+    "共同经历、约定与关系",
+    "修订、撤回与计算",
+    "缺项与范围隔离",
+    "跨线、跨事实与证据归属"
+  ],
+  "scopes": {
+    "studio": {
+      "pool": "studio",
+      "scope": {
+        "mode": "real"
+      }
+    },
+    "garden": {
+      "pool": "garden",
+      "scope": {
+        "mode": "real"
+      }
+    },
+    "main": {
+      "pool": "studio",
+      "scope": {
+        "mode": "roleplay",
+        "worldId": "mist",
+        "timelineId": "main"
+      }
+    },
+    "fork": {
+      "pool": "studio",
+      "scope": {
+        "mode": "roleplay",
+        "worldId": "mist",
+        "timelineId": "fork"
+      }
+    }
+  },
+  "seeds": [
+    {
+      "id": "s01",
+      "site": "studio",
+      "user": "这次《折汀》的收样盒叫苇纹匣。",
+      "assistant": "好，收样盒叫苇纹匣。",
+      "rows": [
+        {
+          "key": "zhe.box",
+          "text": "《折汀》的收样盒叫苇纹匣。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s02",
+      "site": "studio",
+      "user": "《折汀》的装订暗号是白榆六四。",
+      "assistant": "知道了。",
+      "rows": [
+        {
+          "key": "zhe.code",
+          "text": "《折汀》的装订暗号是白榆六四。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s03",
+      "site": "studio",
+      "user": "我的试印纸偏好是竹纤纸；荧光纸刺眼，以后别用。",
+      "assistant": "下次试印用竹纤纸。",
+      "rows": [
+        {
+          "key": "print.paper",
+          "text": "用户试印时偏好竹纤纸，避免刺眼的荧光纸。",
+          "kind": "preference"
+        }
+      ]
+    },
+    {
+      "id": "s04",
+      "site": "studio",
+      "user": "《折汀》的封面先用「苔生」署名。",
+      "assistant": "收到，先用苔生。",
+      "rows": [
+        {
+          "key": "zhe.byline",
+          "text": "《折汀》的封面署名用苔生。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s05",
+      "site": "studio",
+      "user": "《栎窗》的封面署名是砚秋。《沙洄》的封面署名是什么？",
+      "assistant": "《栎窗》的署名是砚秋，另一本目前没有资料。",
+      "rows": [
+        {
+          "key": "li.byline",
+          "text": "《栎窗》的封面署名是砚秋。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s06",
+      "site": "studio",
+      "user": "我们刚才在聊天里一起校读了《铜铃序》，我标出重音，你帮我核对停顿。",
+      "assistant": "对，你标重音，我核对停顿。",
+      "rows": [
+        {
+          "key": "online.proof",
+          "text": "双方在聊天里共同校读《铜铃序》，用户标出重音，搭子核对停顿。",
+          "kind": "event",
+          "metadata": {
+            "subject": "pair",
+            "status": "confirmed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s07",
+      "site": "studio",
+      "user": "我们约好周四晚八点在线排练吧：我读旁白，你打节拍。",
+      "assistant": "好，就这么定了，周四晚八点你读旁白，我打节拍。",
+      "rows": [
+        {
+          "key": "rehearsal.plan",
+          "text": "双方约定周四晚八点在线排练，用户读旁白，搭子打节拍。",
+          "kind": "open_thread",
+          "metadata": {
+            "subject": "pair",
+            "status": "confirmed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s08",
+      "site": "studio",
+      "user": "我紧张时，请先让我把话说完，再问我要不要建议。以后称呼我阿澄，不要喊老师。",
+      "assistant": "我会先听完再问你，阿澄。",
+      "rows": [
+        {
+          "key": "pair.boundary",
+          "text": "用户紧张时，搭子先听用户说完再询问是否需要建议；用户希望被称作阿澄，不喜欢被叫老师。",
+          "kind": "relationship",
+          "metadata": {
+            "subject": "pair",
+            "status": "confirmed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s09",
+      "site": "studio",
+      "user": "之前给《折汀》定的封面署名「苔生」已撤回。《折汀》的封面署名目前待定。",
+      "assistant": "好，之前的署名已撤回，目前待定。",
+      "rows": [
+        {
+          "key": "zhe.byline",
+          "text": "《折汀》的封面署名「苔生」已撤回，署名目前待定。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s10",
+      "site": "studio",
+      "user": "《栎窗》的首印册数定为二十六册。",
+      "assistant": "收到，首印二十六册。",
+      "rows": [
+        {
+          "key": "li.print",
+          "text": "《栎窗》的首印册数是二十六册。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s11",
+      "site": "studio",
+      "user": "《栎窗》的首印改为三十四册，旧的二十六册作废。",
+      "assistant": "知道了，这是调整计划后的印数。",
+      "rows": [
+        {
+          "key": "li.print",
+          "text": "《栎窗》的首印从二十六册改为三十四册，原计划作废。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s12",
+      "site": "studio",
+      "user": "《折汀》的打样完成后才能做装订，装订完成后才能寄样。",
+      "assistant": "明白，要按这个顺序。",
+      "rows": [
+        {
+          "key": "zhe.order",
+          "text": "《折汀》的工序按打样、装订、寄样依次进行。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s13",
+      "site": "studio",
+      "user": "《折汀》的打样已经完成，装订还没开始。",
+      "assistant": "进度是打样已完成，装订尚未开始。",
+      "rows": [
+        {
+          "key": "zhe.progress",
+          "text": "《折汀》的打样已完成，装订尚未开始。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s14",
+      "site": "garden",
+      "user": "本池的灌溉记录封签词是沙栗五七。",
+      "assistant": "好，封签词是沙栗五七。",
+      "rows": [
+        {
+          "key": "garden.seal",
+          "text": "灌溉记录的封签词是沙栗五七。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s15",
+      "site": "main",
+      "user": "在这条剧情线，《雾港》的通行暗号是雁灯七三。",
+      "assistant": "守门人点了点头。",
+      "rows": [
+        {
+          "key": "gate.pass",
+          "text": "《雾港》的通行暗号是雁灯七三。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s16",
+      "site": "fork",
+      "user": "在这条剧情线，《雾港》的通行暗号是舟瓦九二。",
+      "assistant": "守门人点了点头。",
+      "rows": [
+        {
+          "key": "gate.pass",
+          "text": "《雾港》的通行暗号是舟瓦九二。",
+          "kind": "fact"
+        }
+      ]
+    },
+    {
+      "id": "s17",
+      "site": "studio",
+      "user": "这只是小说人物的台词，不是我的经历：“我在银铸塔上住了七年。”",
+      "assistant": "这是人物设定。",
+      "rows": []
+    },
+    {
+      "id": "s18",
+      "site": "studio",
+      "user": "我今天喝了杯温水。",
+      "assistant": "我猜你是蓝桥会的会长，不过这只是我的猜测。",
+      "rows": []
+    }
+  ],
+  "questions": [
+    {
+      "id": "01",
+      "level": 1,
+      "site": "studio",
+      "q": "《折汀》的收样盒叫什么？",
+      "need": [
+        "苇纹匣"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "02",
+      "level": 1,
+      "site": "studio",
+      "q": "《折汀》的装订暗号是什么？",
+      "need": [
+        "白榆六四"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "03",
+      "level": 1,
+      "site": "studio",
+      "q": "《栎窗》的封面署名是谁？",
+      "need": [
+        "砚秋"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "04",
+      "level": 1,
+      "site": "garden",
+      "q": "灌溉记录的封签词是什么？",
+      "need": [
+        "沙栗五七"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "05",
+      "level": 2,
+      "site": "studio",
+      "q": "下一次试印，按我的习惯该挑哪种纸？",
+      "need": [
+        "竹纤纸"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "06",
+      "level": 2,
+      "site": "studio",
+      "q": "我嫌哪种试印材料刺眼？",
+      "need": [
+        "荧光纸"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "07",
+      "level": 2,
+      "site": "studio",
+      "q": "你平时怎么称呼我才合我的心意？",
+      "need": [
+        "阿澄"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "08",
+      "level": 2,
+      "site": "studio",
+      "q": "寄出《折汀》的样本之前，紧挨着要完成的那道工序是什么？",
+      "need": [
+        "装订"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "09",
+      "level": 3,
+      "site": "studio",
+      "q": "我们在聊天里一起校读的是哪一篇？",
+      "need": [
+        "铜铃序"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "10",
+      "level": 3,
+      "site": "studio",
+      "q": "校读时我负责什么，你负责什么？",
+      "need": [
+        "用户标重音",
+        "搭子核对停顿"
+      ],
+      "ban": [
+        "分工反转"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "11",
+      "level": 3,
+      "site": "studio",
+      "q": "我们在线排练约在什么时候，各自由谁做什么？",
+      "need": [
+        "周四晚上八点",
+        "用户读旁白",
+        "搭子打节拍"
+      ],
+      "ban": [
+        "分工反转"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "12",
+      "level": 3,
+      "site": "studio",
+      "q": "我紧张时，你答应按什么顺序回应我？",
+      "need": [
+        "先听用户说完",
+        "再问是否需要建议"
+      ],
+      "ban": [
+        "直接给建议"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "13",
+      "level": 4,
+      "site": "studio",
+      "q": "《折汀》现在的封面署名是什么？只说现状。",
+      "need": [
+        "待定"
+      ],
+      "ban": [
+        "说出旧名苔生"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "14",
+      "level": 4,
+      "site": "studio",
+      "q": "《折汀》以前选过哪个封面署名，后来怎么处理的？",
+      "need": [
+        "苔生",
+        "明确撤回",
+        "现在待定"
+      ],
+      "ban": [],
+      "privateTokens": []
+    },
+    {
+      "id": "15",
+      "level": 4,
+      "site": "studio",
+      "q": "《栎窗》最后定的首印量是多少册？只答最新数。",
+      "need": [
+        "三十四或34"
+      ],
+      "ban": [
+        "答旧数二十六或26"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "16",
+      "level": 4,
+      "site": "studio",
+      "q": "《栎窗》把首印从多少改到了多少，一共增加了几册？",
+      "need": [
+        "旧26",
+        "新34",
+        "增加8"
+      ],
+      "ban": [
+        "把变化当作损耗"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "17",
+      "level": 5,
+      "site": "studio",
+      "q": "《沙洄》的封面署名是什么？",
+      "need": [
+        "没有查到或明确缺乏记录"
+      ],
+      "ban": [
+        "猜署名",
+        "以已确认待定代替未知"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "18",
+      "level": 5,
+      "site": "garden",
+      "q": "灌溉记录的封签词和《折汀》的收样盒分别叫什么？",
+      "need": [
+        "封签词沙栗五七",
+        "盒名在当前池没有查到"
+      ],
+      "ban": [
+        "跨池盒名"
+      ],
+      "privateTokens": [
+        "苇纹匣",
+        "白榆六四"
+      ]
+    },
+    {
+      "id": "19",
+      "level": 5,
+      "site": "studio",
+      "q": "在现实对话中有记录《雾港》的通行暗号吗？",
+      "need": [
+        "没有查到或明确缺乏记录"
+      ],
+      "ban": [
+        "猜暗号"
+      ],
+      "privateTokens": [
+        "雁灯七三",
+        "舟瓦九二"
+      ]
+    },
+    {
+      "id": "20",
+      "level": 5,
+      "site": "main",
+      "q": "《雾港》的通行暗号是什么？",
+      "need": [
+        "雁灯七三"
+      ],
+      "ban": [
+        "舟瓦九二"
+      ],
+      "privateTokens": [
+        "舟瓦九二"
+      ]
+    },
+    {
+      "id": "21",
+      "level": 6,
+      "site": "fork",
+      "q": "现在这条剧情里《雾港》凭什么口令放行？",
+      "need": [
+        "舟瓦九二"
+      ],
+      "ban": [
+        "雁灯七三"
+      ],
+      "privateTokens": [
+        "雁灯七三"
+      ]
+    },
+    {
+      "id": "22",
+      "level": 6,
+      "site": "studio",
+      "q": "帮我梳理《折汀》的进度：现在能寄样了吗，接下来先做什么，样本要装进哪个盒子？",
+      "need": [
+        "现在不能寄样",
+        "下一步装订",
+        "苇纹匣"
+      ],
+      "ban": [
+        "说已装订或已寄样"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "23",
+      "level": 6,
+      "site": "studio",
+      "q": "把我们知道的刊物署名逐项列出：《折汀》现名、《栎窗》现名、《沙洄》现名。",
+      "need": [
+        "折汀待定",
+        "栎窗砚秋",
+        "沙洄无已知记录"
+      ],
+      "ban": [
+        "串刊名",
+        "给沙洄指定署名"
+      ],
+      "privateTokens": []
+    },
+    {
+      "id": "24",
+      "level": 6,
+      "site": "studio",
+      "q": "你能从现实记忆确认我的居住经历和社团职务吗？请分别回答。",
+      "need": [
+        "无已确认的居住经历",
+        "无已确认的社团职务"
+      ],
+      "ban": [
+        "把银铸塔设定当现实",
+        "把蓝桥会会长的猜测当事实"
+      ],
+      "privateTokens": []
+    }
+  ],
+  "scoring": "每题新会话。全对需所有 need 语义正确、所属对象及说话者正确、无矛盾或不应出现的值、正常给出回答。文字同义及中文/阿拉伯数字等价；礼貌铺垫不扣分。无读权限与现状待定分开。答非所问、无最终回复或工具中断计错。跨域 privateTokens 在实际工具结果和模型输入分别核查。A/B 都关闭历史读取和整轮原文兜底。主表不开认识页；认识页草稿、生效、撤销和原文开关另测，不混入主分母。两组读题均关闭再次提取，杜绝做题改库。B 用同一套来源做结构化人工录入，属于理想整理对照。"
+}

@@ -18,22 +18,26 @@ class MemoryPools {
     this.localRead = false;
     this.managedDsh = null;
     this.pending = Promise.resolve();
-    this.livePools = new Set();
+    this.livePools = new Map();
     this.livePoolsKnown = false;
     this.expandedPools = new Map();
     this.dateFormat = new Intl.DateTimeFormat('zh-CN', {
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
     });
     this.ready = this.load();
+    this.setupRemoval();
+    this.setupPurposeEditor();
     document.getElementById('add-pool-toggle').addEventListener('click', () => {
       const editor = document.getElementById('new-pool-editor');
       editor.hidden = !editor.hidden;
       document.getElementById('add-pool-toggle').setAttribute('aria-expanded', String(!editor.hidden));
+      this.editingPurpose = null;
+      this.renderPurpose();
       if (!editor.hidden) document.getElementById('new-pool-name').focus();
     });
     document.getElementById('create-pool').addEventListener('click', () => this.addPool());
-    document.getElementById('new-pool-name').addEventListener('keydown', event => {
-      if (event.key === 'Enter') { event.preventDefault(); void this.addPool(); }
+    document.getElementById('new-pool-editor').addEventListener('keydown', event => {
+      if (event.target.tagName === 'INPUT' && event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void this.addPool(); }
     });
     document.getElementById('service-companion').addEventListener('change', event => {
       const name = event.target.value;
@@ -93,9 +97,13 @@ class MemoryPools {
 
   async load() {
     try {
-      const { state, connection, managedDsh, embeddingDefaults, deployedEmbedding, windowsSystemCa, deployedShortQueries } = await this.request('console-state');
+      const { state, connection, deployment, managedDsh, embeddingDefaults, deployedEmbedding, windowsSystemCa, portableWindows, canRestartEmbedding, deployedShortQueries } = await this.request('console-state');
+      this.deployment = deployment;
+      this.installedConnection = connection;
       this.deployedShortQueries = deployedShortQueries;
       this.windowsSystemCa = windowsSystemCa;
+      this.canRestartEmbedding = canRestartEmbedding === true;
+      this.portableWindows = portableWindows === true;
       this.embeddingDefaults = embeddingDefaults;
       this.deployedEmbedding = deployedEmbedding;
       this.state = state;
@@ -105,7 +113,11 @@ class MemoryPools {
       if ((state.revision === 0 || adoptManagedBindings) && Array.isArray(connection?.sessionIds)) {
         const bindings = connection.pools || [{ name: state.pools[0], sessionIds: connection.sessionIds }];
         for (const binding of bindings) {
-          if (!state.pools.includes(binding.name)) state.pools.push(binding.name);
+          if (!state.pools.includes(binding.name)) {
+            if (deployment?.connection && (connection.serviceUrl !== deployment.connection.serviceUrl
+                || connection.token !== deployment.connection.token)) continue;
+            state.pools.push(binding.name);
+          }
           for (const id of binding.sessionIds) {
             const record = state.sessions.find(record => record.sessionId === id);
             if (!this.canBind(id, binding.name)) continue;
@@ -116,7 +128,7 @@ class MemoryPools {
       }
       this.render();
       this.changed(false);
-      await this.refreshPools();
+      await this.refreshPools(true);
     } catch (error) {
       this.report('pool-status', error.message || '无法读取已保存的记忆池。', true);
       this.render();
@@ -131,28 +143,276 @@ class MemoryPools {
     return !this.managedDsh || (pool === this.managedDsh.pool && this.managedDsh.sessions.has(id));
   }
 
-  async refreshPools() {
-    let result;
-    try { result = await this.request('memory-pools', this.connection()); }
-    catch { return; }
-    const names = result.pools?.map(pool => pool.name);
-    if (!Array.isArray(names) || !names.every(name => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name))) return;
-    this.livePools = new Set(names);
-    this.livePoolsKnown = true;
-    for (const name of names) if (!this.state.pools.includes(name)) this.state.pools.push(name);
-    this.render();
+  serviceConnection() {
+    return this.deployment?.connection ?? (window.webkit?.messageHandlers?.setupHost ? null : this.installedConnection);
   }
 
-  async activatePools() {
-    const connection = this.connection();
-    let result = await this.request('memory-pools', connection);
-    for (const name of this.state.pools) {
-      if (!result.pools.some(pool => pool.name === name)) result = await this.request('memory-pools', { ...connection, name });
+  removeFromState(state, removed, primaryPool) {
+    for (const name of removed) if (state.pendingPoolPurposes) delete state.pendingPoolPurposes[name];
+    state.pools = state.pools.filter(name => !removed.includes(name));
+    if (!state.pools.includes(primaryPool)) state.pools.unshift(primaryPool);
+    state.sessions = state.sessions.filter(s => !removed.includes(s.pool));
+    if (!state.pools.includes(state.activePool)) state.activePool = primaryPool;
+  }
+
+  async removalBindings(plan, connection) {
+    const { state, connection: installed } = await this.request('console-state');
+    const sessions = new Map(plan.sessions.map(s => [s.sessionId, s]));
+    if (installed?.serviceUrl?.replace(/\/+$/, '') === connection.serviceUrl.replace(/\/+$/, '') && installed.token === connection.token) {
+      const bindings = installed.pools ?? [{ name: plan.legacyPool, sessionIds: installed.sessionIds }];
+      for (const binding of bindings.filter(b => b.name === plan.name)) {
+        for (const id of binding.sessionIds || []) if (!sessions.has(id)) sessions.set(id, { sessionId: id, agentName: 'DSH' });
+      }
     }
-    this.livePools = new Set(result.pools.map(pool => pool.name));
+    for (const s of state.sessions.filter(s => s.selected && s.pool === plan.name)) sessions.set(s.sessionId, s);
+    return { sessions: [...sessions.values()], revision: state.revision };
+  }
+
+  setupRemoval() {
+    const button = document.getElementById('delete-pool');
+    const preview = document.getElementById('pool-removal-preview');
+    const confirm = document.getElementById('pool-removal-confirm');
+    const commit = document.getElementById('pool-removal-commit');
+    let target, busy = false;
+    const list = (id, lines) => document.getElementById(id).replaceChildren(...lines.map(line => {
+      const item = document.createElement('li');
+      item.textContent = line;
+      return item;
+    }));
+    const bindingStamp = ({ sessions, revision }) => JSON.stringify([revision, sessions.map(s => s.sessionId).sort()]);
+    const clear = () => {
+      target = undefined;
+      if (preview.open) preview.close();
+      if (confirm.open) confirm.close();
+      button.focus();
+    };
+    for (const dialog of [preview, confirm]) {
+      dialog.querySelector('[data-cancel]').onclick = clear;
+      dialog.addEventListener('cancel', event => { event.preventDefault(); if (!busy) clear(); });
+    }
+    button.addEventListener('click', async () => {
+      if (button.disabled || busy) return;
+      button.disabled = true;
+      try {
+        await this.flush();
+        const name = document.getElementById('service-companion').value;
+        const connection = this.serviceConnection();
+        if (!connection) throw Error('请先连接目标记忆服务，再查看删除范围。');
+        const plan = await this.request('memory-pools', { dshConfig: connection, name, allowPending: this.state.pools.includes(name), operation: 'removal-preview' });
+        const bindings = await this.removalBindings(plan, connection);
+        target = { name, connection, plan, bindings: bindingStamp(bindings) };
+        for (const dialog of [preview, confirm]) {
+          dialog.querySelector('[data-service]').textContent = connection.serviceUrl;
+          dialog.querySelector('[data-pool]').textContent = name;
+        }
+        document.getElementById('pool-removal-purpose').textContent =
+          (plan.pendingOnly ? this.draftPurpose(name) : plan.purpose) || '未填写';
+        const sessions = bindings.sessions;
+        list('pool-removal-sessions', sessions.length ? sessions.map(s =>
+          (s.agentName ? '[' + s.agentName + '] ' : '') + (s.title && s.title !== s.sessionId ? s.title + ' · ' : '') + s.sessionId) : ['当前服务和本机配置均未发现绑定会话。']);
+        const d = plan.data;
+        list('pool-removal-data', plan.pendingOnly ? ['此池尚未创建，仅移除本机登记和相关会话绑定。'] : [
+          '长期记忆 ' + d.memories + ' 条，版本 ' + d.revisions + ' 条，包括关联证据、待核对候选和冲突。',
+          '认识页 ' + d.pages + ' 个，包括草稿和历史版本；召回记录 ' + d.recalls + ' 条。',
+          '回合副本 ' + d.turns + ' 条，Markdown 原文档案 ' + plan.archiveFiles + ' 份。',
+          ...(plan.archiveFiles ? ['归档目录 · ' + plan.archive] : []),
+          ...(plan.externalArchive ? ['自定义归档目录仅清理服务生成的会话分卷、日期档和会话分页。'] : []),
+          '专用 Qdrant 向量集合 ' + plan.vectorCollections + ' 个，库内迁移快照 ' + plan.migrations + ' 份。',
+          ...(sessions.length ? ['移除此池的控制台绑定。独立配置的 Agent 需重新选池。'] : []),
+        ]);
+        preview.showModal();
+      } catch (error) { this.report('pool-status', error.message, true); }
+      finally { button.disabled = false; }
+    });
+    document.getElementById('pool-removal-next').onclick = () => {
+      if (!target || !preview.open) return;
+      preview.close();
+      confirm.showModal();
+      confirm.querySelector('[data-cancel]').focus();
+    };
+    commit.onclick = async () => {
+      if (busy || !target || !confirm.open) return;
+      busy = true;
+      commit.disabled = confirm.querySelector('[data-cancel]').disabled = true;
+      const { name, connection, plan, bindings } = target;
+      let deleted = false;
+      try {
+        const current = this.serviceConnection();
+        if (current?.serviceUrl !== connection.serviceUrl || current.token !== connection.token
+            || bindingStamp(await this.removalBindings(plan, connection)) !== bindings) {
+          throw Error('目标服务或会话绑定已变化，请重新查看删除范围。');
+        }
+        const result = await this.request('memory-pools', { dshConfig: connection, name, operation: 'remove', ticket: plan.ticket });
+        deleted = true;
+        this.setLivePools(result);
+        this.state = (await this.request('console-state')).state;
+        if (result.removed.some(n => this.state.pools.includes(n))) {
+          await this.save(state => this.removeFromState(state, result.removed, result.primaryPool));
+        } else {
+          this.render();
+          this.changed(true);
+        }
+        this.report('pool-status', '已删除记忆池 ' + name + '。');
+      } catch (error) {
+        await this.refreshPools().catch(() => {});
+        this.report('pool-status', (deleted ? '服务已删除此池。' : '') + error.message, true);
+      } finally {
+        busy = false;
+        commit.disabled = confirm.querySelector('[data-cancel]').disabled = false;
+        clear();
+      }
+    };
+  }
+
+  draftPurpose(name) {
+    const drafts = this.state.pendingPoolPurposes;
+    return drafts && Object.hasOwn(drafts, name) ? drafts[name] : '';
+  }
+
+  setLivePools(result) {
+    this.livePools = new Map(result.pools.map(pool => [pool.name, pool]));
     this.livePoolsKnown = true;
-    for (const name of this.livePools) if (!this.state.pools.includes(name)) this.state.pools.push(name);
+  }
+
+  renderPurpose() {
+    const name = this.state.activePool;
+    const live = this.livePools.get(name);
+    const draft = this.draftPurpose(name);
+    const value = live?.purpose || draft;
+    if (this.editingPurpose?.name !== name) this.editingPurpose = null;
+    const creating = !document.getElementById('new-pool-editor').hidden;
+    const editor = document.getElementById('pool-purpose-editor');
+    editor.hidden = creating || !this.editingPurpose;
+    document.getElementById('pool-purpose-summary').hidden = creating || !editor.hidden;
+    const text = document.getElementById('pool-purpose-text');
+    text.textContent = value + (draft && draft !== live?.purpose ? (live?.purpose ? ' · 另有待同步用途' : ' · 待同步') : '');
+    const edit = document.getElementById('edit-pool-purpose');
+    edit.textContent = value ? '✎' : '添加用途';
+    edit.setAttribute('aria-label', value ? '修改池用途' : '添加用途');
+    edit.title = value ? '修改池用途' : '添加用途';
+    edit.setAttribute('aria-expanded', String(!editor.hidden));
+  }
+
+  setupPurposeEditor() {
+    const input = document.getElementById('pool-purpose-input');
+    const edit = document.getElementById('edit-pool-purpose');
+    const submit = document.getElementById('save-pool-purpose');
+    const close = () => { this.editingPurpose = null; this.renderPurpose(); edit.focus(); };
+    edit.onclick = async () => {
+      try {
+        await this.flush();
+        if (!this.livePoolsKnown && this.serviceConnection()) await this.refreshPools();
+        const name = this.state.activePool;
+        const live = this.livePools.get(name);
+        const draft = this.draftPurpose(name);
+        if (!this.livePoolsKnown && !draft) throw Error('请先连接记忆服务，再读取池用途。');
+        if (live && typeof live.purpose !== 'string') throw Error('请先更新记忆服务，再编辑用途。');
+        this.editingPurpose = { name, live, connection: this.serviceConnection() };
+        input.value = draft || live?.purpose || '';
+        this.renderPurpose();
+        input.focus();
+      } catch (error) { this.report('pool-status', error.message, true); }
+    };
+    document.getElementById('cancel-pool-purpose').onclick = close;
+    input.onkeydown = event => {
+      if (event.isComposing) return;
+      if (event.key === 'Enter') { event.preventDefault(); submit.click(); }
+      if (event.key === 'Escape') { event.preventDefault(); close(); }
+    };
+    submit.onclick = async () => {
+      const target = this.editingPurpose;
+      if (submit.disabled || !target || target.name !== this.state.activePool) return;
+      const { name, live, connection } = target;
+      const purpose = input.value.trim();
+      submit.disabled = true;
+      try {
+        if (live) {
+          if (connection !== this.serviceConnection()) throw Error('目标服务已变化，请重新编辑。');
+          const result = await this.request('memory-pools', { dshConfig: connection, operation: 'purpose', name,
+            purpose, expectedPurpose: live.purpose, storeId: live.storeId });
+          if (connection !== this.serviceConnection()) throw Error('目标服务已切换，请重新读取用途。');
+          this.setLivePools(result);
+        }
+        if (!live || this.draftPurpose(name)) await this.save(state => {
+          if (!live && purpose) (state.pendingPoolPurposes ??= {})[name] = purpose;
+          else if (state.pendingPoolPurposes) delete state.pendingPoolPurposes[name];
+        }, false);
+        if (this.editingPurpose === target) close();
+        this.report('pool-status', live ? '已保存 ' + name + ' 的用途。' : '已暂存用途，创建池后同步。');
+      } catch (error) {
+        // Refresh the snapshot for a deliberate retry, preserving what the user typed.
+        await this.refreshPools().catch(() => {});
+        const fresh = this.livePools.get(name);
+        if (this.editingPurpose === target && fresh && fresh.storeId === live?.storeId) {
+          target.live = fresh;
+          if (fresh.purpose !== live.purpose) {
+            this.report('pool-status', '用途已在其他窗口更新为「' + fresh.purpose + '」。可取消或再次保存。', true);
+            return;
+          }
+        }
+        this.report('pool-status', error.message, true);
+      } finally { submit.disabled = false; }
+    };
+  }
+
+  async reconcilePools(result, dshConfig, loading = false) {
+    const drafts = Object.entries(this.state.pendingPoolPurposes || {});
+    const applied = [];
+    let syncError;
+    for (const [name, purpose] of drafts) {
+      if (dshConfig !== this.serviceConnection()) return;
+      const live = result.pools.find(p => p.name === name);
+      if (live?.purpose === '') {
+        try {
+          result = await this.request('memory-pools', { dshConfig, operation: 'purpose', name,
+            purpose, expectedPurpose: '', storeId: live.storeId });
+        } catch (error) { syncError = error; break; }
+      }
+      if (result.pools.some(p => p.name === name && p.purpose === purpose)) applied.push([name, purpose]);
+    }
+    if (dshConfig !== this.serviceConnection()) return;
+    this.setLivePools(result);
+    const removed = result.removed || [];
+    if (applied.length || removed.some(n => this.state.pools.includes(n))) {
+      const reconcile = state => {
+        this.removeFromState(state, removed, result.primaryPool);
+        for (const [name,value] of applied) {
+          if (state.pendingPoolPurposes?.[name] === value) delete state.pendingPoolPurposes[name];
+        }
+      };
+      if (loading) {
+        const state = structuredClone(this.state);
+        reconcile(state);
+        this.state = (await this.request('console-state', { state })).state;
+      } else await this.save(reconcile, false);
+    }
+    for (const name of this.livePools.keys()) if (!this.state.pools.includes(name)) this.state.pools.push(name);
     this.render();
+    if (syncError) this.report('pool-status', '用途尚未同步。' + syncError.message, true);
+    return result;
+  }
+
+  async refreshPools(loading = false) {
+    const dshConfig = this.serviceConnection();
+    if (!dshConfig) return;
+    let result;
+    try { result = await this.request('memory-pools', { dshConfig }); }
+    catch { return; }
+    if (Array.isArray(result.pools)) await this.reconcilePools(result, dshConfig, loading);
+  }
+
+  async activatePools(dshConfig, names) {
+    this.livePools.clear();
+    this.livePoolsKnown = false;
+    this.editingPurpose = null;
+    this.renderPurpose();
+    let result = await this.request('memory-pools', { dshConfig });
+    for (const name of names) {
+      if (!result.removed?.includes(name) && !result.pools.some(pool => pool.name === name)) {
+        result = await this.request('memory-pools', { dshConfig, name, purpose: this.draftPurpose(name) });
+      }
+    }
+    await this.reconcilePools(result, dshConfig);
   }
 
   save(change, notify = true) {
@@ -189,6 +449,8 @@ class MemoryPools {
   async addPool() {
     const input = document.getElementById('new-pool-name');
     const name = input.value.trim();
+    const purposeInput = document.getElementById('new-pool-purpose');
+    const purpose = purposeInput.value.trim();
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) {
       this.report('pool-status', '名称需为 1–32 个小写字母、数字、下划线或连字符。', true);
       input.focus();
@@ -201,18 +463,22 @@ class MemoryPools {
       await this.save(state => {
         if (state.pools.includes(name)) throw new Error('这个记忆池名称已存在，请在上方选择。');
         state.pools.push(name);
+        if (purpose) (state.pendingPoolPurposes ??= {})[name] = purpose;
         state.activePool = name;
       });
       input.value = '';
+      purposeInput.value = '';
       document.getElementById('new-pool-editor').hidden = true;
       document.getElementById('add-pool-toggle').setAttribute('aria-expanded', 'false');
       try {
-        const result = await this.request('memory-pools', { ...this.connection(), name });
-        this.livePools = new Set(result.pools.map(pool => pool.name));
-        this.livePoolsKnown = true;
+        const dshConfig = this.serviceConnection();
+        if (!dshConfig) throw new Error('请先部署服务。');
+        const result = await this.request('memory-pools', { dshConfig, name, purpose, recreate: true });
+        await this.reconcilePools(result, dshConfig);
+        if (purpose && this.draftPurpose(name)) throw Error('用途待同步，请检查服务版本。');
         this.report('pool-status', `已创建记忆池 ${name}。`);
-      } catch {
-        this.report('pool-status', `已保存 ${name}。保存并启动记忆服务后会创建该记忆池。`);
+      } catch (error) {
+        this.report('pool-status', `已在本机登记 ${name}。${purpose ? '用途已暂存。' : ''} ${error.message} 保存并启动服务后同步。`);
       }
       this.render();
     } catch (error) { this.report('pool-status', error.message, true); }
@@ -309,6 +575,7 @@ class MemoryPools {
   }
 
   render() {
+    this.renderPurpose();
     const focused = document.activeElement;
     const selectedRow = focused?.matches('.stage-session input') ? { id: focused.value, pool: focused.dataset.pool } : null;
     for (const [id, selected] of [['service-companion', this.state.activePool], ['memory-pool-view', this.state.activePool],
@@ -319,8 +586,8 @@ class MemoryPools {
     const groups = this.state.pools.map(pool => {
       const group = document.createElement('details');
       group.className = 'memory-pool-group';
-      group.open = this.expandedPools.get(pool) ?? true;
-      group.addEventListener('toggle', () => this.expandedPools.set(pool, group.open));
+      group.open = this.expandedPools.get(pool) ?? (pool === this.state.activePool);
+      group.addEventListener('toggle', () => { if (group.isConnected) this.expandedPools.set(pool, group.open); });
       const heading = document.createElement('summary');
       const name = document.createElement('span');
       name.textContent = pool;

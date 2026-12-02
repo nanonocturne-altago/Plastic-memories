@@ -5,16 +5,16 @@ import { test } from 'node:test';
 import { tempDir, startMemory } from './helpers.mjs';
 
 test('按词和本地日期检索回合与冷档，展开可分页且不混淆截断边界', async t => {
-  const dir = await tempDir(), memory = await startMemory(t, dir), { call } = memory;
+  const dir = await tempDir(), memory = await startMemory(t, dir, { TZ: 'Asia/Shanghai' }), { call } = memory;
   const user = '今天一起去了天文馆，记得木星条纹吗？' + '🌌'.repeat(180);
   await call('/v1/turns', { sessionId: 's1', turnId: '11', user, assistant: '记得，还看到了土星环。',
     eventAt: '2026-11-18T17:10:00Z', userTruncated: true });
   await call('/v1/archives/2026-11-17', { markdown: '# 看电影\n一起看了银翼杀手，并讨论了记忆。' }, { method: 'PUT' });
-  const search = (await call('/v1/history/search', { query: '天文馆', date: '2026-11-19' })).body;
+  const search = (await call('/v1/history/search', { kind: 'turn', query: '天文馆', date: '2026-11-19' })).body;
   assert.equal(search.hits.length, 1);
   assert.equal(search.hits[0].sessionId, 's1'); assert.equal(search.hits[0].turnId, '11');
   assert.equal(search.hits[0].truncated, true);
-  assert.equal(search.coverage.turns, 1); assert.equal(search.coverage.archives, 1);
+  assert.equal(search.coverage.turns, 1); assert.equal(search.coverage.archives, 2);
   assert.match(search.boundary, /未保存/);
   let offset = 0, expanded = '';
   do {
@@ -33,7 +33,7 @@ test('按词和本地日期检索回合与冷档，展开可分页且不混淆�
   assert.equal((await call('/v1/history/expand', { documentId: cold[0].documentId, offset: 90000 })).status, 400);
   await memory.stop();
   const restarted = await startMemory(t, dir);
-  assert.equal((await restarted.call('/v1/history/search', { query: '天文馆' })).body.hits[0].documentId, search.hits[0].documentId);
+  assert.equal((await restarted.call('/v1/history/search', { kind: 'turn', query: '天文馆' })).body.hits[0].documentId, search.hits[0].documentId);
 });
 
 test('冷档外部更新和删除会同步', async t => {
@@ -72,15 +72,15 @@ test('历史搜寻可续页，同日同分按记录 ID 稳定排序，续页位�
       user: '历史页测试 pagefixture ✦', assistant: '收到', eventAt: '2026-11-22T07:00:00Z' })).status, 200);
   }
   for (const query of ['', 'pagefixture', '✦']) {
-    const whole = await call('/v1/history/search', { date, query, limit: 23 });
+    const whole = await call('/v1/history/search', { kind: 'turn', date, query, limit: 23 });
     assert.equal(whole.status, 200);
     assert.equal(whole.body.hits.length, 23);
     assert.equal(whole.body.nextCursor, null);
-    const first = await call('/v1/history/search', { date, query, limit: 20 });
+    const first = await call('/v1/history/search', { kind: 'turn', date, query, limit: 20 });
     assert.equal(first.status, 200);
     assert.equal(first.body.hits.length, 20);
     assert(first.body.nextCursor);
-    const second = await call('/v1/history/search', { date, query, limit: 20, cursor: first.body.nextCursor });
+    const second = await call('/v1/history/search', { kind: 'turn', date, query, limit: 20, cursor: first.body.nextCursor });
     assert.equal(second.status, 200);
     assert.equal(second.body.hits.length, 3);
     assert.equal(second.body.nextCursor, null);
@@ -97,8 +97,8 @@ test('历史搜寻可续页，同日同分按记录 ID 稳定排序，续页位�
   assert.equal((await call('/v1/history/search', { date, cursor: 'malformed' })).status, 400);
 });
 
-test('事实、召回和原文按同一个上海日历日期返回，存储保留绝对时间', async t => {
-  const { call } = await startMemory(t, await tempDir());
+test('事实、召回和原文按同一个系统日历日期返回，存储保留绝对时间', async t => {
+  const { call } = await startMemory(t, await tempDir(), { TZ: 'Asia/Shanghai' });
   const rows = [
     ['2026-11-20T15:59:00Z', '2026-11-20', '午夜前的琉璃凤尾'],
     ['2026-11-21T00:00:00+08:00', '2026-11-21', '午夜的青玉松枝'],
@@ -116,7 +116,7 @@ test('事实、召回和原文按同一个上海日历日期返回，存储保�
     const recall = (await call('/v1/context', { query: title })).body;
     assert.equal(recall.memories.find(item => item.key === key)?.date, day);
     assert(recall.context.includes(`${day} ${text}`));
-    const { hits } = (await call('/v1/history/search', { query: title, date: day })).body;
+    const { hits } = (await call('/v1/history/search', { kind: 'turn', query: title, date: day })).body;
     assert.equal(hits[0].date, day);
     assert.equal(hits[0].eventAt, current.eventAt);
   }

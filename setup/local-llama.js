@@ -1,6 +1,8 @@
 function createLocalLlamaManager(request, useConnection) {
   const section = document.getElementById('models');
   const dialog = document.getElementById('install-model-runtime');
+  const warningDialog = document.getElementById('rerank-runtime-warning');
+  warningDialog.querySelector('button').addEventListener('click', () => warningDialog.close());
   const template = document.getElementById('local-model-fields');
   const cards = new Map();
   let info, statusTask, installCard, installing = false;
@@ -26,6 +28,39 @@ function createLocalLlamaManager(request, useConnection) {
     const node = card.get('[data-feedback]');
     node.textContent = text;
     node.classList.toggle('error', error);
+  }
+  function renderRerankWarning(card) {
+    const current = config(card);
+    const gpu = card.gpuFailure;
+    const sameGpuConfig = gpu && !current.cpu && gpu.model === current.model && gpu.server === current.server;
+    const message = card.local && card.active ? card.portWarning || (sameGpuConfig ? gpu.message : '') : '';
+    const node = card.get('[data-runtime-warning]');
+    if (node.textContent === message) return;
+    node.textContent = message;
+    node.hidden = !message;
+    if (!message) { if (warningDialog.open) warningDialog.close(); return; }
+    card.get('.model-runtime').open = true;
+    warningDialog.querySelector('p').textContent = message;
+    if (!section.hidden && !document.querySelector('dialog[open]')) warningDialog.showModal();
+  }
+  async function checkRerankPort(card) {
+    const ticket = ++card.portCheck;
+    const port = config(card).port;
+    if (!card.local || !card.active || !Number.isInteger(port) || port < 1 || port > 65535) return;
+    try {
+      const result = await request({ op: 'check-port', role: 'rerank', port });
+      if (ticket !== card.portCheck || config(card).port !== port) return;
+      card.portWarning = result.issue?.message || '';
+      renderRerankWarning(card);
+    } catch (error) {
+      if (ticket === card.portCheck) feedback(card, error.message || String(error), true);
+    }
+  }
+  function applyRerankEntry(card) {
+    if (!card.enteringLocal || !info?.installed || !card.saved) return;
+    card.enteringLocal = false;
+    if (!card.saved.model) card.get('.model-runtime').open = true;
+    else void checkRerankPort(card);
   }
   function paint(card) {
     const loaded = Boolean(info?.installed);
@@ -53,6 +88,10 @@ function createLocalLlamaManager(request, useConnection) {
     light.setAttribute('aria-label', label);
     if (info && !info.supported && localControls) feedback(card, '当前平台支持使用外部 API。');
     const dimensions = card.role === 'embed' && card.get('#dimensions-label')?.closest('.preference');
+    if (card.role === 'rerank') {
+      applyRerankEntry(card);
+      renderRerankWarning(card);
+    }
     if (dimensions) dimensions.hidden = card.local && (!loaded || !card.base);
   }
   function accept(status) {
@@ -61,6 +100,7 @@ function createLocalLlamaManager(request, useConnection) {
       const values = status.profiles?.[card.role];
       if (values) {
         card.state = values.state;
+        if (card.role === 'rerank') card.gpuFailure = values.gpuFailure;
         if (!card.saved || !card.saved.server && values.server) {
           setFile(card, 'server', values.server);
           setFile(card, 'model', values.model);
@@ -86,6 +126,12 @@ function createLocalLlamaManager(request, useConnection) {
   function show(role, options) {
     const card = cards.get(role);
     if (card.local !== options.local || card.active !== options.active) feedback(card, '');
+    if (role === 'rerank' && (card.local && card.active) !== (options.local && options.active)) {
+      card.portCheck = (card.portCheck || 0) + 1;
+      card.enteringLocal = options.local && options.active;
+      card.portWarning = '';
+      card.get('.model-runtime').open = false;
+    }
     Object.assign(card, options);
     paint(card);
   }
@@ -107,6 +153,14 @@ function createLocalLlamaManager(request, useConnection) {
   section.addEventListener('input', event => {
     const panel = event.target.closest('[data-role]');
     if (panel && event.target.matches('[data-key=cpu]')) paint(cards.get(panel.dataset.role));
+  });
+  section.addEventListener('change', event => {
+    if (event.target.matches('[data-role=rerank] [data-key=port]')) {
+      const card = cards.get('rerank');
+      card.portWarning = '';
+      renderRerankWarning(card);
+      void checkRerankPort(card);
+    }
   });
   section.addEventListener('click', async event => {
     const button = event.target.closest('button[data-action]');
@@ -138,8 +192,17 @@ function createLocalLlamaManager(request, useConnection) {
         card.starting = true;
         paint(card);
         const current = config(card);
-        const result = await request({ op, role: card.role, config: current });
+        const rerank = card.role === 'rerank';
+        if (rerank) card.portCheck++;
+        const result = await request({ op, role: card.role, config: current, diagnostics: rerank });
         card.saved = current;
+        if (rerank) {
+          card.portWarning = result.issue?.code === 'port-in-use' ? result.issue.message : '';
+          if (result.issue?.code === 'gpu-memory') card.gpuFailure = { ...current, message: result.issue.message };
+          if (!result.issue) card.gpuFailure = undefined;
+          renderRerankWarning(card);
+          if (result.issue) { card.get('.model-runtime').open = card.local && card.active; return; }
+        }
         card.state = 'running';
         useConnection(card.role, result, true);
       } else if (op === 'stop') {

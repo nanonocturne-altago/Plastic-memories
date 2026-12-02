@@ -49,7 +49,7 @@ def build(runtime_zip, output_dir):
             "package.json", "package-lock.json", "ACKNOWLEDGMENTS.md", "CITATION.cff",
             "windows/portable.mjs", "scripts/pack-dsh.mjs",
             "config/identity.example.md", "config/fish-buddy-memory.example.json",
-            "dsh/package.json", "dsh/cordis.patch.yml", "dsh/README.md",
+            "dsh/package.json", "dsh/cordis.patch.yml", "dsh/README.md", "dsh/HOST-COMPATIBILITY.md", "dsh/ANSWERING.md",
         ]
         for pattern in ("src/*.mjs", "setup/*.js", "setup/*.css", "setup/*.html", "dsh/*.mjs"):
             paths.extend(str(file.relative_to(ROOT)) for file in ROOT.glob(pattern))

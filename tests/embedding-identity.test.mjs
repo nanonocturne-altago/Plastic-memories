@@ -65,6 +65,18 @@ test('固定公开文本在持久 SQLite 基线上比较，容忍噪声、单句
   await verify('matched');
   assert.equal(check.generation, generation);
   assert(calls.length >= probeTexts.length * 10);
+  config.embedRebuildId = 'operator-approved-replacement';
+  variation = () => 0;
+  check = open();
+  await verify('matched');
+  assert.notEqual(check.generation, generation);
+  const applied = check.generation;
+  check = open();
+  await verify('matched');
+  assert.equal(check.generation, applied);
+  variation = () => 1;
+  await verify('changed');
+  assert.equal(check.generation, applied);
 });
 
 const { PM_TEST_LLAMA_SERVER: server, PM_TEST_GGUF_A: first, PM_TEST_GGUF_B: second } = process.env;
@@ -88,30 +100,35 @@ test('本地 llama.cpp 同名同维真实 GGUF，文件替换报警、重启重�
     const dimensions = await dimension();
     assert.match(loaded.sha256, /^[0-9a-f]{64}$/);
     const qdrant = await startTestQdrant(t, join(root, 'qdrant'));
-    const launch = sha => startMemory(t, join(root, 'data'), { FISH_MEMORY_QDRANT_URL: qdrant,
+    const launch = (sha, dir = 'data') => startMemory(t, join(root, dir), { FISH_MEMORY_QDRANT_URL: qdrant,
       FISH_MEMORY_EMBED_URL: loaded.base, FISH_MEMORY_EMBED_MODEL: loaded.alias,
       FISH_MEMORY_EMBED_DIM: String(dimensions), FISH_MEMORY_EMBED_GGUF_SHA256: sha });
     let memory = await launch(loaded.sha256);
-    async function read() { return (await memory.call('/v1/status')).body.vector; }
-    async function wait(predicate) {
+    // A second isolated store treats precisely the same HTTP endpoint as an external API.
+    const external = await launch('', 'api-data');
+    async function read(service = memory) { return (await service.call('/v1/status')).body.vector; }
+    async function wait(predicate, service = memory) {
       for (let n = 0; n < 200; n++) {
-        const state = await read();
+        const state = await read(service);
         if (predicate(state)) return state;
         await setTimeout(100);
       }
-      assert.fail(memory.log());
+      assert.fail(service.log());
     }
-    async function recheck() {
-      const prev = (await read()).embedding.fingerprint.checkedAt;
-      assert.equal((await memory.call('/v1/embedding-check', {})).status, 200);
-      return (await wait(v => v.embedding.fingerprint.checkedAt !== prev)).embedding.fingerprint;
+    async function recheck(service = memory) {
+      const prev = (await read(service)).embedding.fingerprint.checkedAt;
+      assert.equal((await service.call('/v1/embedding-check', {})).status, 200);
+      return (await wait(v => v.embedding.fingerprint.checkedAt !== prev, service)).embedding.fingerprint;
     }
     const fact = { requestId: 'original', key: 'fixture', text: '湖边的小屋里有一盏铜灯。' };
     await memory.call('/v1/remember', fact);
     const initial = await wait(v => v.embedding.indexed && !v.pending);
+    await external.call('/v1/remember', fact);
+    await wait(v => v.embedding.indexed && !v.pending && v.embedding.fingerprint.state === 'matched', external);
     await stop();
     assert.equal((await startModel(first)).sha256, loaded.sha256);
     assert.equal((await recheck()).state, 'matched');
+    assert.equal((await recheck(external)).state, 'matched');
     await stop();
     const replacement = await startModel(second);
     assert.equal(replacement.alias, loaded.alias);
@@ -120,6 +137,9 @@ test('本地 llama.cpp 同名同维真实 GGUF，文件替换报警、重启重�
     const changed = await recheck();
     assert.equal(changed.state, 'changed');
     assert.equal(changed.method, 'gguf-sha256');
+    const apiChange = await recheck(external);
+    assert.equal(apiChange.method, 'api-probes');
+    assert.equal(apiChange.state, 'changed');
     const { indexes } = (await memory.call('/v1/overview-status', { sessionOnly: true })).body;
     assert.equal(indexes[0].vector.embedding.fingerprint.state, 'changed');
     await memory.call('/v1/remember', { requestId: 'pending', key: 'pending', text: '等待新索引的记录。' });

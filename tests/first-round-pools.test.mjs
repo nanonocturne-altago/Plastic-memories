@@ -25,9 +25,10 @@ test('相同事实键与回合坐标在多池中保持证据、版本、冲突�
   assert.equal((await second('/v1/conflicts/resolve', accept)).body.revision, 2);
   assert.equal((await call(detail)).body.current.revision, 1);
   const hits = (await second('/v1/history/search', { query: '蓝莓' })).body.hits;
-  assert.equal(hits.length, 1);
+  assert.equal(hits.length, 2);
+  assert.equal(hits.filter(hit => hit.volume).length, 1);
   assert.match((await second('/v1/history/expand', { documentId: hits[0].documentId })).body.text, /蓝莓/);
-  assert.doesNotMatch((await call('/v1/history/expand', { documentId: hits[0].documentId })).body.text, /蓝莓/);
+  for (const hit of hits) assert.doesNotMatch((await call('/v1/history/expand', { documentId: hit.documentId })).body.text ?? '', /蓝莓/);
   await second('/v1/context', { query: '桃子酸奶' });
   assert.equal((await second('/v1/recalls')).body.traces.length, 1);
   assert.equal((await call('/v1/recalls')).body.traces.length, 0);

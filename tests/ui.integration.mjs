@@ -219,23 +219,31 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     const changed = await page.$$eval(diff + ' ins, ' + diff + ' del', nodes => nodes.map(n => n.textContent));
     assert.deepEqual(changed, ['草', '更', '蓝']);
     await page.click('.memory-candidate .button.primary');
-    await page.waitForFunction(() => document.querySelector('#memory-edit')?.value.includes('蓝莓'));
+    await page.click('#memory-dialog-save');
+    await page.waitForFunction(() => document.querySelector('.memory-current-text')?.textContent.includes('蓝莓'));
+    assert.equal(await page.$eval('#memory-version-log', e => e.open), false);
+    await page.click('#memory-version-log > summary');
+    assert.equal(await page.$$eval('#memory-version-log .memory-version[open]', rows => rows.length), 2);
+    assert.match(await page.$eval('#memory-version-log .memory-version-text mark', mark => mark.textContent), /蓝/);
     await page.click('.memory-version[open] .memory-diff summary');
     await page.waitForSelector('.memory-version[open] .memory-diff ins');
-    const versions = await page.$$('.memory-version');
-    await (await versions.at(-1).$('summary')).click();
-    const buttons = await versions.at(-1).$$('button');
-    const restore = (await Promise.all(buttons.map(async button => ({ button, text: await button.evaluate(node => node.textContent) }))))
-      .find(item => item.text === '恢复此版本').button;
-    await restore.click();
-    await page.waitForFunction(() => document.querySelector('#memory-edit')?.value === '用户喜欢草莓酸奶');
+    await page.click('.memory-version-row[data-revision="1"] > button');
+    assert.equal(await page.$eval('#memory-edit-dialog .memory-preview:last-of-type .memory-edit-label', n => n.textContent), '恢复后');
+    assert.equal(await page.$eval('.memory-result-text', n => n.textContent), '用户喜欢草莓酸奶');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#memory-edit-dialog', {hidden: true});
+    assert.match(await page.$eval('.memory-current-text', n => n.textContent), /蓝莓/);
+    await page.click('.memory-version-row[data-revision="1"] > button');
+    await page.click('#memory-dialog-save');
+    await page.waitForFunction(() => document.querySelector('.memory-current-text')?.textContent === '用户喜欢草莓酸奶');
+    await page.click('#memory-correct');
     await page.$eval('#memory-edit', element => { element.value = '用户喜欢桃子酸奶'; element.dispatchEvent(new Event('input', { bubbles: true })); });
-    await page.click('#memory-detail > .button.primary');
+    await page.click('#memory-dialog-save');
     await page.waitForFunction(() => document.querySelector('#memory-detail .memory-row-meta')?.textContent.includes('第 4 版'));
     assert.equal((await memory.call('/v1/memory?key=preference.drink')).body.current.text, '用户喜欢桃子酸奶');
     await page.click('#memory-tab-history');
-    await page.$eval('#memory-query', element => { element.value = '天文馆'; });
-    await page.click('#memory-search');
+    await page.type('#memory-history-query', '天文馆');
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelector('#memory-status').textContent === ''
       && document.querySelector('#memory-history-list').textContent.includes('天文馆'));
     await page.click('#memory-history-list .memory-row');
@@ -245,9 +253,29 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     const output = process.env.FISH_MEMORY_TEST_SCREENSHOTS;
     if (output) { await mkdir(output, { recursive: true }); await page.screenshot({ path: join(output, 'memory-history-desktop.png') }); }
     await page.click('#memory-tab-recalls');
-    await page.$eval('#memory-query', element => { element.value = '大家都喜欢放假吗？'; });
+    const listGeometry = id => page.$eval('#memory-' + id + '-tools', tools => {
+      const rect = selector => {
+        const r = tools.querySelector(selector).getBoundingClientRect();
+        return [r.left, r.right, r.top - tools.getBoundingClientRect().top, r.height].map(Math.round);
+      };
+      return [rect('header'), rect('h3')[0], rect('header button').slice(1), rect('.library-filterbar')[0]];
+    });
+    const recallGeometry = await listGeometry('recall');
+    for (const [view, tools] of [['projects','project'], ['facts','facts'], ['history','history']]) {
+      await page.click('#memory-tab-' + view);
+      assert.deepEqual(await listGeometry(tools), recallGeometry);
+    }
+    await page.click('#memory-tab-recalls');
+    await page.waitForFunction(() => !document.querySelector('#memory-try-recall').disabled);
     await page.click('#memory-try-recall');
-    await page.waitForFunction(() => document.querySelector('#memory-recalls').textContent.includes('相关性不足'));
+    assert(await page.$eval('#memory-dialog-save', b => b.disabled));
+    await page.type('#memory-recall-query', '大家都喜欢放假吗？');
+    await page.click('#memory-dialog-save');
+    await page.waitForSelector('#memory-recalls .library-record h3');
+    assert.equal(await page.$eval('.memory-trace', e => e.open), false);
+    await page.click('.memory-trace summary');
+    await page.waitForFunction(() => document.querySelector('#memory-recalls').textContent.includes('大家都喜欢放假吗？'));
+    assert.match(await page.$eval('#memory-recalls', n => n.textContent), /相关性不足|没有可注入的温层记忆|已选中|独立预算/);
     const recent = async () => (await memory.call('/v1/recalls')).body.traces;
     const traces = await recent(), trace = traces.find(item => item.query === '大家都喜欢放假吗？');
     const numbers = { candidates: trace.candidates.length, selected: trace.candidates.filter(row => row.selected).length,
@@ -270,9 +298,30 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     if (output) await page.screenshot({ path: join(output, 'memory-recall-mobile.png') });
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
     if (output) await page.screenshot({ path: join(output, 'memory-recall-dark.png') });
-    await page.$eval('#memory-query', element => { element.value = ''; });
+    await page.click('#memory-recalls .library-record > button');
+    await page.type('#memory-trace-filter', '大家都喜欢放假吗');
+    assert.equal(await page.$$eval('#memory-recalls .memory-row', rows => rows.length), 1);
+    await page.click('#memory-recalls .memory-row');
+    assert.match(await page.$eval('#memory-recalls h4', e => e.textContent), /当时入选/);
+    await page.click('#memory-recalls .library-record > button');
+    await page.click('#memory-try-recall');
+    await page.type('#memory-recall-query','用户喜欢哪种酸奶？');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#memory-recalls .library-record')?.textContent.includes('用户喜欢桃子酸奶'));
+    await page.click('#memory-recalls .library-record > button');
+    await page.click('#memory-recalls .memory-row');
+    assert.match(await page.$eval('#memory-recalls', e => e.textContent), /preference.drink/);
+    assert.doesNotMatch(await page.$eval('#memory-recalls', e => e.textContent), /用户喜欢桃子酸奶/);
+    await page.click('#memory-recalls .library-record > button');
+    const narrowRecall = await listGeometry('recall');
+    for (const [view, tools] of [['projects','project'], ['facts','facts'], ['history','history']]) {
+      await page.click('#memory-tab-' + view);
+      assert.deepEqual(await listGeometry(tools), narrowRecall);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.click('#memory-tab-facts');
     const editScope = async (mode, timeline = 'main') => {
+      await page.click('#memory-scope-open');
       await page.select('#memory-context-mode', mode);
       if (mode === 'roleplay') {
         for (const [id, value] of [['memory-world', 'seaside'], ['memory-timeline', timeline]]) {
@@ -289,44 +338,41 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     };
     await page.waitForSelector('[data-key="preference.drink"]');
     await page.click('[data-key="preference.drink"]');
-    await page.waitForFunction(() => document.querySelector('#memory-edit')?.value === '用户喜欢桃子酸奶');
+    await page.waitForFunction(() => document.querySelector('.memory-current-text')?.textContent === '用户喜欢桃子酸奶');
     const beforeDraft = memoryRequests.length;
     await editScope('roleplay');
-    await page.waitForSelector('#memory-workspace[hidden]');
-    assert(await page.$eval('#memory-query-controls', controls => controls.hidden));
-    assert.match(await page.$eval('#memory-applied-scope', element => element.textContent), /fish.*现实.*请点击.*查看此范围/u);
-    await page.evaluate(() => {
-      for (const selector of ['#memory-search', '#memory-refresh', '[data-key="preference.drink"]', '#memory-detail > .button.primary']) {
-        document.querySelector(selector).click();
-      }
-    });
+    assert(await page.$eval('#memory-scope-dialog', d => d.matches(':modal')));
+    assert.match(await page.$eval('#memory-applied-scope', e => e.textContent), /fish.*现实/u);
+    assert.equal(await page.$eval('.memory-current-text', e => e.textContent), '用户喜欢桃子酸奶');
     await page.click('#memory-context-apply');
     await page.waitForFunction(() => document.querySelector('#memory-list').textContent.includes('蓝莓'));
     assert.doesNotMatch(await page.$eval('#memory-list', element => element.textContent), /桃子|苹果/);
     assert.match(await page.$eval('#memory-applied-scope', element => element.textContent), /fish.*角色扮演.*seaside.*main/u);
     await page.click('[data-key="preference.drink"]');
-    await page.waitForFunction(() => document.querySelector('#memory-edit')?.value.includes('蓝莓'));
+    await page.waitForFunction(() => document.querySelector('.memory-current-text')?.textContent.includes('蓝莓'));
     const appliedOperations = memoryRequests.slice(beforeDraft).filter(request => request.operation !== 'contexts');
     assert.deepEqual(appliedOperations.map(request => request.operation).sort(), ['detail', 'list', 'stats']);
     for (const { pool, args } of appliedOperations) {
       assert.equal(pool, 'fish');
       assert.deepEqual(args.context, { mode: 'roleplay', worldId: 'seaside', timelineId: 'main' });
     }
-    await page.$eval('#memory-edit', element => { element.value = '尚未保存的剧情更正'; });
-    await editScope('roleplay', 'alternate');
-    assert.equal(await page.$eval('#memory-workspace', element => element.hidden), true);
-    await editScope('roleplay');
-    assert.equal(await page.$eval('#memory-workspace', element => element.hidden), false);
+    await page.click('#memory-correct');
+    await page.$eval('#memory-edit', element => { element.value = '尚未保存的剧情更正'; element.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.keyboard.press('Escape');
+    await page.click('.library-discard button:last-child');
     assert.equal(await page.$eval('#memory-edit', element => element.value), '尚未保存的剧情更正');
+    await page.keyboard.press('Escape');
+    await page.click('.library-discard button:first-of-type');
     await scopeView('roleplay', 'alternate');
     await page.waitForFunction(() => document.querySelector('#memory-list').textContent.includes('苹果'));
     assert.doesNotMatch(await page.$eval('#memory-list', element => element.textContent), /蓝莓|桃子/);
     await page.click('[data-key="preference.drink"]');
-    await page.waitForFunction(() => document.querySelector('#memory-edit')?.value.includes('苹果'));
-    await page.$eval('#memory-edit', element => { element.value = '另一剧情线中的用户喜欢苹果汁'; });
-    await page.click('#memory-detail > .button.primary');
+    await page.waitForFunction(() => document.querySelector('.memory-current-text')?.textContent.includes('苹果'));
+    await page.click('#memory-correct');
+    await page.$eval('#memory-edit', element => { element.value = '另一剧情线中的用户喜欢苹果汁'; element.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.click('#memory-dialog-save');
     await page.waitForFunction(() => document.querySelector('#memory-detail .memory-row-meta')?.textContent.includes('第 2 版'));
-    const correctScope = memoryRequests.findLast(request => request.operation === 'remember');
+    const correctScope = memoryRequests.findLast(request => request.operation === 'manual' && request.args.action === 'correct');
     assert.deepEqual(correctScope.args.context, { mode: 'roleplay', worldId: 'seaside', timelineId: 'alternate' });
     assert.equal((await memory.call('/v1/memory?key=preference.drink')).body.current.text, '用户喜欢桃子酸奶');
     await scopeView('legacy');
@@ -340,16 +386,16 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     await page.waitForFunction(() => document.querySelector('#memory-list').textContent.includes('待归类的旧记录'));
     assert.doesNotMatch(await page.$eval('#memory-list', element => element.textContent), /蓝莓|苹果/);
     if (output) await page.screenshot({ path: join(output, 'memory-context-mobile.png') });
-    await page.select('#memory-pool-view', 'second');
+    await page.click('#memory-scope-open'); await page.select('#memory-scope-pool', 'second'); await page.click('#memory-context-apply');
     await page.waitForFunction(() => document.querySelector('#memory-summary').textContent.includes('1 条当前范围记忆'));
-    await page.$eval('#memory-query', element => { element.value = ''; });
     await page.click('#memory-tab-facts');
     await page.waitForFunction(() => document.querySelector('#memory-list').textContent.includes('热可可'));
     assert.doesNotMatch(await page.$eval('#memory-list', element => element.textContent), /桃子/);
     await page.click('[data-key="preference.drink"]');
-    await page.waitForFunction(() => document.querySelector('#memory-edit')?.value === '用户偏好热可可');
-    await page.$eval('#memory-edit', element => { element.value = '用户偏好香草热可可'; });
-    await page.click('#memory-detail > .button.primary');
+    await page.waitForFunction(() => document.querySelector('.memory-current-text')?.textContent === '用户偏好热可可');
+    await page.click('#memory-correct');
+    await page.$eval('#memory-edit', element => { element.value = '用户偏好香草热可可'; element.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.click('#memory-dialog-save');
     await page.waitForFunction(() => document.querySelector('#memory-detail .memory-row-meta')?.textContent.includes('第 2 版'));
     assert.equal((await memory.call('/v1/memory?key=preference.drink')).body.current.text, '用户喜欢桃子酸奶');
     assert.equal((await memory.call('/v1/memory?key=preference.drink', undefined, { headers: { 'x-fish-memory-pool': 'second' } })).body.current.text, '用户偏好香草热可可');
@@ -370,7 +416,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.equal(await page.$eval('[name=rerankProtocol]', input => input.value), 'rerank');
     assert.equal(await page.$eval('[name=embedKey]', input => input.value), 'fixture-embedding-key');
     assert.deepEqual(await page.$$eval('#models .group-save [data-save-pane]', buttons =>
-      buttons.map(button => button.closest('.model-card').dataset.role)), ['rerank', 'embed']);
+      buttons.map(button => button.closest('.model-card').dataset.role)), ['embed', 'rerank']);
     await page.click('[name=rerankSource][value=external] + span');
     await page.waitForFunction(() => document.querySelector('[name=rerankModel]').value === 'deepseek-flash');
     assert.equal(await page.$eval('[name=rerankKey]', input => input.value), 'fixture-only-key');
@@ -420,8 +466,6 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     await page.evaluate(() => { Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }); });
     const downloadBackup = async (category, prefix) => {
       const selector = `[data-backup=${category}]`;
-      await page.click(selector);
-      await page.waitForFunction(selector => document.querySelector(selector).textContent === '保存备份…', {}, selector);
       await page.click(selector);
       await page.waitForFunction(prefix => document.querySelector('#backup-status').textContent.includes('已交给浏览器保存 ' + prefix), {}, prefix);
       for (let attempt = 0; attempt < 50; attempt++) {
@@ -475,13 +519,20 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
       await page.click(`[data-save-pane=${pane}]`);
       await page.waitForFunction((pane, message) => document.querySelector(`#save-${pane}-status`).textContent.includes(message), {}, pane, message);
     };
-    await page.$eval('[name=qdrantUrl]', el => { el.value = 'http://127.0.0.1:13400'; });
+    await page.click('.nav-item[data-go=service]');
+    const portBeforeEdit = await page.$eval('#service-port', input => input.value);
+    await page.$eval('#service-port', input => input.value = '70000');
+    await page.click('[data-save-pane=service]');
+    await page.waitForSelector('#service-port-error:not([hidden])');
+    assert.equal(await page.$eval('#service-port', input => input.getAttribute('aria-invalid')), 'true');
+    await page.$eval('#service-port', (input, value) => input.value = value, portBeforeEdit);
+    await page.$eval('#service-qdrant-port', el => { el.value = '13400'; el.dispatchEvent(new Event('input', { bubbles:true })); });
     await savePane('service');
     assert(await page.evaluate(() => {
-      const controls = [...document.querySelectorAll('#service-runtime, #service-port, #add-pool-toggle, #service-qdrant-url, #service-qdrant-key')];
+      const controls = [...document.querySelectorAll('#service-runtime, #service-port, #delete-pool, #service-qdrant-port, #service-qdrant-key')];
       const right = controls[0].getBoundingClientRect().right;
       return controls.every(control => Math.abs(control.getBoundingClientRect().right - right) < 1);
-    }), '服务配置的输入框及记忆池添加按钮应对齐');
+    }), '服务配置的输入框及记忆池按钮组应右对齐');
     await page.click('.nav-item[data-go=models]');
     await page.click('[data-role=embed] [data-save-pane=models]');
     await page.waitForFunction(() => document.querySelector('#save-models-status').textContent.includes('已保存'));
@@ -499,7 +550,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.equal(saved.dsh.captureTurns, true);
     assert.equal(saved.dsh.allowHistoryRead, true);
     await page.reload({ waitUntil: 'networkidle0' });
-    await page.waitForFunction(() => document.querySelector('[name=qdrantUrl]').value === 'http://127.0.0.1:13400');
+    await page.waitForFunction(() => document.querySelector('#service-qdrant-port').value === '13400' && document.querySelector('#qdrant-address-preview').textContent === 'http://127.0.0.1:13400');
     assert.equal(await page.$eval('[name=allowHistoryRead]', el => el.checked), true);
     assert.equal(await page.$eval('[name=rerankKey]', el => el.value), 'fixture-rerank-saved-key');
     assert.equal(await page.$eval('[name=captureTurns]', el => el.checked), true);
@@ -508,6 +559,8 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     await page.waitForFunction(() => document.querySelector('#stage-sessions-status').textContent.includes('已读取'));
     await page.click('[name=extraction]');
     assert.equal(await page.$eval('[name=extractionProvider]', el => el.value), 'another-dsh-provider');
+    const fishBindings = 'details:has(fieldset[aria-label="fish 的会话绑定"])';
+    if (!await page.$eval(fishBindings, group => group.open)) await page.click(fishBindings + ' > summary');
     await page.click('fieldset[aria-label="fish 的会话绑定"] input[value=s2]');
     const reduced = await downloadDsh();
     assert.deepEqual([...reduced.sessionIds].sort(), ['s1', 's3']);
@@ -545,14 +598,15 @@ test('跨页修订、外部遗忘及短查询开关经控制台生效', { timeou
   async function openFirstPage() {
     await page.waitForSelector('[data-key=exhibit]');
     await page.click('[data-key=exhibit]');
-    await page.waitForFunction(() => document.querySelectorAll('.memory-version').length === 20);
+    await page.waitForFunction(() => document.querySelectorAll('#memory-version-log .memory-version-row').length === 20);
+    await page.click('#memory-version-log > summary');
   }
-  const older = '#memory-detail > button:last-child';
+  const older = '#memory-version-log > button:last-child';
   await openFirstPage();
-  assert.equal(await page.$('.memory-version:last-of-type .memory-diff'), null);
+  assert.equal(await page.$('.memory-version-row[data-revision="2"] .memory-diff'), null);
   await page.click(older);
-  await page.waitForFunction(() => document.querySelectorAll('.memory-version').length === 21);
-  const rev2 = '.memory-version:nth-last-of-type(2)';
+  await page.waitForFunction(() => document.querySelectorAll('#memory-version-log .memory-version-row').length === 21);
+  const rev2 = '.memory-version-row[data-revision="2"] .memory-version';
   await page.click(rev2 + ' > summary');
   await page.click(rev2 + ' .memory-diff > summary');
   await page.waitForSelector(rev2 + ' ins');
@@ -562,6 +616,7 @@ test('跨页修订、外部遗忘及短查询开关经控制台生效', { timeou
   assert.equal(await page.$(rev2 + ' b'), null);
   const accessibility = await cdp.send('Accessibility.getFullAXTree');
   assert(accessibility.nodes.some(node => node.name?.value === '与第 1 版对比'));
+  await page.click('#memory-detail > button:first-child');
   await page.click('#memory-refresh');
   await openFirstPage();
   const forgotten = await memory.call('/v1/forget', { requestId: 'external-forget', key, expectedRevision: 21 });
@@ -596,7 +651,7 @@ test('跨页修订、外部遗忘及短查询开关经控制台生效', { timeou
 
 test('记忆工作区保留查找条件和更正草稿，详情可返回，历史原文可续页', { timeout: 60000 }, async t => {
   const dir = await tempDir();
-  const memory = await startMemory(t, join(dir, 'data'));
+  const memory = await startMemory(t, join(dir, 'data'), { TZ: 'Asia/Shanghai' });
   const paired = join(dir, 'paired.json');
   await writeFile(paired, JSON.stringify({ serviceUrl: memory.base, token, sessionIds: [], captureTurns: false }));
   await memory.call('/v1/pools', { name: 'travel' });
@@ -605,8 +660,9 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
       eventAt: index % 2 ? '2026-11-01T15:59:59Z' : '2026-11-01T16:00:00Z',
       text: `记忆详情测试 ${index}${index === 15 ? ' blueonly' : ''}` });
   }
+  const longUser = '开头页签' + '春'.repeat(650) + '琥珀灯标' + '秋'.repeat(2480) + '结束页签 viewhistory';
   for (let index = 0; index < 23; index++) {
-    await memory.call('/v1/turns', { sessionId: 'view', turnId: String(index + 1), user: '历史原文分页 viewhistory',
+    await memory.call('/v1/turns', { sessionId: 'view', turnId: String(index + 1), user: index === 0 ? longUser : '历史原文分页 viewhistory',
       assistant: '收到', eventAt: '2026-11-22T05:00:00Z' });
   }
   const setup = await startSetup(t, dir, paired);
@@ -620,6 +676,7 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
   try {
     const page = await browser.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    await page.emulateTimezone('America/New_York');
     await page.setViewport({ width: 1280, height: 820, hasTouch: true });
     await page.goto(setup.base, { waitUntil: 'networkidle0' });
     await page.click('.nav-item[data-go=memories]');
@@ -628,7 +685,7 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
       input.value = value;
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }, text);
-    const waitEditor = value => page.waitForFunction(text => document.querySelector('#memory-edit')?.value === text, {}, value);
+    const waitEditor = value => page.waitForFunction(text => document.querySelector('.memory-current-text')?.textContent === text, {}, value);
     const waitFocus = (selector) => page.waitForFunction(selector => {
       const active = document.activeElement;
       return active.matches(selector) && active.getBoundingClientRect().top >= 0 && active.getBoundingClientRect().top < innerHeight;
@@ -649,16 +706,22 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
     assert.deepEqual(await page.$$eval(list, rows => rows.slice(0,25).map(row => row.dataset.key)), flatOrder);
     await page.click('#memory-refresh');
     await count(list, 25);
-    await edit('#memory-query', 'blueonly');
-    assert(await page.$eval('#memory-more', more => more.disabled));
-    assert.match(await page.$eval('#memory-query-status', hint => hint.textContent), /关键词已更改/u);
+    await page.$eval('#memory-facts-query', field => {
+      field.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+      field.value = '正在组字';
+      field.dispatchEvent(new InputEvent('input', {bubbles:true, isComposing:true}));
+    });
+    await setTimeout(400);
     assert.equal(await page.$$eval(list, rows => rows.length), 25);
-    await page.focus('#memory-query');
+    await page.$eval('#memory-facts-query', field => field.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true})));
+    await edit('#memory-facts-query', 'blueonly');
+    assert(await page.$eval('#memory-more', more => more.disabled));
+    assert.equal(await page.$$eval(list, rows => rows.length), 25);
+    await page.focus('#memory-facts-query');
     await page.keyboard.press('Enter');
     await count(list, 1);
     assert.match(await page.$eval(list, row => row.textContent), /blueonly/u);
-    await edit('#memory-query', '');
-    await page.click('#memory-search');
+    await edit('#memory-facts-query', '');
     await count(list, 25);
     await page.click('#memory-more');
     await count(list, 31);
@@ -666,51 +729,58 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
     await page.focus(keySelector(first));
     await page.keyboard.press('Enter');
     await waitFocus(`${detail} h2`);
-    await page.click(`${detail} header button`);
+    await page.click(`${detail} > button:first-child`);
     await waitFocus(keySelector(first));
     await page.setViewport({ width: 390, height: 844, hasTouch: true });
     await page.tap(keySelector(last));
     await waitFocus(`${detail} h2`);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.tap(`${detail} header button`);
+    await page.tap(`${detail} > button:first-child`);
     await waitFocus(keySelector(last));
 
-    const textDraft = '此更正需要在刷新和切池后保留';
+    const textDraft = '尚未保存的更正';
     await page.tap(keySelector(first));
-    await waitFocus(`${detail} h2`);
+    await waitFocus(detail + ' h2');
+    await page.click('#memory-correct');
     await edit('#memory-edit', textDraft);
-    await page.click('#memory-refresh');
-    await count(list, 25);
-    await page.click(keySelector(first));
-    await waitEditor(textDraft);
-    await page.select('#memory-pool-view', 'travel');
-    await page.waitForFunction(() => document.querySelector('#memory-applied-scope').textContent.includes('travel')
-      && document.querySelector('#memory-list').textContent.includes('没有符合条件'));
-    await page.select('#memory-pool-view', 'fish');
-    await count(list, 25);
-    await page.click(keySelector(first));
-    await waitEditor(textDraft);
-
     const accepted = '另一窗口已提交的正文';
     assert.equal((await memory.call('/v1/remember', { requestId: 'view-other-window', key: first,
       text: accepted, expectedRevision: 1 })).status, 200);
+    await page.click('#memory-dialog-save');
+    await page.waitForFunction(() => Boolean(document.querySelector('#memory-edit-dialog [role=alert]')?.textContent));
+    assert.equal(await page.$eval('#memory-edit', e => e.value), textDraft);
+    assert.equal((await memory.call('/v1/memory?key=' + first)).body.current.text, accepted);
+    await page.keyboard.press('Escape');
+    await page.click('.library-discard button:first-of-type');
+    await page.click('#memory-detail > button:first-child');
     await page.click('#memory-refresh');
     await count(list, 25);
     await page.click(keySelector(first));
-    await waitEditor(textDraft);
-    assert.match(await page.$eval(detail, target => target.textContent), /草稿基于第 1 版，当前为第 2 版/u);
-    await page.click(`${detail} > .button.primary`);
-    await page.waitForSelector('#memory-status.error');
-    assert.equal((await memory.call('/v1/memory?key=' + first)).body.current.text, accepted);
-    await page.click(`${detail} > .button:not(.primary)`);
     await waitEditor(accepted);
+    await page.click('#memory-scope-open');
+    await page.select('#memory-scope-pool', 'travel');
+    await page.click('#memory-scope-cancel');
+    await waitEditor(accepted);
+    for (const pool of ['travel', 'fish']) {
+      await page.click('#memory-scope-open'); await page.select('#memory-scope-pool', pool);
+      await page.click('#memory-context-apply');
+      await page.waitForFunction(name => document.querySelector('#memory-applied-scope').textContent.includes(name), {}, pool);
+    }
+    await count(list, 25);
 
     const history = '#memory-history-list .memory-row';
     await page.click('#memory-tab-history');
+    await page.select('#memory-history-kind','turn');
     await count(history, 20);
-    await edit('#memory-query', 'viewhistory');
+    const setDate = value => page.$eval('#memory-date', (field, day) => {
+      field.value = day; field.dispatchEvent(new Event('change', {bubbles:true}));
+    }, value);
+    await setDate('2026-11-21');
+    await page.waitForFunction(() => document.querySelector('#memory-history-list').textContent.includes('没有找到'));
+    await setDate('2026-11-22');
+    await count(history, 20);
+    await edit('#memory-history-query', 'viewhistory');
     assert(await page.$eval('#memory-history-more', more => more.disabled));
-    await page.click('#memory-search');
     await page.waitForFunction(() => !document.querySelector('#memory-history-more').hidden
       && !document.querySelector('#memory-history-more').disabled);
     await page.click('#memory-history-more');
@@ -719,8 +789,51 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
     assert.match(await page.$eval('#memory-coverage', coverage => coverage.textContent), /23 个回合/u);
     await page.click(history);
     await waitFocus('#memory-original h2');
-    await page.click('#memory-original header button');
+    await page.click('#memory-original > button:first-child');
     await waitFocus(history);
+    assert.equal(await page.$eval('#memory-history-coverage', block => block.open), false);
+    await page.click('#memory-history-coverage summary');
+    const coverageText = await page.$eval('#memory-coverage', block => block.innerText);
+    assert.match(coverageText, /23 个回合.*2026-11-22（UTC\+08:00）/);
+    assert.equal(coverageText.split('2026-11-22').length, 2, '同一天只显示一次');
+    assert.equal(await page.$eval('#memory-date-label', label => label.textContent), '日期（UTC+08:00）');
+    for (const width of [1010, 390]) {
+      await page.setViewport({width, height:820, hasTouch:true});
+      assert(await page.evaluate(() => {
+        const rect = id => document.getElementById(id).getBoundingClientRect();
+        const tools = rect('memory-history-tools'), coverage = rect('memory-history-coverage'), list = rect('memory-history-list');
+        return tools.bottom <= coverage.top && coverage.bottom <= list.top && coverage.width === list.width;
+      }), '覆盖范围应整行位于筛选栏和第一条原文之间');
+      const aligned = await page.$eval('#memory-history-coverage', block => {
+        const {left, right} = block.getBoundingClientRect();
+        const inset = parseFloat(getComputedStyle(block.querySelector('summary')).paddingInlineStart);
+        const paragraphs = [...block.querySelectorAll('p.status')];
+        return inset > 0 && paragraphs.length === 2 && paragraphs.every(paragraph => {
+          const text = document.createRange();
+          text.selectNodeContents(paragraph);
+          const lines = [...text.getClientRects()];
+          return lines.length > 0 && lines.every(line =>
+            Math.abs(line.left - left - inset) <= 1 && line.right <= right - inset + 1);
+        });
+      });
+      assert(aligned, `宽度 ${width} 下，覆盖统计和归档说明的每一行都应对齐并保留左右边距`);
+    }
+    await edit('#memory-history-query', '琥珀灯标');
+    await count(history, 1);
+    await page.click(history);
+    await page.waitForSelector('#memory-original .memory-expand-more', {visible:true});
+    assert.match(await page.$eval('#memory-original .memory-row-meta', el => el.textContent), /只读/);
+    const fromStart = await page.$$('#memory-original > button');
+    await fromStart[1].click();
+    await page.waitForFunction(() => document.querySelector('.memory-source')?.textContent.startsWith('用户：\n开头页签'));
+    await page.click('#memory-original .memory-expand-more');
+    await page.waitForFunction(() => !document.querySelector('#memory-original .memory-expand-more'));
+    assert.equal(await page.$eval('.memory-source', el => el.textContent), '用户：\n' + longUser + '\n\n助手：\n收到');
+    await page.click('#memory-original > button:first-child');
+    await memory.call('/v1/turns', { sessionId: 'view', turnId: 'next-day', user:'跨日核对', assistant:'收到',
+      eventAt:'2026-11-22T16:01:00Z' });
+    await page.click('#memory-history-refresh');
+    await page.waitForFunction(() => document.querySelector('#memory-coverage').textContent.includes('2026-11-22 至 2026-11-23（UTC+08:00）'));
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });
@@ -729,7 +842,7 @@ test('嵌入告警跟踪实际向量、配置保存和跨服务重启的重建�
   { timeout: 60000, skip: !process.env.FISH_MEMORY_TEST_QDRANT_BIN }, async t => {
     const root = await tempDir();
     const address = await startTestQdrant(t, join(root, 'qdrant'));
-    const original = 'fixture/original', equivalent = 'fixture/another', wider = 'fixture/wider';
+    const original = 'original', equivalent = '/models/embeddings/original.gguf', wider = 'fixture/wider';
     let originalDimension = 3, pauseWrites = false, drift = 0;
     const provider = createServer(async (req, res) => {
       if (req.url === '/v1/models') {
@@ -762,6 +875,13 @@ test('嵌入告警跟踪实际向量、配置保存和跨服务重启的重建�
     assert.equal((await current()).embedding.indexed, null);
     await memory.call('/v1/remember', { requestId: 'bookmark', key: 'bookmark', text: '青瓷书签存放在第三个抽屉。' });
     for (let i = 0; i < 80 && !(await current()).embedding.indexed; i++) await setTimeout(100);
+    await memory.call('/v1/pools', { name: 'orchard' });
+    await memory.call('/v1/remember', { requestId: 'orchard-note', key: 'orchard-note', text: '果园地图在书桌上。' },
+      { headers: { 'x-fish-memory-pool': 'orchard' } });
+    for (let i = 0; i < 80; i++) {
+      if ((await memory.call('/v1/pools')).body.pools.every(pool => pool.vector.embedding.indexed)) break;
+      await setTimeout(100);
+    }
     const before = await current();
     assert.deepEqual(before.embedding.indexed, { model: original, dimensions: 3 });
     await mkdir(join(root, 'config'));
@@ -816,7 +936,10 @@ test('嵌入告警跟踪实际向量、配置保存和跨服务重启的重建�
     assert.equal(await waitCheck(), 'matched');
     await page.waitForFunction(() => document.querySelector('#embed-index-warning').hidden);
     await page.select('[name=embedModel]', equivalent);
-    await alert('warning', '模型变化 · 需重建');
+    await alert('warning', '模型标识变化 · 需重建');
+    const copy = await page.$eval('#embed-index-warning p', node => node.textContent);
+    assert.equal(copy, 'fish、orchard · 已选 original.gguf（仍为 3 维）。\n请导出服务配置，按原部署方式重启记忆服务。重建期间可用关键词查找。');
+    assert.equal(await page.$eval('[name=embedModel]', node => node.value), equivalent);
     await page.select('[name=embedModel]', original);
     await page.waitForFunction(() => document.querySelector('#embed-index-warning').hidden);
     originalDimension = 4;
@@ -862,3 +985,474 @@ test('嵌入告警跟踪实际向量、配置保存和跨服务重启的重建�
     assert.match(recalled.memories[0].text, /青瓷书签/);
     assert.deepEqual(errors, []);
   });
+
+test('模型列表可用但嵌入失败时保留故障，保存草稿和重开页面不改变实际召回方式', async t => {
+  const root = await tempDir(), memory = await startMemory(t, join(root, 'data'));
+  const provider = createServer(async (req, res) => {
+    if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'test-embed' }, { id: 'test-chat' }] }));
+    if (req.url !== '/v1/embeddings') return res.writeHead(404).end();
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (JSON.parse(Buffer.concat(chunks)).model === 'test-chat') return res.writeHead(400).end('{}');
+    res.end(JSON.stringify({ data: [{ embedding: [1, 0, 0] }] }));
+  }).listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  t.after(() => new Promise(done => provider.close(done)));
+  const paired = join(root, 'paired.json');
+  await writeFile(paired, JSON.stringify({ serviceUrl: memory.base, token, sessionIds: [] }));
+  await mkdir(join(root, 'config'));
+  await writeFile(join(root, 'config/console-state.json'), JSON.stringify({ version: 1, revision: 1, activePool: 'fish',
+    pools: ['fish'], sessions: [], preferences: { models: { recallMode: 'hybrid', reranking: false,
+      embedUrl: 'http://127.0.0.1:' + provider.address().port + '/v1', embedModel: 'test-embed' } } }));
+  const setup = await startSetup(t, root, paired);
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({ executablePath: process.env.FISH_MEMORY_TEST_CHROME
+    || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(setup.base);
+  const goModels = () => page.click('.nav-item[data-go=models]');
+  const pending = () => page.waitForFunction(() => document.querySelector('#summary-embed').textContent.includes('待应用')
+    && document.querySelector('#summary-recall').textContent === '仅关键词');
+  const failed = () => page.waitForFunction(() => document.querySelector('#embed-detection').textContent.includes('HTTP 400')
+    && document.querySelector('#embed-service-light').dataset.state === 'fault' && !document.querySelector('[name=dimensions]').value);
+  await goModels();
+  await pending();
+  await page.waitForFunction(() => document.querySelector('#embed-service-light').dataset.state === 'ready');
+  await page.select('[name=embedModel]', 'test-chat');
+  await failed();
+  await page.click('[data-role=embed] [data-save-pane=models]');
+  await page.waitForFunction(() => document.querySelector('#save-models-status').textContent.includes('已保存草稿'));
+  await page.reload();
+  await goModels();
+  await failed();
+  await pending();
+});
+
+test('控制台逐步授权本地模型、比较来源、修改草稿、接受及撤销认识页', {timeout:45000}, async t=>{
+  const {default:puppeteer}=await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const dir=await tempDir();
+  const model=createServer(async(req,res)=>{
+    const chunks=[];for await(const c of req)chunks.push(c);
+    const input=JSON.parse(JSON.parse(Buffer.concat(chunks)).messages.at(-1).content);
+    assert.equal(input.title,'云阙');
+    res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({sections:[
+      {id:'overview',text:'署名已经选定。',sources:['byline']},
+      {id:'decisions',text:'封面用晓晴署名。',sources:['byline']}]})}}]}));
+  }).listen(0,'127.0.0.1');await once(model,'listening');t.after(()=>{model.closeAllConnections();model.close();});
+  const m=await startMemory(t,join(dir,'data'),{FISH_MEMORY_PAGE_MODEL_URL:'http://127.0.0.1:'+model.address().port+'/v1',FISH_MEMORY_PAGE_MODEL:'ui-local'});
+  await m.call('/v1/remember',{key:'byline',requestId:'byline',text:'《云阙》的署名是晓晴。'});
+  const paired=join(dir,'paired.json');await writeFile(paired,JSON.stringify({serviceUrl:m.base,token,sessionIds:['ui']}));
+  const setup=await startSetup(t,dir,paired);
+  const browser=await puppeteer.launch({executablePath:process.env.FISH_MEMORY_TEST_CHROME||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    headless:true,args:['--no-first-run','--disable-background-networking','--disable-extensions']});t.after(()=>browser.close());
+  const page=await browser.newPage();page.setDefaultTimeout(7000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(setup.base);await page.click('.nav-item[data-go=memories]');await page.click('#memory-tab-projects');
+  const click=async(label)=>{await page.waitForFunction(label=>[...document.querySelectorAll('.project-panel button')].some(b=>!b.disabled&&b.textContent===label),{},label);
+    await page.evaluate(label=>[...document.querySelectorAll('.project-panel button')].find(b=>!b.disabled&&b.textContent===label).click(),label);};
+  const wait=label=>page.waitForSelector('[aria-label="'+label+'"]',{visible:true});
+  await click('新建认识页');
+  await page.type('#memory-edit-dialog input','云阙');await page.click('#memory-dialog-save');
+  await page.waitForSelector('#memory-edit-dialog',{hidden:true});
+  await click('调整整理授权');await wait('页面整理授权');await page.select('[aria-label="页面整理授权"]','review');
+  const route=await page.$eval('[aria-label="整理模型"]',el=>Array.from(el.options).find(o=>o.textContent.includes('ui-local')).value);
+  await page.select('[aria-label="整理模型"]',route);await page.click('#memory-dialog-save');await click('帮我整理这页');
+  await page.waitForSelector('.project-drafts summary'); await page.click('.project-drafts summary'); await click('审核这段');await wait('项目概况拟改内容');
+  const article=await page.$eval('.library-draft-row',el=>el.textContent);assert.match(article,/byline · v1/);assert.match(article,/ui-local/);
+  await page.$eval('[aria-label="项目概况拟改内容"]',el=>{el.value='人工审核后的页面';el.dispatchEvent(new Event('input',{bubbles:true}));});
+  await page.click('#memory-dialog-save');await page.waitForFunction(()=>document.querySelector('.project-section .memory-version-text')?.textContent==='人工审核后的页面');
+  await page.click('.project-drafts summary'); await click('丢弃这段草稿');await page.click('#memory-dialog-save');await page.waitForFunction(()=>!document.querySelector('#memory-edit-dialog').open);
+  await click('撤销上次修改');await page.click('#memory-dialog-save');await page.waitForFunction(()=>document.querySelector('.project-section .memory-version-text')?.textContent==='暂无生效内容');
+
+  await page.click('.project-versions > summary');
+  assert.equal(await page.$$eval('.project-versions .memory-version[open]', rows=>rows.length),2);
+  await page.click('.project-versions [data-revision="1"] button');
+  assert.equal(await page.$eval('#memory-edit-dialog .memory-edit-label',n=>n.textContent),'恢复后');
+  assert.equal(await page.$eval('#memory-edit-dialog .memory-result-text',n=>n.textContent),'人工审核后的页面');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#memory-edit-dialog',{hidden:true});
+  assert.equal(await page.$eval('.project-section .memory-version-text',n=>n.textContent),'暂无生效内容');
+  await page.click('.project-versions [data-revision="1"] button');await page.click('#memory-dialog-save');
+  await page.waitForFunction(()=>document.querySelector('.project-section .memory-version-text')?.textContent==='人工审核后的页面');
+  assert.equal(await page.$eval('.project-versions',n=>n.open),false);
+  const restored=(await m.call('/v1/project-page',{action:'view',title:'云阙'})).body;
+  assert.equal(restored.revision,3);assert.equal(restored.versions[0].action,'恢复第 1 版');
+  await click('返回认识页列表');
+  await page.type('#memory-project-search','没有这本');
+  assert.match(await page.$eval('.project-index',el=>el.textContent),/没有匹配/);
+  assert.deepEqual(errors,[]);
+});
+
+test('旧服务说明补记不可用，当前服务可向所选角色直写、召回并撤回', { timeout: 60000 }, async t => {
+  const dir = await tempDir(), paired = join(dir, 'dsh.json');
+  const memory = await startMemory(t, join(dir, 'data'));
+  const sessionId = 'role-authoring';
+  const {body:{profile}} = await memory.call('/v1/roleplay', { action:'save', sessionId, value:{ name:'白榆' } });
+  const scope = { mode:'roleplay', worldId:'library', timelineId:'winter', characterId:profile.id };
+  await memory.call('/v1/session-context', {sessionId, context:scope});
+  await writeFile(paired, JSON.stringify({ serviceUrl:memory.base, token, sessionIds:[sessionId] }));
+  const setup = await startSetup(t,dir,paired);
+  const { default:puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({ executablePath:process.env.FISH_MEMORY_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless:true });
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.evaluateOnNewDocument(()=>{
+    const send = window.fetch;
+    window.testLegacy = true;
+    window.fetch = async (url, options) => {
+      const result = await send(url,options);
+      if (!window.testLegacy || url!=='/api/memory' || JSON.parse(options.body).operation!=='stats') return result;
+      const body = await result.json();
+      delete body.manualEdits; delete body.characterWrites;
+      return Response.json(body);
+    };
+  });
+  await page.goto(setup.base, {waitUntil:'networkidle0'});
+  await page.click('.nav-item[data-go=memories]');
+  await page.waitForFunction(()=>document.querySelector('#memory-manual-help').textContent.includes('需要更新'));
+  assert(await page.$eval('#memory-manual', b=>b.disabled));
+  await page.click('#memory-manual-service');
+  assert.equal(await page.$eval('#service', pane=>pane.hidden),false);
+  await page.evaluate(()=>{window.testLegacy=false;});
+  await page.click('.nav-item[data-go=memories]');
+  await page.waitForFunction(()=>!document.querySelector('#memory-manual').disabled);
+  await page.click('#memory-manual');
+  await page.waitForSelector('#memory-add-text');
+  assert(await page.$eval('#memory-add-save', b=>b.disabled));
+  await page.type('#memory-add-text','测试补记');
+  await page.click('#memory-add-save');
+  await page.waitForFunction(()=>document.querySelector('.memory-current-text')?.textContent==='测试补记');
+  await page.click('#memory-detail > button:first-child');
+  await page.click('#memory-manual');
+  assert.equal(await page.$('#memory-write-mode'), null);
+  await page.keyboard.press('Escape');
+  await page.click('#memory-scope-open');
+  await page.select('#memory-context-mode','roleplay');
+  await page.waitForFunction(()=>document.querySelector('#memory-character-context').options.length===2);
+  await page.select('#memory-character-context','0');
+  await page.click('#memory-context-apply');
+  await page.waitForFunction(()=>!document.querySelector('#memory-manual').disabled);
+  await page.click('#memory-manual');
+  assert.equal(await page.$eval('#memory-write-mode', e => e.value), 'fact');
+  await page.select('#memory-write-mode','character');
+  assert.match(await page.$eval('#memory-edit-dialog[open] .memory-destination',e=>e.textContent),/fish.*角色扮演.*library.*winter.*白榆/);
+  const text='白榆收信时先用木雀签标注来信。';
+  await page.select('#memory-add-kind','preference');
+  await page.type('#memory-add-text',text);
+  await page.click('#memory-add-save');
+  await page.waitForFunction(value=>document.querySelector('.memory-current-text')?.textContent===value,{},text);
+  const key = await page.$eval('#memory-detail .memory-key',e=>e.textContent);
+  const options = s=>({headers:{'x-fish-memory-context':JSON.stringify(s)}});
+  const direct = (await memory.call('/v1/memory?key='+key,undefined,options(scope))).body.current;
+  assert.equal(direct.metadata.subject,'companion');
+  assert.equal(direct.metadata.relation,'character.setting');
+  const recall = async s=>(await memory.call('/v1/context',{ query:'木雀签' },options(s))).body;
+  assert.match((await recall(scope)).context,/用户写入的角色设定.*木雀签/);
+  for (const other of [{mode:'real'},{...scope,timelineId:'summer'},{...scope,characterId:'other'}])
+    assert.doesNotMatch((await recall(other)).context,/木雀签/);
+  const input={action:'add-character',requestId:'bad-scope',kind:'preference',text:'错位设定'};
+  for (const other of [{mode:'real'}, {...scope,characterId:'missing'}, {mode:'roleplay',worldId:'library',timelineId:'winter'}])
+    assert.equal((await memory.call('/v1/manual-memory',input,options(other))).status,400);
+  await page.click('#memory-manual-undo');
+  assert.match(await page.$eval('.memory-result-text', n => n.textContent), /这条补记将退出长期记忆召回/);
+  await page.click('#memory-dialog-save');
+  await page.waitForFunction(()=>document.querySelector('#memory-detail').textContent.includes('已退出长期记忆召回'));
+  assert.doesNotMatch((await recall(scope)).context,/木雀签/);
+});
+
+test('未配对也可从 Agent 会话导出随包兼容指南', async t => {
+  const dir = await tempDir();
+  const setup = await startSetup(t, dir, join(dir, 'unpaired.json'));
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({ headless: true, executablePath: process.env.FISH_MEMORY_TEST_CHROME ||
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const cdp = await page.createCDPSession();
+  await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dir });
+  await page.goto(setup.base);
+  await page.click('.nav-item[data-go=dsh]');
+  assert.equal(await page.$eval('#dsh-plugin-manager', node => node.hidden), true);
+  await page.click('#export-plugin-guide');
+  const name = 'HOST-COMPATIBILITY.md';
+  for (let n = 0; n < 100 && !(await readdir(dir)).includes(name); n++) await setTimeout(50);
+  assert.deepEqual(await readFile(join(dir, name)), await readFile(new URL('../dsh/' + name, import.meta.url)));
+});
+
+test('Qdrant 端口与自定义地址在旧配置回显、保存、导出和 Compose 下保持一致', {timeout: 45000}, async t => {
+  const root = await tempDir(), profile = join(root, 'config');
+  const downloads = join(root, 'downloads');
+  await Promise.all([mkdir(profile), mkdir(downloads)]);
+  const service = await startMemory(t, join(root, 'data'));
+  const deployedPort = new URL(service.base).port;
+  await writeFile(join(root, 'fish-memory.env'), [
+    'FISH_MEMORY_TOKEN=' + token, 'FISH_MEMORY_PORT=' + deployedPort,
+    'FISH_MEMORY_QDRANT_URL=http://[::1]:19556',
+  ].join('\n'));
+  const path = join(profile, 'console-state.json');
+  await writeFile(path, JSON.stringify({version:1, revision:1, activePool:'fish', pools:['fish'], sessions:[],
+    preferences:{models:{recallMode:'keyword', reranking:false}}}));
+  const setup = await startSetup(t, root, join(root, 'absent-dsh.json'));
+  const {default: puppeteer} = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({executablePath:process.env.FISH_MEMORY_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const cdp = await page.createCDPSession();
+  await cdp.send('Page.setDownloadBehavior', {behavior:'allow',downloadPath:downloads});
+  const reopen = async () => {
+    await page.goto(setup.base);
+    await page.evaluate(() => modelPreferencesReady);
+    await page.click('.nav-item[data-go=service]');
+  };
+  const fill = (id, value) => page.$eval(id,(input, text) => {
+    input.value = text;
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+  }, value);
+  const preview = () => page.$eval('#qdrant-address-preview', el => el.textContent);
+  const save = async () => {
+    const saved = page.waitForResponse(r => r.url().endsWith('/api/console-state') && Boolean(JSON.parse(r.request().postData() || '{}').state));
+    await page.click('[data-save-pane=service]');
+    assert.equal((await saved).status(),200);
+    await page.waitForFunction(()=>!document.querySelector('[data-save-pane=service]').disabled);
+    return JSON.parse(await readFile(path,'utf8')).preferences.service;
+  };
+  const exportAddress = async () => {
+    const file = join(downloads,'fish-memory.env');
+    await rm(file,{force:true});
+    await page.click('.nav-item[data-go=export]');
+    await page.click('#export-env');
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const content = await readFile(file,'utf8').catch(e=>{if (e.code !== 'ENOENT') throw e;});
+      if (content) {
+        await page.click('.nav-item[data-go=service]');
+        return parseEnv(content).FISH_MEMORY_QDRANT_URL;
+      }
+      await setTimeout(50);
+    }
+    assert.fail('没有生成服务配置文件');
+  };
+  await reopen();
+  assert.equal(await page.$eval('#service-qdrant-port',i=>i.value),'19556');
+  assert.equal(await preview(),'http://[::1]:19556');
+  for (const invalid of ['0','65536','2.5','1e3']) {
+    await fill('#service-qdrant-port',invalid);
+    await page.click('[data-save-pane=service]');
+    await page.waitForSelector('#qdrant-field-error:not([hidden])');
+    assert.equal(JSON.parse(await readFile(path,'utf8')).revision,1);
+  }
+  await fill('#service-qdrant-port','19003');
+  assert.equal((await save()).qdrantUrl,'http://[::1]:19003');
+  await reopen();
+  assert.equal(await exportAddress(),'http://[::1]:19003');
+
+  await page.click('#toggle-qdrant-url');
+  await fill('#service-qdrant-url','https://name:secret@storage.invalid');
+  await page.click('[data-save-pane=service]');
+  assert.ok(!(await preview()).includes('secret'));
+  assert.equal(await page.$eval('#service-qdrant-url',i=>i.getAttribute('aria-invalid')),'true');
+  const remote = 'https://storage.invalid:7443/proxy/qdrant';
+  await fill('#service-qdrant-url',remote);
+  assert.equal((await save()).qdrantUrl,remote);
+  await reopen();
+  assert.equal(await page.$eval('#service-qdrant-url',i=>i.hidden ? null : i.value),remote);
+  assert.equal(await preview(),remote);
+  assert.equal(await exportAddress(),remote);
+  await page.select('#service-runtime','compose');
+  assert.equal(await exportAddress(),remote);
+  await page.click('#toggle-qdrant-url');
+  await fill('#service-qdrant-port','19004');
+  assert.equal(await preview(),'http://host.docker.internal:19004');
+  assert.equal(await exportAddress(),'http://host.docker.internal:19004');
+  await fill('#service-qdrant-port','');
+  assert.equal(await preview(),'http://qdrant:6333');
+  assert.equal(await exportAddress(),'');
+  assert.ok(!(await page.$eval('#service-start-command',el=>el.textContent)).endsWith(' memory'));
+  await page.select('#service-runtime','node');
+  assert.equal(await preview(),'未配置');
+  assert.equal(await exportAddress(),'');
+  await page.click('.nav-item[data-go=models]');
+  await page.click('label:has([name=recallMode][value=hybrid])');
+  await page.click('.nav-item[data-go=service]');
+  assert.equal(await preview(),'http://127.0.0.1:16333');
+  assert.deepEqual(errors,[]);
+});
+
+test('设置页在窄屏和深色下对齐，备份使用所示服务，错误的提取草稿不阻塞独立数据备份', { timeout: 45000 }, async t => {
+  const dir = await tempDir();
+  const first = await startMemory(t, join(dir, 'one'));
+  const second = await startMemory(t, join(dir, 'two'));
+  const pairedFile = join(dir, 'paired.json');
+  await writeFile(pairedFile, JSON.stringify({ serviceUrl: first.base, token, sessionIds: ['shared'],
+    sessionContexts: { shared: { mode: 'roleplay', worldId: 'first', timelineId: 'only' } } }));
+  await second.call('/v1/pools', { name: 'second-only' });
+  const setup = await startSetup(t, dir, pairedFile);
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({ headless: true, executablePath: process.env.FISH_MEMORY_TEST_CHROME ||
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setRequestInterception(true);
+  page.on('request', request => request.url().endsWith('/api/models')
+    ? request.respond({ status: 503, body: '{}' }) : request.continue());
+  await page.goto(setup.base);
+  await page.waitForFunction(() => document.querySelector('#backup-source').textContent.includes('已配对文件'));
+  for (const [width, theme] of [[1180, 'light'], [720, 'dark'], [320, 'light']]) {
+    await page.setViewport({ width, height: 850 });
+    await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: theme}]);
+    for (const pane of ['models', 'dsh', 'export']) {
+      await page.click('.nav-item[data-go=' + pane + ']');
+      assert(await page.$eval('#' + pane, panel => {
+        const cards = [...panel.querySelectorAll(':scope > .console-card')];
+        const edge = cards[0].getBoundingClientRect();
+        return cards.every(card => {
+          const rect = card.getBoundingClientRect();
+          return Math.abs(rect.left - edge.left) < 1 && Math.abs(rect.right - edge.right) < 1
+            && card.scrollWidth <= card.clientWidth + 1 && rect.right <= window.innerWidth;
+        });
+      }), pane + ' at ' + width);
+      if (process.env.FISH_MEMORY_TEST_SCREENSHOTS) {
+        await page.screenshot({ path: join(process.env.FISH_MEMORY_TEST_SCREENSHOTS, pane + '-' + width + '.png') });
+      }
+    }
+  }
+
+  const edit = (selector, value) => page.$eval(selector, (input, next) => {
+    input.value = next;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+  await page.click('.nav-item[data-go=dsh]');
+  await edit('#dsh-service-url', 'file:///invalid');
+  await page.click('[data-save-pane=dsh]');
+  assert.equal(await page.$eval('#dsh-service-url', input => input.validity.valid), false);
+  assert.match(await page.$eval('#save-dsh-status', element => element.textContent), /尚未保存/);
+  await edit('#dsh-service-url', second.base);
+  await page.select('[name=extractionProvider]', 'deepseek-official');
+  await edit('[name=extractionModel]', ' ');
+  await page.click('[data-save-pane=dsh]');
+  assert.equal(await page.$eval('[name=extractionModel]', input => input.validity.valid), false);
+  await page.click('.nav-item[data-go=export]');
+  assert.match(await page.$eval('#backup-source', element => element.textContent), /当前控制台设置/);
+  assert((await page.$eval('#backup-source', element => element.textContent)).includes(second.base));
+
+  // Emulate the user-gesture-only save dialog. Keep the real ZIP bytes for a real restore.
+  await page.evaluate(() => {
+    window.showSaveFilePicker = async ({ suggestedName }) => ({
+      name: suggestedName, createWritable: async () => ({
+        async write(blob) { window.testBackupBlob = blob; }, async close() {},
+      }),
+    });
+  });
+  await page.click('[data-backup=memory]');
+  await page.waitForFunction(() => document.querySelector('[data-backup=memory]').textContent === '保存备份…');
+  await page.click('[data-backup=memory]');
+  await page.waitForFunction(() => document.querySelector('#backup-status').textContent.startsWith('已保存'));
+  const restored = await page.evaluate(async () => {
+    const response = await fetch('/api/restore-backup', { method: 'POST', headers: { 'content-type': 'application/zip' }, body: window.testBackupBlob });
+    return response.json();
+  });
+  assert.equal(restored.pools, 2, '归档来自第二个服务');
+  await page.click('[data-backup=dsh]');
+  await page.waitForFunction(() => document.querySelector('#backup-status').textContent.includes('提取模型 ID'));
+  await page.click('.nav-item[data-go=dsh]');
+  await edit('[name=extractionModel]', 'fixture-flash');
+  await page.click('[data-save-pane=dsh]');
+  await page.waitForFunction(() => document.querySelector('#save-dsh-status').textContent.startsWith('已保存'));
+  await page.reload();
+  await page.waitForFunction(expected => document.querySelector('#backup-source').textContent.includes(expected), {}, second.base);
+  assert.equal(await page.$eval('[name=extractionModel]', input => input.value), 'fixture-flash');
+  assert.deepEqual(errors, []);
+});
+
+test('本地重排首次展开，端口和 GPU 告警可恢复且不打扰外部 API', { skip: process.platform !== 'darwin', timeout: 45000 }, async t => {
+  const dir = await tempDir();
+  const runtime = join(dir, 'local-llama'), release = join(runtime, 'b12556'), server = join(release, 'llama-server');
+  await mkdir(release, { recursive: true });
+  const model = join(dir, 'fixture.gguf');
+  await writeFile(model, 'GGUF');
+  await writeFile(server, `#!/usr/bin/env node
+const args = process.argv;
+if (!args.includes('--no-kv-offload')) {
+  console.error('ggml_backend_cuda_buffer_alloc_buffer: cudaMalloc failed: out of memory');
+  process.exit(1);
+}
+const alias = args[args.indexOf('--alias') + 1];
+require('node:http').createServer((req, res) => {
+  res.end(JSON.stringify(req.url === '/health' ? {status:'ok'} : {data:[{id:alias}]}));
+}).listen(Number(args[args.indexOf('--port') + 1]), '127.0.0.1');
+`, { mode: 0o755 });
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => { if (listener.listening) listener.close(); });
+  const config = { server, model, port: listener.address().port, cpu: false };
+  const profiles = join(runtime, 'profiles.json');
+  await writeFile(profiles, JSON.stringify({ embed: config }));
+  const setup = await startSetup(t, dir, join(dir, 'unpaired.json'));
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({ headless: true, executablePath: process.env.FISH_MEMORY_TEST_CHROME ||
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const card = '[data-role=rerank] ', details = card + '.model-runtime', warning = card + '[data-runtime-warning]';
+  const dialog = '#rerank-runtime-warning';
+  const source = value => page.click('[name=rerankSource][value=' + value + '] + span');
+  async function enter() {
+    await page.goto(setup.base);
+    await page.click('.nav-item[data-go=models]');
+    await source('local');
+  }
+  async function state(selector, condition) {
+    await page.waitForFunction((selector, condition) => document.querySelector(selector)[condition] === true, {}, selector, condition);
+  }
+  async function waitCheck(action) {
+    await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/local-llama') &&
+      JSON.parse(response.request().postData()).op === 'check-port'), action()]);
+  }
+  await enter();
+  await state(details, 'open');
+  await page.click(details + ' summary');
+  await page.waitForResponse(response => response.url().endsWith('/api/local-llama') && JSON.parse(response.request().postData()).op === 'status');
+  assert.equal(await page.$eval(details, el => el.open), false);
+  assert.equal(await page.$eval('[data-role=embed] .model-runtime', el => el.open), false);
+  await writeFile(profiles, JSON.stringify({ embed: config, rerank: config }));
+  await enter();
+  await state(dialog, 'open');
+  assert.match(await page.$eval(dialog, el => el.textContent), new RegExp(config.port + ' 已被占用'));
+  await page.click(dialog + ' button');
+  await page.click(details + ' summary');
+  assert.equal(await page.$eval(warning, el => el.hidden), false);
+  await source('external');
+  await state(warning, 'hidden');
+  assert(listener.listening);
+  await new Promise(resolve => listener.close(resolve));
+  await waitCheck(() => source('local'));
+  assert.equal(await page.$eval(details, el => el.open), false);
+  await page.click(card + '[data-action=start]');
+  await state(dialog, 'open');
+  await page.click(dialog + ' button');
+  assert.match(await page.$eval(warning, el => el.textContent), /GPU 内存不足/);
+  await enter();
+  await state(dialog, 'open');
+  await page.click(dialog + ' button');
+  await page.click(card + '[data-key=cpu]');
+  await state(warning, 'hidden');
+  await page.click(card + '[data-action=start]');
+  await page.waitForFunction(s => document.querySelector(s).dataset.state === 'ready', {}, card + '[data-process-light]');
+  await source('external');
+  await waitCheck(() => source('local'));
+  assert.equal(await page.$eval(details, el => el.open), false);
+  await state(warning, 'hidden');
+  assert.equal(await page.$eval(dialog, el => el.open), false);
+  assert.equal(JSON.parse(await readFile(profiles)).rerankGpuFailure, undefined);
+  await page.click(card + '[data-action=stop]');
+  await page.waitForFunction(s => document.querySelector(s).dataset.state === 'off', {}, card + '[data-process-light]');
+  assert.deepEqual(errors, []);
+});

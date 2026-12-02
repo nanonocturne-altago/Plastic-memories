@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { backup as copySqlite, DatabaseSync } from 'node:sqlite';
-import { localDate } from './date.mjs';
+import { localDate, systemTimeZone } from './date.mjs';
 import { createHistoryStore, historyId, turnDocument } from './history-store.mjs';
-import { migrateStore } from './migrations.mjs';
+import { openProjectPages } from './project-pages.mjs';
+import { factSlot, migrateStore } from './migrations.mjs';
 import { ftsQuery, literalLike, terms } from './text.mjs';
-import { memoryMetadata } from '../dsh/memory-contract.mjs';
+import { conflictingDecisionEvidence, reviewNamedClaim, workTitles, memoryMetadata, pendingDecisions, unsupportedDenial, userAssertions } from '../dsh/memory-contract.mjs';
 import { legacyScope, normalizeScope, realScope, scopeKey } from '../dsh/scope.mjs';
 
 export { terms } from './text.mjs';
@@ -29,7 +30,9 @@ const publicConflict = row => ({ id: row.id, key: row.logical_key, baseRevision:
   turnId: row.turn_id, evidence: row.evidence, evidenceSources: JSON.parse(row.evidence_json),
   evidenceStatus: row.evidence_status, status: row.status });
 
-export function openStore(path) {
+import { openSessionVolumes } from './session-volumes.mjs';
+
+export function openStore(path, archiveConfig) {
   const db = new DatabaseSync(path);
   let migration;
   try { migration = migrateStore(db, path); } catch (err) { db.close(); throw err; }
@@ -47,7 +50,21 @@ export function openStore(path) {
   const writeSetting = (name, value) => setSetting.run(name, JSON.stringify(value));
   const readonly = db.prepare('SELECT * FROM memories WHERE logical_key=? AND scope_key=?');
   const read = (key, scope = realScope) => hydrate(readonly.get(key, scopeKey(scope)));
-  const byId = db.prepare('SELECT * FROM memories WHERE id=? AND deleted=0');
+  const sameSlot = db.prepare('SELECT * FROM memories WHERE scope_key=? AND fact_slot=? ORDER BY deleted,revision DESC LIMIT 2');
+  // An old forgotten row may have an empty body. The hashed slot remains a
+  // tombstone so changing the model's key cannot bring that fact back.
+  function decisionTarget(input, scope, direct) {
+    const slot = factSlot(input.text, input.kind);
+    if (!slot) return direct?.fact_slot && input.origin === 'dsh-extracted'
+      ? { error: { ambiguousDecision: true } } : { row: direct };
+    if (direct && direct.fact_slot && direct.fact_slot !== slot) return { error: { objectMismatch: true } };
+    const peers = sameSlot.all(scopeKey(scope), slot);
+    if (peers.length > 1 && !peers[1].deleted) return { error: { ambiguousDecision: true } };
+    const row = peers.length ? hydrate(peers[0]) : direct;
+    if (row && direct && row.storageKey !== direct.storageKey && !direct.deleted) return { error: { precondition: true } };
+    return { row };
+  }
+  const byId = db.prepare('SELECT * FROM recallable_memories WHERE id=?');
   const requests = db.prepare('SELECT * FROM requests WHERE id=?');
   const saveRequest = db.prepare('INSERT INTO requests VALUES(?,?,?)');
   const removeKeywords = db.prepare('DELETE FROM keywords WHERE memory_key=?');
@@ -87,11 +104,11 @@ export function openStore(path) {
   }
   function applyRequest(type, input, fn) {
     const scope = normalizeScope(input.scope ?? realScope, { allowLegacy: true });
-    const { origin, scope: omitted, ...withoutScope } = input;
+    const { origin, scope: omitted, reviewSource, ...withoutScope } = input;
     const content = { ...withoutScope, ...(origin && origin !== 'explicit' ? { origin } : {}),
       ...(scope.mode !== 'real' ? { scope } : {}) };
     // Preserve the pre-v3 field order for old real-mode idempotency receipts.
-    const original = { ...input }; delete original.scope;
+    const original = { ...input }; delete original.scope; delete original.reviewSource;
     if (origin === 'explicit') delete original.origin;
     const fingerprint = digest([type, scope.mode === 'real' ? original : content]);
     const requestId = scope.mode === 'real' ? input.requestId : `@context:${digest([scopeKey(scope), input.requestId])}`;
@@ -122,6 +139,7 @@ export function openStore(path) {
     const now = new Date().toISOString(), revision = (previous?.revision || 0) + 1;
     replaceMemory.run(physical, previous?.id || randomUUID(), text, kind, importance, origin,
       eventAt || now, now, sessionId, turnId, revision, sk, context, key, metadata);
+    db.prepare('UPDATE memories SET fact_slot=? WHERE key=?').run(factSlot(text, kind), physical);
     insertRevision.run(physical, revision, text, kind, importance, origin, eventAt || now, now,
       sessionId, turnId, 0, action, restoredFrom, sk, context, key, metadata);
     if (evidence?.length) for (const source of evidence) evidenceFor({ evidence: source,
@@ -146,8 +164,130 @@ export function openStore(path) {
     return { key: input.key, revision: previous.revision, changed: false, pendingConflict: id };
   }
 
+  const lastAction = db.prepare('SELECT action FROM memory_revisions WHERE memory_key=? AND revision=?');
+  const versionAt = db.prepare('SELECT * FROM memory_revisions WHERE memory_key=? AND revision=?');
+  const retraction = row => row?.deleted && lastAction.get(row.storageKey, row.revision)?.action;
+  const recoverable = row => ['manual_retracted', 'evidence_retracted'].includes(retraction(row));
+  function undoableVersion(row) {
+    if (!row || row.deleted) return null;
+    let version = versionAt.get(row.storageKey, row.revision);
+    if (version?.action === 'manual_undo') version = versionAt.get(row.storageKey, version.restored_from);
+    if (version?.action === 'restore' && lastAction.get(row.storageKey, version.revision - 1)?.action === 'manual_retracted') {
+      return { ...version, action: 'manual_add' };
+    }
+    return ['manual_add', 'manual_correct'].includes(version?.action) ? version : null;
+  }
+
+  // Retain originals and evidence. A new revision invalidates existing vector hits
+  // immediately, and the regular index worker removes their points.
+  if (!readSetting('review-real-extractions-v2') || !readSetting('review-real-extractions-v3')) transaction(() => {
+    if (readSetting('review-real-extractions-v2') && readSetting('review-real-extractions-v3')) return;
+    const rows = db.prepare("SELECT rowid AS cursor,* FROM memories WHERE rowid>? AND scope_key='real' AND origin='dsh-extracted' AND deleted=0 ORDER BY rowid LIMIT 200");
+    function* oldRows() {
+      let cursor = 0;
+      for (;;) {
+        const batch = rows.all(cursor);
+        if (!batch.length) return;
+        yield* batch;
+        cursor = batch.at(-1).cursor;
+      }
+    }
+    const retire = db.prepare('UPDATE memories SET deleted=1,revision=?,updated_at=? WHERE key=?');
+    for (const row of oldRows()) {
+      const turn = readTurn.get(row.session_id, row.turn_id);
+      if (!turn || turn.scope_key !== 'real') continue;
+      const proof = readEvidence.all(row.key, row.revision);
+      if (!proof.length || proof.some(item => item.status !== 'verified' || !item.quote
+          || item.session_id !== row.session_id || item.turn_id !== row.turn_id)) continue;
+      const userProof = proof.filter(item => item.speaker === 'user');
+      if (!userProof.length
+          || proof.some(item => !turn[item.speaker === 'user' ? 'user_text' : 'assistant_text']?.includes(item.quote))) continue;
+      const assertions = userAssertions(proof, turn.user_text);
+      const unsupported = !assertions.length && unsupportedDenial(row.text, proof, assertions);
+      const otherDecision = assertions.some(line => pendingDecisions(line).length)
+        && proof.some(item => item.speaker === 'assistant' && pendingDecisions(item.quote).length)
+        && conflictingDecisionEvidence(row.text, assertions);
+      const wrongWork = workTitles(row.text).length && reviewNamedClaim(row.text, proof, turn.user_text) === 'mismatch';
+      if (!wrongWork && (!/[？?]|什么|是否|还记得/u.test(turn.user_text) || (!unsupported && !otherDecision))) continue;
+      const now = new Date().toISOString(), revision = row.revision + 1;
+      retire.run(revision, now, row.key);
+      insertRevision.run(row.key, revision, row.text, row.kind, row.importance, row.origin, row.event_at, now,
+        row.session_id, row.turn_id, 1, 'evidence_retracted', null, row.scope_key, row.context_json, row.logical_key, row.metadata_json);
+      removeKeywords.run(row.key);
+      db.prepare("UPDATE memory_conflicts SET status='stale',resolved_at=? WHERE memory_key=? AND status='pending'").run(now, row.key);
+    }
+    writeSetting('review-real-extractions-v3', true);
+    writeSetting('review-real-extractions-v2', true);
+  });
+
+  db.exec('CREATE TABLE IF NOT EXISTS object_reviews(id TEXT PRIMARY KEY, scope TEXT NOT NULL, base INTEGER NOT NULL, candidate TEXT NOT NULL)');
+  const volumes = archiveConfig && openSessionVolumes(db, transaction, archiveConfig);
+  let calendarZone;
+  db.function('history_local_date', localDate);
+  function syncHistoryCalendar() {
+    const zone = systemTimeZone();
+    if (calendarZone === zone) return false;
+    transaction(() => {
+      if (setting.get('history_calendar_zone')?.value === zone) return;
+      const changed = db.prepare(`SELECT session_id,turn_id FROM history_documents
+        WHERE kind='turn' AND date <> history_local_date(event_at)`).all();
+      for (const row of changed) {
+        const turn = readTurn.get(row.session_id, row.turn_id);
+        if (turn) history.put(turnDocument(turn));
+      }
+      if (volumes) {
+        db.exec('UPDATE session_volumes SET dirty=1');
+        setSetting.run('history_calendar_zone', zone);
+      }
+    });
+    calendarZone = zone;
+    return true;
+  }
+  syncHistoryCalendar();
   return {
+    volumes, syncHistoryCalendar,
+    pages: openProjectPages(db, transaction),
+    objectReviews(scope) {
+      return db.prepare('SELECT id,base,candidate FROM object_reviews WHERE scope=? ORDER BY rowid DESC LIMIT 100').all(scopeKey(scope)).map(({id,base,candidate}) => {
+        const { key,text,evidence } = JSON.parse(candidate);
+        const quotes=(Array.isArray(evidence)?evidence:evidence?[{...evidence,speaker:'user'}]:[]).map(({speaker,quote})=>({speaker,quote}));
+        return { id,base,key,text,quotes };
+      });
+    },
+    resolveObjectReview(scope, id, text, automatic = false) {
+      return transaction(() => {
+        const row = db.prepare('SELECT * FROM object_reviews WHERE scope=? AND id=?').get(scopeKey(scope),id);
+        if (!row) return { missing: true };
+        const input = JSON.parse(row.candidate);
+        if (!text && !automatic) {
+          db.prepare('DELETE FROM object_reviews WHERE id=?').run(id);
+          return { changed: false };
+        }
+        const value = automatic ? input.text : text;
+        const target = decisionTarget({ ...input, text: value }, scope, read(input.key, scope));
+        if (target.error) return target.error;
+        const current = target.row;
+        if ((current?.revision ?? 0) !== row.base || (input.baseId !== undefined && (current?.id ?? null) !== input.baseId) || current?.deleted ||
+            (current && input.eventAt && current.event_at > input.eventAt)) return { precondition: true };
+        if (automatic && (!input.canAutoReview || input.origin !== 'dsh-extracted' || current?.origin === 'explicit' ||
+            !Array.isArray(input.evidence) || !input.evidence.length ||
+            input.evidence.some(e => e.status !== 'verified') ||
+            !input.evidence.some(e => e.speaker === 'user'))) return { precondition: true };
+        const authored = automatic ? input : { ...input, origin: 'explicit', evidence: null, sessionId: null, turnId: null };
+        const result = commitMemory({ ...authored, key: current?.key ?? input.key, text: value, scope },
+          current, { action: automatic ? 'auto_review' : 'object_review' });
+        db.prepare('DELETE FROM object_reviews WHERE id=?').run(id);
+        return result;
+      });
+    },
     id: setting.get('store_id').value, migration, history,
+    get purpose() { return setting.get('pool_purpose')?.value ?? ''; },
+    setPurpose(value) { setSetting.run('pool_purpose', value); },
+    removalCounts() {
+      return db.prepare(`SELECT (SELECT count(*) FROM memories WHERE deleted=0) AS memories,
+        (SELECT count(*) FROM memory_revisions) AS revisions, (SELECT count(*) FROM turns) AS turns,
+        (SELECT count(*) FROM project_pages) AS pages, (SELECT count(*) FROM recall_traces) AS recalls`).get();
+    },
     close: () => db.close(), hasIndex: () => Boolean(setting.get('index')),
     contexts: () => db.prepare('SELECT context_json FROM memory_contexts').all().map(row => JSON.parse(row.context_json)),
     ensureScope: register,
@@ -178,7 +318,13 @@ export function openStore(path) {
     roleplaySelection(sessionId) { return readSetting(`roleplay-selection:${sessionId}`); },
     roleplayNames(scope) { return readSetting(`roleplay-names:${scopeKey(scope)}`); },
     selectRoleplay(sessionId, scope, names) {
-      if (names) writeSetting(`roleplay-names:${scopeKey(scope)}`, names);
+      if (names) {
+        const prior = this.roleplayNames(scope);
+        // A host may reopen a saved route using its canonical IDs.
+        const worldName = names.worldName === scope.worldId ? prior?.worldName ?? names.worldName : names.worldName;
+        const timelineName = names.timelineName === scope.timelineId ? prior?.timelineName ?? names.timelineName : names.timelineName;
+        writeSetting(`roleplay-names:${scopeKey(scope)}`, { worldName, timelineName });
+      }
       const current = this.roleplaySelection(sessionId);
       if (current && scopeKey(current.scope) === scopeKey(scope)) return current;
       const selection = { scope, generation: randomUUID() };
@@ -203,15 +349,42 @@ export function openStore(path) {
         if (saved.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw new Error('SQLite 备份校验失败');
       } finally { saved.close(); }
     },
-    remember(input) {
-      return applyRequest('remember', input, (previous, scope) => {
+    remember(input, action = 'remember') {
+      return applyRequest(action, input, (previous, scope) => {
+        if (input.origin === 'dsh-extracted') {
+          const target = decisionTarget(input, scope, previous);
+          if (target.error) return target.error;
+          previous = target.row;
+          if (previous) input = { ...input, key: previous.key };
+        }
+        if (input.sessionId && input.evidence && ['story.progress', 'story.meeting'].includes(previous?.metadata?.relation)
+            && input.metadata?.relation !== previous.metadata.relation) return { precondition: true };
         const { key, text, kind, importance, origin = 'explicit', eventAt } = input;
-        if (origin === 'dsh-extracted' && (previous?.deleted || read(key, legacyScope)?.deleted)) return { key, revision: previous?.revision ?? read(key, legacyScope).revision, changed: false };
+        if (origin === 'dsh-extracted' && ((previous?.deleted && retraction(previous) !== 'evidence_retracted') || read(key, legacyScope)?.deleted)) return { key, revision: previous?.revision ?? read(key, legacyScope).revision, changed: false };
         if (scope.mode === 'legacy') return { precondition: true };
         if (input.expectedRevision !== undefined && input.expectedRevision !== (previous?.revision ?? 0)) return { precondition: true };
         const metadata = JSON.stringify(memoryMetadata(kind, input.metadata ?? (previous?.kind === kind ? previous.metadata : undefined)));
+        if (origin === 'dsh-extracted' || (input.evidence && input.sessionId)) {
+          const sources = Array.isArray(input.evidence) ? input.evidence : input.evidence ? [{ ...input.evidence, speaker: 'user' }] : [];
+          const utterance = readTurn.get(input.sessionId ?? null, input.turnId ?? null)?.user_text ?? input.reviewSource ?? sources.filter(s => s.speaker === 'user').map(s => s.quote).join('。');
+          const review = reviewNamedClaim(text, sources, utterance, previous?.text);
+          if (review === 'mismatch') return { objectMismatch: true };
+          if (review === 'review') {
+            const id = randomUUID();
+            const { reviewSource, ...candidate } = input;
+            const assertions = userAssertions(sources, utterance);
+            const titles = workTitles(text);
+            const canAutoReview = origin === 'dsh-extracted' && previous?.origin !== 'explicit' &&
+              Array.isArray(input.evidence) && sources.every(e => e.status === 'verified') && assertions.length > 0 &&
+              (!titles.length || (titles.length === 1 && assertions.some(line => workTitles(line).includes(titles[0])))) &&
+              (kind !== 'event' || scope.mode !== 'real' || input.metadata?.subject !== 'pair' || sources.some(e => e.speaker === 'assistant'));
+            db.prepare('INSERT INTO object_reviews VALUES(?,?,?,?)').run(id, scopeKey(scope), previous?.revision ?? 0,
+              JSON.stringify({ ...candidate, baseId: previous?.id ?? null, canAutoReview }));
+            return { key, revision: previous?.revision ?? 0, changed: false, pendingObjectReview: id, canAutoReview };
+          }
+        }
         if (origin === 'dsh-extracted') {
-          if (previous?.deleted || (previous && previous.event_at > eventAt)) return { key, revision: previous.revision, changed: false };
+          if (previous && previous.event_at > eventAt) return { key, revision: previous.revision, changed: false };
           if (previous?.origin === 'explicit') {
             if (previous.text !== text || previous.kind !== kind || JSON.stringify(previous.metadata) !== metadata) return makeConflict(input, previous, scope);
             if (input.evidence) evidenceFor(input, previous.storageKey, previous.revision, new Date().toISOString());
@@ -231,13 +404,48 @@ export function openStore(path) {
           if (input.evidence) evidenceFor(input, previous.storageKey, previous.revision, new Date().toISOString());
           return { key, revision: previous.revision, changed: false };
         }
-        return commitMemory({ ...input, scope }, previous);
+        return commitMemory({ ...input, scope }, previous, { action });
+      });
+    },
+    correctManual(input) {
+      return applyRequest('manual-correct', input, (current, scope) => {
+        if (!current || current.deleted || scope.mode === 'legacy') return { missing: true };
+        if (current.revision !== input.expectedRevision) return { precondition: true };
+        if (current.text === input.text) return { key: input.key, changed: false, revision: current.revision };
+        return commitMemory({ key: input.key, text: input.text, kind: current.kind, importance: current.importance,
+          metadata: current.metadata, eventAt: current.event_at, origin: 'explicit', scope }, current, { action: 'manual_correct' });
+      });
+    },
+    undoManual(input) {
+      return applyRequest('undo-manual', input, (current, scope) => {
+        if (!current || scope.mode === 'legacy') return { missing: true };
+        if (current.revision !== input.expectedRevision) return { precondition: true };
+        const version = undoableVersion(current);
+        if (!version) return { precondition: true };
+        if (version.action === 'manual_add') {
+          const now = new Date().toISOString(), revision = current.revision + 1;
+          db.prepare('UPDATE memories SET deleted=1,revision=?,updated_at=? WHERE key=?').run(revision, now, current.storageKey);
+          insertRevision.run(current.storageKey, revision, '', current.kind, current.importance, current.origin,
+            current.event_at, now, null, null, 1, 'manual_retracted', null, scopeKey(scope), current.context_json,
+            input.key, current.metadata_json);
+          removeKeywords.run(current.storageKey);
+          db.prepare("UPDATE memory_conflicts SET status='stale',resolved_at=? WHERE memory_key=? AND status='pending'").run(now, current.storageKey);
+          return { key: input.key, revision, changed: true };
+        }
+        const prior = versionAt.get(current.storageKey, version.revision - 1);
+        if (!prior || prior.deleted) return { precondition: true };
+        return commitMemory({ key: input.key, text: prior.text, kind: prior.kind, importance: prior.importance,
+          origin: prior.origin, metadata: JSON.parse(prior.metadata_json), eventAt: prior.event_at,
+          sessionId: prior.session_id, turnId: prior.turn_id, scope }, current, { action: 'manual_undo',
+          restoredFrom: prior.action === 'manual_undo' ? prior.restored_from : prior.revision,
+          evidence: readEvidence.all(current.storageKey, prior.revision) });
       });
     },
     forget(input) {
       return applyRequest('forget', input, (previous, scope) => {
         if (input.expectedRevision !== undefined && input.expectedRevision !== previous?.revision) return { precondition: true };
-        if (!previous || previous.deleted) return { key: input.key, changed: false };
+        const reviews = db.prepare("DELETE FROM object_reviews WHERE scope=? AND json_extract(candidate,'$.key')=?").run(scopeKey(scope),input.key);
+        if (!previous || (previous.deleted && !recoverable(previous))) return { key: input.key, changed: reviews.changes>0 };
         const now = new Date().toISOString(), revision = previous.revision + 1, key = previous.storageKey;
         db.prepare(`UPDATE memories SET deleted=1,text='',session_id=NULL,turn_id=NULL,updated_at=?,revision=? WHERE key=?`).run(now, revision, key);
         db.prepare("UPDATE memory_revisions SET text='',session_id=NULL,turn_id=NULL,deleted=1 WHERE memory_key=?").run(key);
@@ -251,7 +459,7 @@ export function openStore(path) {
     },
     restore(input) {
       return applyRequest('restore', input, (previous, scope) => {
-        if (!previous || previous.deleted || scope.mode === 'legacy') return { missing: true };
+        if (!previous || (previous.deleted && !recoverable(previous)) || scope.mode === 'legacy') return { missing: true };
         if (previous.revision !== input.expectedRevision) return { precondition: true };
         const old = hydrate(db.prepare('SELECT * FROM memory_revisions WHERE memory_key=? AND revision=?').get(previous.storageKey, input.revision));
         if (!old || old.deleted) return { missing: true };
@@ -270,6 +478,8 @@ export function openStore(path) {
         let result = { key: current.key, revision: current.revision, changed: false };
         if (input.resolution === 'accept') {
           const sources = JSON.parse(candidate.evidence_json);
+          const original = readTurn.get(candidate.session_id, candidate.turn_id)?.user_text ?? sources.filter(e => e.speaker === 'user').map(e => e.quote).join('。');
+          if (reviewNamedClaim(candidate.text, sources, original, current.text) !== 'ok') return { objectMismatch: true };
           result = commitMemory({ key: current.key, text: candidate.text, kind: candidate.kind,
             importance: candidate.importance, origin: 'explicit', eventAt: candidate.event_at,
             sessionId: candidate.session_id, turnId: candidate.turn_id, scope, metadata: JSON.parse(candidate.metadata_json),
@@ -306,25 +516,30 @@ export function openStore(path) {
       const where = conditions.join(' AND '), total = db.prepare(`SELECT count(*) AS n FROM memories m WHERE ${where}`).get(...args).n;
       const rows = db.prepare(`SELECT m.*,(SELECT count(*) FROM memory_conflicts c WHERE c.memory_key=m.key AND c.status='pending') AS pending_conflicts
         FROM memories m WHERE ${where} ORDER BY m.updated_at DESC,m.key LIMIT ? OFFSET ?`).all(...args, limit, offset);
-      return { items: rows.map(publicMemory), total, offset, nextOffset: offset + rows.length < total ? offset + rows.length : null };
+      return { items: rows.map(row => publicMemory(row.deleted ? { ...row, action: retraction(hydrate(row)) } : row)), total, offset, nextOffset: offset + rows.length < total ? offset + rows.length : null };
     },
     detail(key, { offset = 0, limit = 20, scope = realScope } = {}) {
       const current = read(key, scope);
       if (!current) return null;
       const versions = db.prepare('SELECT * FROM memory_revisions WHERE memory_key=? ORDER BY revision DESC LIMIT ? OFFSET ?').all(current.storageKey, limit, offset);
       const total = db.prepare('SELECT count(*) AS n FROM memory_revisions WHERE memory_key=?').get(current.storageKey).n;
-      return { current: publicMemory(current), versions: versions.map(row => ({ ...publicMemory(row), evidence: readEvidence.all(current.storageKey, row.revision).map(evidenceView) })),
+      return { manualUndo: undoableVersion(current)?.action ?? null, current: publicMemory(current.deleted ? { ...current, action: retraction(current) } : current), versions: versions.map(row => ({ ...publicMemory(row), evidence: readEvidence.all(current.storageKey, row.revision).map(evidenceView) })),
         conflicts: db.prepare('SELECT * FROM memory_conflicts WHERE memory_key=? ORDER BY recorded_at DESC,id LIMIT 50').all(current.storageKey).map(publicConflict),
         versionTotal: total, offset, nextOffset: offset + versions.length < total ? offset + versions.length : null,
         legacyHistoryIncomplete: Boolean(db.prepare("SELECT 1 FROM memory_revisions WHERE memory_key=? AND action='legacy' AND revision>1").get(current.storageKey)) };
+    },
+    revisionAction(key, revision, scope) {
+      const current = read(key, scope);
+      return current && lastAction.get(current.storageKey, revision)?.action;
     },
     evidence(row) {
       const current = read(row.key, row.scope);
       return current ? readEvidence.all(current.storageKey, row.revision).slice(0, 4).map(evidenceView) : [];
     },
-    stats(scope = realScope) { return { schemaVersion: migration.version,
+    stats(scope = realScope) { return { manualEdits: true, schemaVersion: migration.version,
       ...db.prepare('SELECT count(*) AS total,coalesce(sum(deleted=0),0) AS active,coalesce(sum(deleted=1),0) AS deleted FROM memories WHERE scope_key=?').get(scopeKey(scope)),
       unclassified: db.prepare("SELECT count(*) AS n FROM memories WHERE scope_key='legacy' AND deleted=0").get().n,
+      pendingObjectReviews: db.prepare('SELECT count(*) AS n FROM object_reviews WHERE scope=?').get(scopeKey(scope)).n,
       pendingConflicts: db.prepare("SELECT count(*) AS n FROM memory_conflicts WHERE status='pending' AND scope_key=?").get(scopeKey(scope)).n }; },
     recordRecall(trace) {
       const value = { ...trace, id: randomUUID(), createdAt: new Date().toISOString() };
@@ -334,7 +549,7 @@ export function openStore(path) {
     },
     traces: (scope = realScope) => db.prepare('SELECT data FROM recall_traces ORDER BY rowid DESC LIMIT 50').all().map(row => JSON.parse(row.data))
       .filter(trace => scopeKey(trace.scope ?? legacyScope) === scopeKey(scope)),
-    saveTurn({ sessionId, turnId, user, assistant, eventAt, userTruncated = false, assistantTruncated = false, scope = realScope }) {
+    saveTurn({ sessionId, turnId, user, assistant, eventAt, archive, userTruncated = false, assistantTruncated = false, scope = realScope }) {
       return transaction(() => {
         register(scope);
         const result = db.prepare(`INSERT OR IGNORE INTO turns
@@ -342,6 +557,7 @@ export function openStore(path) {
           .run(sessionId, turnId, user, assistant, eventAt || new Date().toISOString(), Number(userTruncated), Number(assistantTruncated), scopeKey(scope), JSON.stringify(scope));
         const saved = readTurn.get(sessionId, turnId);
         if (!result.changes && (saved.user_text !== user || saved.assistant_text !== assistant || saved.scope_key !== scopeKey(scope))) return { conflict: true };
+        volumes?.add(saved, archive);
         history.put(turnDocument(saved)); return { created: Boolean(result.changes) };
       });
     },
@@ -349,7 +565,7 @@ export function openStore(path) {
       return row && (!scope || row.scope_key === scopeKey(scope)) ? row : undefined; },
     uniqueWord(word, scope) {
       // No reindex of older stores. Two substring hits are already ambiguous.
-      const hits = db.prepare('SELECT * FROM memories WHERE scope_key=? AND deleted=0 AND instr(text,?)>0 LIMIT 2')
+      const hits = db.prepare('SELECT * FROM recallable_memories WHERE scope_key=? AND instr(text,?)>0 LIMIT 2')
         .all(scopeKey(scope), word);
       if (hits.length !== 1) return [];
       for (const part of chineseWords.segment(hits[0].text)) {
@@ -357,11 +573,48 @@ export function openStore(path) {
       }
       return [];
     },
-    keywords(queryTerms, scope = realScope, limit = 24) {
+    supersededQuote(sessionId, turnId, quote, scope) {
+      return Boolean(db.prepare(`SELECT 1 FROM memory_evidence e JOIN memories m ON m.key=e.memory_key
+        WHERE e.session_id=? AND e.turn_id=? AND e.speaker='user' AND e.status='verified'
+          AND m.scope_key=? AND e.revision<m.revision AND (m.deleted=0 OR EXISTS
+            (SELECT 1 FROM memory_revisions r WHERE r.memory_key=m.key AND r.revision=m.revision AND r.action='slot_superseded'))
+          AND (instr(e.quote,?)>0 OR instr(?,e.quote)>0) LIMIT 1`).get(sessionId, turnId, scopeKey(scope), quote, quote));
+    },
+    namedReferences(value, scope) {
+      return db.prepare(`SELECT * FROM recallable_memories WHERE scope_key=? AND instr(text,'《')>0
+        AND instr(text,?)>0 LIMIT 33`).all(scopeKey(scope), value).map(hydrate);
+    },
+    keywords(queryTerms, scope = realScope, limit = 24, revisedOnly = false) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 96) throw new Error('keyword limit must be 1–96');
       const query = ftsQuery(queryTerms);
-      return query ? db.prepare(`SELECT m.* FROM keywords k JOIN memories m ON m.key=k.memory_key
-        WHERE keywords MATCH ? AND m.deleted=0 AND m.scope_key=? ORDER BY bm25(keywords),m.updated_at DESC,m.key LIMIT ?`).all(query, scopeKey(scope), limit).map(hydrate) : [];
+      return query ? db.prepare(`SELECT m.* FROM keywords k JOIN recallable_memories m ON m.key=k.memory_key
+        WHERE keywords MATCH ? AND m.deleted=0 AND m.scope_key=? ${revisedOnly ? 'AND m.revision>1' : ''}
+        ORDER BY ${revisedOnly ? 'm.event_at DESC,' : ''}bm25(keywords),m.updated_at DESC,m.key LIMIT ?`).all(query, scopeKey(scope), limit).map(hydrate) : [];
+    },
+    storyMeetings(scope) {
+      return db.prepare(`SELECT * FROM recallable_memories WHERE scope_key=? AND kind='fact'
+        AND json_extract(metadata_json,'$.relation')='story.meeting'
+        ORDER BY event_at DESC, updated_at DESC, key LIMIT 2`).all(scopeKey(scope)).map(hydrate);
+    },
+    latestStoryProgress(scope) {
+      const sk = scopeKey(scope);
+      const progress = db.prepare(`SELECT * FROM recallable_memories WHERE scope_key=? AND kind='event'
+        AND json_extract(metadata_json,'$.relation')='story.progress'
+        ORDER BY event_at DESC, updated_at DESC, key LIMIT 1`).get(sk);
+      if (progress) return hydrate(progress);
+      if (db.prepare("SELECT 1 FROM memories WHERE scope_key=? AND json_extract(metadata_json,'$.relation')='story.progress' LIMIT 1").get(sk)) return;
+
+      // Build 59 had only event rows. Require a verified user witness to an
+      // action, and exclude plans and mixed location/checkpoint summaries.
+      const events = db.prepare(`SELECT m.*,e.quote AS witness FROM recallable_memories m JOIN memory_evidence e
+        ON e.memory_key=m.key AND e.revision=m.revision WHERE m.scope_key=? AND m.kind='event'
+        AND e.speaker='user' AND e.status='verified' AND json_extract(m.metadata_json,'$.relation') IS NULL
+        ORDER BY m.event_at DESC,m.updated_at DESC,m.key,e.id`).iterate(sk);
+      for (const row of events) {
+        if (!row.witness || /(?:也许|或许|假如|如果|可能|计划|打算|改约|集合点|集合地点|原约|[？?])/u.test(row.witness)
+          || !/(?:已经|已将|已把|了|完毕|一遍|一声|停在|写到)/u.test(row.witness)) continue;
+        return { ...hydrate(row), text: row.witness };
+      }
     },
     threads: (scope = realScope) => db.prepare("SELECT * FROM memories WHERE kind='open_thread' AND deleted=0 AND scope_key=? AND coalesce(json_extract(metadata_json,'$.status'),'confirmed')!='completed' ORDER BY importance DESC,event_at DESC,key LIMIT 3").all(scopeKey(scope)).map(hydrate),
     currentById(id, scope) { const row = byId.get(id); return row && (!scope || row.scope_key === scopeKey(scope)) ? hydrate(row) : null; },

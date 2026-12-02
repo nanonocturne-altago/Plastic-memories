@@ -8,3 +8,4 @@
 !dsh/*.mjs
 !dsh/package.json
 !dsh/cordis.patch.yml
+!dsh/HOST-COMPATIBILITY.md

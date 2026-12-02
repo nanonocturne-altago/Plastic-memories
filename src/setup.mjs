@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +26,10 @@ const assets = {
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'],
   '/pools.js': ['pools.js', 'text/javascript; charset=utf-8'],
+  '/ANSWERING.md': ['../dsh/ANSWERING.md', 'text/markdown; charset=utf-8'],
+  '/HOST-COMPATIBILITY.md': ['../dsh/HOST-COMPATIBILITY.md', 'text/markdown; charset=utf-8'],
+  '/layers.js': ['layers.js', 'text/javascript; charset=utf-8'],
+  '/project-pages.js': ['project-pages.js', 'text/javascript; charset=utf-8'],
   '/memories.js': ['memories.js', 'text/javascript; charset=utf-8'],
 };
 const bind = '127.0.0.1';
@@ -261,11 +265,16 @@ async function restore(req, res) {
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
+let restartEmbedding;
+export function manageEmbedding(callback) { restartEmbedding = callback; }
+
 export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, async (req, res) => {
   res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
-  const host = `${bind}:${server.address().port}`;
+  const address = server.address();
+  if (!address) return res.writeHead(503, { Connection: 'close' }).end();
+  const host = `${bind}:${address.port}`;
   if (req.headers.host !== host) return res.writeHead(403).end();
   if (req.method === 'GET' && req.url === '/api/resources') {
     const site = req.headers['sec-fetch-site'];
@@ -307,8 +316,18 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
             embedModel: env.FISH_MEMORY_EMBED_MODEL || '' };
         }
       }
-      return res.end(JSON.stringify({ state, embeddingDefaults, deployedEmbedding, windowsSystemCa,
-        deployedShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1', connection: await consoleConnection({ useInstalled: true }) }));
+      const port = env.FISH_MEMORY_PORT || '8787';
+      const deployment = { port, qdrantUrl: env.FISH_MEMORY_QDRANT_URL || '', qdrantKey: env.FISH_MEMORY_QDRANT_KEY || '' };
+      if (env.FISH_MEMORY_TOKEN && Number.isInteger(+port) && +port > 0 && +port <= 65535) {
+        deployment.connection = { serviceUrl: 'http://127.0.0.1:' + port, token: env.FISH_MEMORY_TOKEN };
+        for (const name of ['fish-memory.env', '.env']) {
+          const file = await stat(join(directory || projectDirectory, name)).catch(() => null);
+          if (file) { deployment.modifiedAt = file.mtimeMs; break; }
+        }
+      }
+      return res.end(JSON.stringify({ state, deployment, embeddingDefaults, deployedEmbedding, windowsSystemCa,
+        deployedShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1',
+        canRestartEmbedding: Boolean(restartEmbedding), portableWindows: process.platform === 'win32' && process.env.FISH_MEMORY_WINDOWS_PORTABLE === '1', connection: await consoleConnection({ useInstalled: true }) }));
     } catch (error) {
       return res.writeHead(400).end(JSON.stringify({ error: error.message || '无法保存记忆池设置。' }));
     }
@@ -319,15 +338,26 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
     try {
       const payload = await readObject(req, 12 * 1024);
       const config = await consoleConnection(payload);
-      const response = await fetch(serviceEndpoint(config, '/v1/pools'), {
-        method: payload.name === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      const operation = payload.operation;
+      if (operation !== undefined && !['removal-preview','remove','purpose'].includes(operation)) throw Error('无效的池操作');
+      const post = operation || payload.name !== undefined;
+      const response = await fetch(serviceEndpoint(config, '/v1/pools' + (operation ? '/' + operation : '')), {
+        method: post ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(operation ? 120000 : 8000),
         headers: { 'content-type': 'application/json', authorization: `Bearer ${config.token}` },
-        body: payload.name === undefined ? undefined : JSON.stringify({ name: payload.name }),
+        body: post ? JSON.stringify({ name: payload.name, purpose: payload.purpose, expectedPurpose: payload.expectedPurpose, storeId: payload.storeId,
+          ticket: payload.ticket, allowPending: payload.allowPending, recreate: payload.recreate }) : undefined,
       });
       return res.writeHead(response.status).end(await response.text());
     } catch {
       return res.writeHead(502).end(JSON.stringify({ error: '无法读取记忆池。请检查记忆服务的运行状态、地址和令牌。' }));
     }
+  }
+  if (req.method === 'POST' && req.url === '/api/restart-embedding') {
+    if (req.headers.origin !== 'http://' + host) return res.writeHead(403).end();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (!restartEmbedding) return res.writeHead(409).end(JSON.stringify({ error: '此控制台未管理记忆服务进程。' }));
+    try { return res.end(JSON.stringify(await restartEmbedding(await readObject(req, 16 * 1024)))); }
+    catch (error) { return res.writeHead(400).end(JSON.stringify({ error: error.message })); }
   }
   if (req.method === 'POST' && req.url === '/api/local-llama') {
     if (req.headers.origin !== `http://${host}`) return res.writeHead(403).end();

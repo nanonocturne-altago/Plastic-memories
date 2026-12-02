@@ -1,8 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { unbindRemovedPool } from './console-state.mjs';
+import { erasePool, PoolRemovalError, removalInventory, storageSignature } from './pool-removal.mjs';
 import { createHealthOverview } from './health.mjs';
 import { createHistoryService } from './history.mjs';
+import { readStageSessions } from './stage-sessions.mjs';
 import { openStore } from './store.mjs';
 import { createIdentitySampler } from './embedding-identity.mjs';
 import { createVectorIndex } from './vector.mjs';
@@ -12,73 +15,144 @@ export const validPoolRegistry = value => value?.version === 1 && Array.isArray(
   && value.pools.every(validPoolName) && new Set(value.pools).size === value.pools.length;
 
 export async function openMemoryPools(config) {
+  const recall = { embeddingEndpointId: config.embedUrl ? createHash('sha256').update(config.embedUrl).digest('hex') : null,
+    reranker: config.rerankUrl ? { model: config.rerankModel, protocol: config.rerankProtocol } : null };
   const registry = join(config.dataDir, 'memory-pools.json');
-  let records;
+  let records, rootPool, pendingRemoval;
+  let removed = new Set();
   try {
     const saved = JSON.parse(await readFile(registry, 'utf8'));
     if (!validPoolRegistry(saved)) {
       throw new Error('记忆池目录格式无效，请从备份恢复 memory-pools.json');
     }
     records = saved.pools;
+    rootPool = Object.hasOwn(saved, 'rootPool') ? saved.rootPool : records[0];
+    removed = new Set(saved.removed || []);
+    pendingRemoval = saved.pendingRemoval;
+    if ((rootPool !== null && rootPool !== records[0]) || [...removed].some(n => !validPoolName(n) || records.includes(n))
+        || pendingRemoval && (!removed.has(pendingRemoval.name) || !Array.isArray(pendingRemoval.collections)
+          || !Array.isArray(pendingRemoval.files) || !Array.isArray(pendingRemoval.migrations)
+          || typeof pendingRemoval.root !== 'boolean' || pendingRemoval.root && rootPool !== null
+          || typeof pendingRemoval.storeId !== 'string')) {
+      throw new Error('记忆池删除记录无效，请核对登记文件。');
+    }
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     records = [config.companion];
+    rootPool = records[0];
   }
   const pools = new Map();
   const sampleEmbedding = createIdentitySampler(config);
-  const primaryName = records[0];
+  const primary = () => pools.keys().next().value;
   let saving = Promise.resolve();
 
+  const titles = new Map((await readStageSessions().catch(() => [])).filter(s => s.title && s.sessionId).map(s => [s.sessionId,s.title]));
   async function open(name) {
-    const primary = name === primaryName;
+    const primary = name === rootPool;
     const dataDir = primary ? config.dataDir : join(config.dataDir, 'pools', name);
     const poolConfig = { ...config, companion: name, dataDir,
       archiveDir: primary ? config.archiveDir : join(dataDir, 'archive') };
     await mkdir(poolConfig.archiveDir, { recursive: true });
-    const store = openStore(join(dataDir, 'fish-memory.sqlite'));
+    const store = openStore(join(dataDir, 'fish-memory.sqlite'), { archiveDir: poolConfig.archiveDir, titles });
+    try { store.volumes.flush(); } catch { console.warn('[fish-memory] 会话归档待重试'); }
     const history = createHistoryService(poolConfig, store);
     const index = createVectorIndex(poolConfig, store, history, sampleEmbedding);
     return { config: poolConfig, store, index, health: createHealthOverview(poolConfig, index),
       history };
   }
 
-  async function persist(names) {
+  async function persist(names, metadata = {}) {
     const temporary = join(config.dataDir, `.memory-pools-${randomUUID()}.tmp`);
     try {
-      await writeFile(temporary, JSON.stringify({ version: 1, pools: names }, null, 2) + '\n',
+      await writeFile(temporary, JSON.stringify({ version: 1, pools: names, rootPool, removed: [...removed], pendingRemoval, ...metadata }, null, 2) + '\n',
         { flag: 'wx', mode: 0o600, flush: true });
       await rename(temporary, registry);
     } finally { await rm(temporary, { force: true }); }
   }
 
-  async function add(name) {
+  async function add(name, purpose = '') {
     if (!validPoolName(name)) throw new Error('记忆池名称需要 1–32 个小写字母、数字、下划线或连字符');
-    if (pools.has(name)) return pools.get(name);
+    if (pools.has(name)) {
+      const pool = pools.get(name);
+      if (purpose && pool.store.purpose !== purpose) throw new PoolRemovalError('已有同名池，请选中该池后编辑用途。');
+      return pool;
+    }
+    if (pendingRemoval?.name === name) throw new PoolRemovalError('此池仍在清理，请重启服务完成清理。');
     const pool = await open(name);
-    try { await persist([...pools.keys(), name]); }
-    catch (error) { await pool.index.close(); pool.store.close(); throw error; }
+    try {
+      if (purpose) pool.store.setPurpose(purpose);
+      await persist([...pools.keys(), name], { removed: [...removed].filter(n => n !== name) });
+    } catch (error) { await pool.index.close(); pool.store.close(); throw error; }
+    removed.delete(name);
     pools.set(name, pool);
     return pool;
   }
 
   try {
     for (const name of records) pools.set(name, await open(name));
+    if (pendingRemoval) {
+      try { await finishRemoval(); }
+      catch { console.error('[fish-memory] 记忆池仍有待清理数据，请核对存储连接并重启。'); }
+    }
     await persist([...pools.keys()]);
-    for (const name of config.pools) await add(name);
+    for (const name of config.pools) if (!removed.has(name)) await add(name);
   } catch (error) {
     for (const pool of pools.values()) { await pool.index.close(); pool.store.close(); }
     throw error;
   }
+  async function finishRemoval() {
+    await unbindRemovedPool(config.configDir, pendingRemoval.name, primary());
+    await erasePool(config, pendingRemoval);
+    await persist([...pools.keys()], { pendingRemoval: undefined });
+    pendingRemoval = undefined;
+  }
+
   return {
-    primaryName,
-    get: name => pools.get(name || primaryName),
+    get primaryName() { return primary(); },
+    get legacyPool() { return rootPool; },
+    get removed() { return [...removed]; },
+    get pendingRemoval() { return pendingRemoval?.name; },
+    get: name => pools.get(name || primary()),
+    inventory: name => removalInventory(config, pools.get(name), name === rootPool),
+    async remove(name, pendingOnly, validate) {
+      const task = saving.then(async () => {
+        const pool = pools.get(name);
+        if (pendingOnly && (pool || pendingRemoval)) throw new PoolRemovalError('目标池已变化，请重新查看。');
+        if (pendingOnly) {
+          await validate(null, null);
+          await unbindRemovedPool(config.configDir, name, primary());
+          await persist([...pools.keys()], { removed: [...removed, name] });
+          removed.add(name);
+          return;
+        }
+        if (!pool || pools.size < 2 || pendingRemoval) throw new PoolRemovalError('删除范围已变化或尚有清理任务，请重新查看。');
+        await pool.index.whilePaused(async () => {
+          const inventory = await removalInventory(config, pool, name === rootPool);
+          await validate(pool, inventory);
+          const item = { name, storeId: pool.store.id, root: name === rootPool, storage: storageSignature(config),
+            archive: inventory.archive, collections: inventory.collections, files: inventory.files, migrations: inventory.migrations };
+          const remaining = [...pools.keys()].filter(n => n !== name);
+          const nextRoot = item.root ? null : rootPool;
+          await persist(remaining, { rootPool: nextRoot, removed: [...removed, name], pendingRemoval: item });
+          pools.delete(name);
+          removed.add(name);
+          pendingRemoval = item;
+          rootPool = nextRoot;
+          await pool.index.close();
+          pool.store.close();
+          await finishRemoval();
+        });
+      });
+      saving = task.catch(() => {});
+      return task;
+    },
     all: () => [...pools.values()],
     settled: () => saving,
     list: () => [...pools].map(([name, { store, index }]) => ({
-      name, storeId: store.id, vector: index.status(), archiveIndex: index.archiveStatus(),
+      name, storeId: store.id, purpose: store.purpose, recall, vector: index.status(), archiveIndex: index.archiveStatus(),
     })),
-    add(name) {
-      const task = saving.then(() => add(name));
+    add(name, purpose) {
+      const task = saving.then(() => add(name, purpose));
       saving = task.catch(() => {});
       return task;
     },

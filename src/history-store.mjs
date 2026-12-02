@@ -69,7 +69,8 @@ export function createHistoryStore(db) {
     coverage(scope = realScope) {
       return db.prepare(`SELECT count(*) AS documents,
         coalesce(sum(kind='turn'),0) AS turns, coalesce(sum(kind='archive'),0) AS archives,
-        coalesce(sum(truncated),0) AS truncated, min(date) AS earliest, max(date) AS latest
+        coalesce(sum(truncated),0) AS truncated, min(date) AS earliest, max(date) AS latest,
+        max(CASE WHEN kind='archive' THEN date END) AS latestArchiveDate
         FROM history_documents WHERE scope_key=?`).get(scopeKey(scope));
     },
     search(query, { date = null, kind = null, limit = 10, scope = realScope, after } = {}) {

@@ -73,5 +73,5 @@ test('已过期候选不能覆盖新修订，拒绝候选保留原文，所有�
   assert.equal((await call('/v1/memories?query=' + encodeURIComponent("%' OR 1=1--"))).body.total, 0);
   assert.equal((await call('/v1/memories?offset=-1')).status, 400);
   assert.equal((await call('/v1/restore', { requestId: 'invalid', key: 'fact.city', revision: 1 })).status, 400);
-  assert.equal((await call('/v1/status')).body.schemaVersion, 3);
+  assert.equal((await call('/v1/status')).body.schemaVersion, 4);
 });

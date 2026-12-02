@@ -9,7 +9,7 @@ import { parseEnv } from 'node:util';
 import yauzl from 'yauzl';
 import { BackupError, backupCategories } from './backup.mjs';
 import { loadConfig } from './config.mjs';
-import { validPoolName } from './pools.mjs';
+import { validPoolName, validPoolRegistry } from './pools.mjs';
 
 const manifestName = 'backup-manifest.json';
 const dshPath = '.dsh/fish-buddy-memory.json';
@@ -99,12 +99,14 @@ async function checkPools(staging, manifest, members, signal) {
     throw new BackupError('备份的记忆池清单无效。');
   }
   const registry = JSON.parse(await readFile(join(staging, 'data', 'memory-pools.json'), 'utf8'));
-  if (registry?.version !== 1 || !Array.isArray(registry.pools) || registry.pools.length !== pools.length) {
+  if (!validPoolRegistry(registry) || registry.pendingRemoval || registry.pools.length !== pools.length
+      || (registry.rootPool != null && registry.rootPool !== registry.pools[0])) {
     throw new BackupError('备份的记忆池登记文件不完整。');
   }
   for (const [i, pool] of pools.entries()) {
     signal.throwIfAborted();
-    const data = i === 0 ? 'data' : 'data/pools/' + pool?.name;
+    const root = Object.hasOwn(registry, 'rootPool') ? registry.rootPool : registry.pools[0];
+    const data = pool.name === root ? 'data' : 'data/pools/' + pool?.name;
     const member = data + '/fish-memory.sqlite';
     if (!validPoolName(pool?.name) || pool.name !== registry.pools[i] || typeof pool.storeId !== 'string'
         || pool.data !== data || !members.has(member)) {

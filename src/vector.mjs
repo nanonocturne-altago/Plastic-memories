@@ -30,6 +30,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
   const pendingAtStart = identity.awaitingGeneration;
   function collectionNames(generation) {
     const parts = [store.id, config.embedUrl, config.embedModel, config.dimensions];
+    if (config.embedGgufSha256) parts.push('gguf-sha256-v1');
     if (generation) parts.push(generation);
     const vectorSignature = hash(parts);
     const prefix = `fish_buddy_${config.companion}_${vectorSignature.slice(0, 16)}`;
@@ -109,14 +110,22 @@ export function createVectorIndex(config, store, history, sample = createIdentit
   }
 
   async function initialize() {
-    if (pendingAtStart) { await checkIdentity(); ensureCompatible(); }
+    if (pendingAtStart) {
+      await checkIdentity();
+      ensureCompatible();
+      if (identity.status().state !== 'matched') throw Error('新嵌入模型等待指纹复核。');
+    }
     const { info, created } = await openCollection(names.collectionUrl);
     profile = store.useIndex(names.signature, created || info.points_count === 0, configured, hadIndexedContent);
     ready = true;
   }
 
   async function checkArchiveCollection(signal) {
-    if (pendingAtStart) { await checkIdentity(); ensureCompatible(); }
+    if (pendingAtStart) {
+      await checkIdentity();
+      ensureCompatible();
+      if (identity.status().state !== 'matched') throw Error('新嵌入模型等待指纹复核。');
+    }
     const { info, created } = await openCollection(names.archiveUrl, signal);
     if (created) store.history.resetArchiveIndex();
     else if (info.points_count === 0) {
@@ -228,6 +237,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
         throw new Error('Embedding vector dimensions or values mismatch');
       }
       ensureCompatible();
+      if (identity.status().state !== 'matched') throw Error('嵌入指纹等待复核。');
       lastEmbedding = true;
       return vector;
     } catch (err) {
@@ -238,9 +248,9 @@ export function createVectorIndex(config, store, history, sample = createIdentit
 
   async function synchronize() {
     try {
-      if (!ready) await initialize();
       await checkIdentity();
       ensureCompatible();
+      if (!ready) await initialize();
       for (const row of store.pending()) {
         if (stopping || paused) return;
         if (row.deleted) {
@@ -294,6 +304,9 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     if (!ready && !archive) return { warm: null, archive: null };
     const signal = AbortSignal.timeout(config.vectorTimeout);
     let vector;
+    // An external identity check can take two rounds. Keep chat within its recall timeout.
+    void checkIdentity();
+    if (identity.settled()) return { warm: null, archive: null };
     try { vector = await embed(query, signal); }
     catch { return { warm: null, archive: null }; }
     // A longer quote mixes relevant words with surrounding turns.
@@ -314,7 +327,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
       const indexed = profile?.from ?? (store.hasIndexedContent() || (!ready && hadIndexedContent)
         ? profile?.active ?? (store.indexFingerprint() === names.signature ? configured : {}) : null);
       return { state, collection: enabled ? names.collection : null, pending: store.pendingCount(),
-        embedding: { indexed, configured, observedDimensions, fingerprint: enabled ? identity.status() : null, rebuilding: Boolean(profile?.from && enabled) } };
+        embedding: { indexed, configured, observedDimensions, ...(config.embedRebuildId ? { rebuildId: config.embedRebuildId } : {}), fingerprint: enabled ? identity.status() : null, rebuilding: Boolean(profile?.from && enabled) } };
     },
     lastEmbedding: () => lastEmbedding,
     async checkQdrant() {

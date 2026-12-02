@@ -2,8 +2,12 @@
 // headers or an arbitrary HTTP method to the local bridge.
 import { normalizeScope } from '../dsh/scope.mjs';
 const operations = {
+  project: ['POST','/v1/project-page',['action','title','epoch','revision','policy','route','sections','draftId','sectionId','restoreRevision']],
+  objectReview: ['POST','/v1/object-review',['id','text','discard']],
   checkEmbedding: ['POST', '/v1/embedding-check', []],
   contexts: ['GET', '/v1/contexts', []],
+  layers: ['GET', '/v1/layers', ['view']],
+  status: ['GET', '/v1/status', []],
   stats: ['GET', '/v1/stats', []],
   list: ['GET', '/v1/memories', ['query', 'kind', 'status', 'offset', 'limit']],
   detail: ['GET', '/v1/memory', ['key', 'offset', 'limit']],
@@ -11,6 +15,7 @@ const operations = {
   recall: ['POST', '/v1/context', ['query']],
   history: ['POST', '/v1/history/search', ['query', 'date', 'kind', 'limit', 'cursor']],
   expand: ['POST', '/v1/history/expand', ['documentId', 'offset', 'maxChars']],
+  manual: ['POST', '/v1/manual-memory', ['action', 'requestId', 'key', 'text', 'kind', 'expectedRevision']],
   remember: ['POST', '/v1/remember', ['requestId', 'key', 'text', 'kind', 'importance', 'expectedRevision', 'metadata']],
   classify: ['POST', '/v1/classify', ['requestId', 'key', 'expectedRevision', 'targetScope']],
   restore: ['POST', '/v1/restore', ['requestId', 'key', 'revision', 'expectedRevision']],

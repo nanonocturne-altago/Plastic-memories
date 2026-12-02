@@ -1,10 +1,78 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHistoryStore, turnDocument } from './history-store.mjs';
+import { projectProperty, userAssertions } from '../dsh/memory-contract.mjs';
 
-export const schemaVersion = 3;
+export const schemaVersion = 4;
+
+export function factSlot(text, kind) {
+  const property = kind === 'fact' && projectProperty(text);
+  return property ? createHash('sha256').update(JSON.stringify(property)).digest('hex') : null;
+}
+
+// Only retire an old automatic value when a later, grounded decision explicitly
+// withdraws that very value. Other collisions remain editable in the console.
+function retireSupersededAliases(db) {
+  const pairs = db.prepare(`SELECT scope_key,fact_slot FROM memories WHERE deleted=0 AND fact_slot IS NOT NULL
+    GROUP BY scope_key,fact_slot HAVING count(*)=2`).all();
+  const rows = db.prepare(`SELECT m.*,r.action FROM memories m JOIN memory_revisions r
+    ON r.memory_key=m.key AND r.revision=m.revision WHERE m.scope_key=? AND m.fact_slot=? AND m.deleted=0
+    ORDER BY m.event_at,m.key`);
+  const verified = db.prepare("SELECT speaker,quote FROM memory_evidence WHERE memory_key=? AND revision=? AND status='verified' AND speaker='user'");
+  const turns = db.prepare('SELECT * FROM turns WHERE scope_key=? AND instr(user_text,?)>0');
+  const receipt = db.prepare('SELECT response FROM requests WHERE id=?');
+  function sourceOf(row) {
+    if (row.action !== 'object_review') return { at: row.event_at, lines: userAssertions(verified.all(row.key,row.revision)) };
+    // v3 review timestamps record the review, which could process a backlog in
+    // reverse. Recover the source turn only with its original DSH write receipt.
+    const title = '《' + projectProperty(row.text).title + '》';
+    const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+    let source;
+    for (const turn of turns.iterate(row.scope_key,title)) {
+      const id = hash(['extract',turn.session_id,String(turn.turn_id),JSON.parse(turn.context_json),row.logical_key]);
+      const saved = receipt.get(row.scope_key === 'real' ? id : hash([row.scope_key,id]));
+      if (!saved) continue;
+      const result = JSON.parse(saved.response);
+      if (!result.pendingObjectReview || result.key !== row.logical_key) continue;
+      if (source) return null;
+      source = { at: turn.event_at, lines: userAssertions([{ speaker:'user', quote:turn.user_text }]) };
+    }
+    return source;
+  }
+  const rev = db.prepare(`INSERT INTO memory_revisions(memory_key,revision,text,kind,importance,origin,event_at,recorded_at,session_id,turn_id,
+    deleted,action,scope_key,context_json,logical_key,metadata_json)
+    SELECT key,revision,text,kind,importance,origin,event_at,updated_at,session_id,turn_id,1,'slot_superseded',
+    scope_key,context_json,logical_key,metadata_json FROM memories WHERE key=?`);
+  for (const pair of pairs) {
+    const decisions = rows.all(pair.scope_key, pair.fact_slot).map(row => ({ row, source:sourceOf(row) }));
+    if (decisions.length !== 2 || decisions.some(d => !d.source)) continue;
+    decisions.sort((a,b) => a.source.at.localeCompare(b.source.at));
+    const [{row:old,source:earlier},{row:current,source:later}] = decisions;
+    if (earlier.at === later.at || (old.origin !== 'dsh-extracted' && old.action !== 'object_review')) continue;
+    if (/撤回|作废|不再用|待定|未定|改为|改回|恢复/u.test(old.text)) continue;
+    const values = [...old.text.matchAll(/[「“]([^」”]+)[」”]|([零〇一二两三四五六七八九十百千万\d]+[册本])/gu)].map(m => m[1] || m[2]);
+    if (values.length !== 1) continue;
+    const title = projectProperty(old.text).title;
+    const prior = values[0];
+    const withdrawn = line => line.split(/[，,。；;]/u).some(clause => {
+      const at = clause.indexOf(prior);
+      if (at < 0 || (at > 0 && /[零〇一二两三四五六七八九十百千万\d]/u.test(prior[0]) &&
+          /[零〇一二两三四五六七八九十百千万\d]/u.test(clause[at-1]))) return false;
+      if (/(?:没有|尚未|不再|并未|并非|未曾|不应|不要)(?:被|将)?撤回|重新启用|恢复使用|改回/u.test(line)) return false;
+      return /(?:撤回|弃用|取消)(?:了|原定|旧的?|的|封面|署名|落款|「|“)*$/u.test(clause.slice(0,at).replaceAll('《' + title + '》',''))
+        || /^[」”]?(?:已|已经)?(?:撤回|作废|取消|弃用)/u.test(clause.slice(at + prior.length));
+    });
+    if (!earlier.lines.some(line => line.includes('《' + title + '》') && line.includes(prior)) ||
+        !withdrawn(current.text) || !later.lines.some(line => line.includes('《' + title + '》') && withdrawn(line))) continue;
+    const now = new Date().toISOString();
+    db.prepare('UPDATE memories SET deleted=1,revision=revision+1,updated_at=?,fact_slot=NULL WHERE key=?').run(now,old.key);
+    rev.run(old.key);
+    db.prepare('DELETE FROM keywords WHERE memory_key=?').run(old.key);
+    db.prepare("UPDATE memory_conflicts SET status='stale',resolved_at=? WHERE memory_key=? AND status='pending'").run(now,old.key);
+  }
+}
 
 export function migrateStore(db, path) {
   const from = db.prepare('PRAGMA user_version').get().user_version;
@@ -55,6 +123,7 @@ export function migrateStore(db, path) {
         id TEXT PRIMARY KEY, memory_key TEXT NOT NULL, revision INTEGER NOT NULL,
         quote TEXT, status TEXT NOT NULL, session_id TEXT, turn_id TEXT, recorded_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS evidence_memory ON memory_evidence(memory_key,revision);
+      CREATE INDEX IF NOT EXISTS evidence_turn ON memory_evidence(session_id,turn_id);
       CREATE TABLE IF NOT EXISTS memory_conflicts(
         id TEXT PRIMARY KEY, memory_key TEXT NOT NULL, base_revision INTEGER NOT NULL,
         text TEXT NOT NULL, kind TEXT NOT NULL, importance REAL NOT NULL, origin TEXT NOT NULL,
@@ -110,6 +179,23 @@ export function migrateStore(db, path) {
       const history = createHistoryStore(db);
       for (const turn of db.prepare('SELECT * FROM turns').iterate()) history.put(turnDocument(turn));
     }
+    add('memories', 'fact_slot', 'TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS project_fact_slot ON memories(scope_key,fact_slot,deleted) WHERE fact_slot IS NOT NULL');
+    if (from < 4) {
+      const update = db.prepare('UPDATE memories SET fact_slot=? WHERE key=?');
+      for (const row of db.prepare("SELECT key,text FROM memories WHERE kind='fact' AND deleted=0").all()) {
+        const slot = factSlot(row.text, 'fact');
+        if (slot) update.run(slot, row.key);
+      }
+      retireSupersededAliases(db);
+    }
+    db.exec(`CREATE VIEW IF NOT EXISTS recallable_memories AS SELECT m.* FROM memories m WHERE m.deleted=0 AND
+      (m.fact_slot IS NULL OR NOT EXISTS (SELECT 1 FROM memories peer WHERE peer.scope_key=m.scope_key AND
+        peer.fact_slot=m.fact_slot AND peer.deleted=0 AND peer.key<>m.key)
+        OR (m.origin='explicit' AND EXISTS (SELECT 1 FROM memory_revisions r WHERE r.memory_key=m.key
+          AND r.revision=m.revision AND r.action='remember') AND NOT EXISTS (SELECT 1 FROM memories peer
+          WHERE peer.scope_key=m.scope_key AND peer.fact_slot=m.fact_slot AND peer.deleted=0 AND peer.key<>m.key
+            AND peer.event_at>=m.event_at)))`);
     if (backup) db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('migration_backup', backup);
     if (from < schemaVersion) db.exec(`PRAGMA user_version=${schemaVersion}`);
     db.exec('COMMIT');

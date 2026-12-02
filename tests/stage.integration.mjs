@@ -39,7 +39,8 @@ const provider = createServer(async (req, res) => {
       return res.end(JSON.stringify({ data: [{ embedding: vector }] }));
     }
     if (!req.url.endsWith('/messages')) return res.writeHead(404).end('unexpected');
-    const auxiliary = JSON.stringify(body.system || '').includes('长期记忆提取器');
+    const review = JSON.stringify(body.system || '').includes('写前核对员');
+    const auxiliary = review || JSON.stringify(body.system || '').includes('长期记忆提取器');
     capture.push({ mode, route: req.url, body, auxiliary });
     const message = { type: 'message', id: 'msg_stage_' + ++msgId, role: 'assistant',
       model: body.model, content: [], stop_reason: null, stop_sequence: null,
@@ -59,7 +60,7 @@ const provider = createServer(async (req, res) => {
         partial_json: JSON.stringify(input) } });
     } else {
       event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-      const text = !auxiliary ? (mode === 'roleplay' ? 'ACP 测试固定回复：我把蓝色披风披在你肩上。' : 'ACP 测试固定回复') : JSON.stringify({
+      const text = review ? JSON.stringify({ approved: JSON.parse(body.messages[0].content[0].text).candidates.map((_, i) => i), progress: null, meeting: null }) : !auxiliary ? (mode === 'roleplay' ? 'ACP 测试固定回复：我把蓝色披风披在你肩上。' : 'ACP 测试固定回复') : JSON.stringify({
         memory: mode === 'roleplay' ? [{ key: 'event.cloak', text: '助手把蓝色披风披在用户角色肩上', kind: 'event', evidence: [{ speaker: 'assistant', quote: '我把蓝色披风披在你肩上' }] }]
           : mode === 'conflict' ? [{ key: 'food.yogurt', text: '用户现在更喜欢蓝莓酸奶', kind: 'preference', evidence: '现在更喜欢蓝莓酸奶' }]
           : JSON.stringify(body.messages).includes('我养了一只名叫海苔的黑猫') ? [
@@ -163,13 +164,17 @@ try {
   const id = initial.id;
   assert.match(id, /^(?:session-)?[0-9a-f-]{36}$/);
   await app.close();
-  await serviceConfig([id]);
+  // A legacy export may mention a story even though this new session never selected one.
+  await writeFile(config, JSON.stringify({ serviceUrl: memory, token: fakeToken, sessionIds: [id],
+    sessionContexts: { [id]: { mode: 'roleplay', worldId: 'legacy', timelineId: 'unused' } },
+    captureTurns: true, allowHistoryRead: true }));
   app = stage();
   const session = await app.openSession(id);
   assert.equal(session.id, id);
   mode = 'write';
   await reply(session, '帮我记住我喜欢草莓酸奶。');
   const writes = capture.filter(v => v.mode === 'write' && !v.auxiliary);
+  assert(writes.every(({ body }) => !Object.hasOwn(body, 'dsh_session_log')), '绑定会话不可附送跨范围的 DSH 会话日志');
   assert(writes[0]?.body.tools?.some(v => v.name === 'fish_remember'));
   assert.match(JSON.stringify(writes[1]?.body.messages || ''), /已保存 food.yogurt/);
   assert.equal((await query('/v1/context', { query: '草莓酸奶' })).payload.memories[0]?.text, '我喜欢草莓酸奶');
@@ -257,8 +262,10 @@ try {
   assert.equal(selected.names.worldName, '云港');
   assert.equal(selected.scope.timelineId, 'main');
   assert.equal(selected.pending, true);
+  assert.equal(selected.pool, 'fish');
+  assert.deepEqual(selected.appliedScope, { mode: 'real' });
   mode = 'card-a';
-  await reply(continued, '这里有石榴钟，给我一句短回答。');
+  await reply(continued, '/real\n这里有石榴钟，给我一句短回答。');
   const cardA = capture.find(value => value.mode === 'card-a' && !value.auxiliary).body;
   const aMessages = JSON.stringify(cardA.messages);
   const aAll = JSON.stringify(cardA);
@@ -289,6 +296,35 @@ try {
   const unbound = capture.find(v => v.mode === 'unbound' && !v.auxiliary).body;
   assert(!unbound.tools?.some(v => v.name.startsWith('fish_')));
   assert.doesNotMatch(JSON.stringify(unbound.messages), /我喜欢草莓酸奶|ACP fixture/);
+
+  // Reopen the same bound chat after changing its original-text permission.
+  await app.close();
+  await writeFile(config, JSON.stringify({ serviceUrl: memory, token: fakeToken, sessionIds: [id],
+    captureTurns: true, allowHistoryRead: false, extraction: { enabled: false } }));
+  app = stage();
+  const pageChat = await app.openSession(id);
+  const title = '秋篆';
+  const pageRequest = (action, attrs) => query('/v1/project-page', { action, title, ...attrs });
+  await query('/v1/remember', { key: 'cover.art', requestId: 'cover-first', text: '《秋篆》的封面采用木刻。' });
+  const authorized = (await pageRequest('authorize', { revision: 0, epoch: 0, policy: 'manual' })).payload;
+  const published = await pageRequest('save', { revision: 0, epoch: authorized.epoch,
+    sections: [{ id: 'overview', text: '核准标记玉铃四十七', refs: [{ key: 'cover.art', revision: 1 }], locked: false }] });
+  assert.equal(published.status, 200);
+  mode = 'l3-effective';
+  await reply(pageChat, '帮我总结《秋篆》的认识页。');
+  const effective = capture.find(c => c.mode === mode && !c.auxiliary).body;
+  assert.match(JSON.stringify(effective.messages), /核准标记玉铃四十七/);
+  assert.equal(effective.tools?.length ?? 0, 0);
+  const live = (await query('/v1/layers?view=permissions')).payload.sessions.find(s => s.id === id);
+  assert.deepEqual(live.historyPermissions, { captureTurns: true, allowHistoryRead: false });
+  await query('/v1/remember', { key: 'cover.art', expectedRevision: 1, requestId: 'cover-correction', text: '《秋篆》的封面改为铜版。' });
+  mode = 'l3-stale';
+  await reply(pageChat, '再总结一次《秋篆》的认识页。');
+  const stale = capture.find(c => c.mode === mode && !c.auxiliary).body;
+  assert.doesNotMatch(JSON.stringify(stale), /核准标记玉铃四十七/);
+  assert.equal(stale.tools?.length ?? 0, 0);
+  await serviceConfig([id]);
+  console.log('PASS L3 运行权限与工具一致；关闭原文时生效段落进入模型，来源更正后从下一轮模型请求移除');
 
   if (qdrant) {
     const installed = pathToFileURL(join(profile, 'node_modules', 'dsh-fish-buddy-memory', 'provider.mjs'));

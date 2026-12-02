@@ -116,6 +116,7 @@ export function createHealthOverview(config, index, now = Date.now) {
       const expired = last && !last.closed && time - last.at >= reportLifetime;
       return { id, pool: config.companion, online: Boolean(live),
         state: live?.binding ?? (expired ? 'expired' : 'idle'),
+        ...(live?.binding === 'ready' && live.historyPermissions ? { historyPermissions: live.historyPermissions } : {}),
         extraction: live?.extraction ?? null, lastHeartbeatAt: stamp === undefined ? null : new Date(stamp).toISOString(),
         lastError: last?.error ?? null, lastChatInterruption: last?.chat ?? null };
     });

@@ -13,6 +13,12 @@ enum PoolSettings {
               let sessions = state["sessions"] as? [[String: Any]] else {
             throw DeploymentFailure(message: "记忆池配置格式无效，请重新打开控制台后重试。")
         }
+        if let raw = state["pendingPoolPurposes"] {
+            guard let drafts = raw as? [String: String], drafts.allSatisfy({ pools.contains($0.key)
+                && $0.value.utf16.count <= 200 && $0.value.range(of: #"[\p{Cc}\x{2028}\x{2029}]"#, options: .regularExpression) == nil }) else {
+                throw DeploymentFailure(message: "待同步的池用途格式无效。")
+            }
+        }
         var ids = Set<String>()
         for entry in sessions {
             guard let id = entry["sessionId"] as? String,
@@ -64,7 +70,8 @@ enum PoolSettings {
                   !known.isEmpty, known.allSatisfy(validName), Set(known).count == known.count else {
                 throw DeploymentFailure(message: "记忆池目录格式无效。")
             }
-            pools = known + pools
+            let removed = Set(value["removed"] as? [String] ?? [])
+            pools = known + pools.filter { !removed.contains($0) }
         }
         var seen = Set<String>()
         pools = pools.filter { seen.insert($0).inserted }
@@ -88,6 +95,13 @@ enum PoolSettings {
         let previous = try read(in: directory, settings: settings)
         guard previous["revision"] as? Int == state["revision"] as? Int else {
             throw DeploymentFailure(message: "记忆池配置已在其他窗口更新，请重新打开控制台后重试。")
+        }
+        let service = (state["preferences"] as? [String: [String: Any]])?["service"]
+        let oldService = (previous["preferences"] as? [String: [String: Any]])?["service"]
+        if let raw = service?["port"], !(service as NSDictionary? == oldService as NSDictionary?) {
+            guard let text = raw as? String, let port = Int(text), (1...65535).contains(port) else {
+                throw DeploymentFailure(message: "服务端口须为 1–65535 的整数。")
+            }
         }
         var saved = state
         saved["revision"] = (state["revision"] as? Int ?? 0) + 1

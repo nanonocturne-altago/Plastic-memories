@@ -81,6 +81,7 @@ export function loadConfig(env = process.env) {
   }
   return {
     token, companion, pools, dataDir, archiveDir, qdrantUrl, embedUrl, embedModel, embedGgufSha256, dimensions, port,
+    embedRebuildId: env.FISH_MEMORY_EMBED_REBUILD_ID || '',
     experimentalShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1',
     configDir: resolve(env.FISH_MEMORY_CONFIG_DIR || './config'),
     rerankUrl, rerankModel, rerankProtocol, vectorMinScore, vectorCandidateMinScore, lexicalMinCoverage, recallScoreMargin, rerankMinScore,
@@ -90,6 +91,8 @@ export function loadConfig(env = process.env) {
     host: env.FISH_MEMORY_HOST || '127.0.0.1',
     qdrantKey: env.FISH_MEMORY_QDRANT_KEY || '',
     embedKey: env.FISH_MEMORY_EMBED_KEY || '',
+    pageUrl: url('FISH_MEMORY_PAGE_MODEL_URL',env.FISH_MEMORY_PAGE_MODEL_URL),
+    pageModel: env.FISH_MEMORY_PAGE_MODEL?.trim(), pageKey: env.FISH_MEMORY_PAGE_MODEL_KEY || '',
     rerankKey: env.FISH_MEMORY_RERANK_KEY || '',
   };
 }

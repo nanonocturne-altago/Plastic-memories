@@ -79,7 +79,7 @@ final class ServiceDeployment {
         let content = try readConfig(directory.appendingPathComponent("fish-memory.env"))
             ?? readConfig(directory.appendingPathComponent(".env")) ?? ""
         let keys = ["FISH_MEMORY_TOKEN", "FISH_MEMORY_PORT", "FISH_MEMORY_COMPANION", "FISH_MEMORY_POOLS", "FISH_MEMORY_DATA_DIR",
-                    "FISH_MEMORY_EMBED_URL", "FISH_MEMORY_EMBED_MODEL", "FISH_MEMORY_EMBED_DIM", "FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES"]
+                    "FISH_MEMORY_QDRANT_URL", "FISH_MEMORY_QDRANT_KEY", "FISH_MEMORY_EMBED_URL", "FISH_MEMORY_EMBED_MODEL", "FISH_MEMORY_EMBED_DIM", "FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES"]
         return Dictionary(uniqueKeysWithValues: keys.compactMap { key in setting(key, in: content).map { (key, $0) } })
     }
 
@@ -258,6 +258,10 @@ final class ServiceDeployment {
     func stop(in directory: URL) async throws -> [String: Any] {
         let lock = try deploymentLock(in: directory)
         defer { Darwin.close(lock) }
+        return try await stopLocked(in: directory)
+    }
+
+    private func stopLocked(in directory: URL) async throws -> [String: Any] {
         let settings = try savedSettings(in: directory)
         guard let port = Int(settings["FISH_MEMORY_PORT"] ?? "8787"), (1...65535).contains(port) else {
             throw DeploymentFailure(message: "已保存的记忆服务端口无效。")
@@ -265,6 +269,7 @@ final class ServiceDeployment {
         let alreadyStopped = portAvailable(port)
         let log = try makeLog()
         defer { try? log.close() }
+        var stoppedNode: Int32?
         if Self.usesTestLauncher {
             try markStopped(port: port, in: directory)
             let process = try spawn(URL(fileURLWithPath: "/bin/sh"), ["launch/start-services.sh", "stop"],
@@ -279,13 +284,14 @@ final class ServiceDeployment {
                 guard await listener(on: port, in: directory, log: log) == pid,
                       await nodeIdentity(pid, in: directory, log: log) == identity,
                       Darwin.kill(pid, SIGTERM) == 0 else { throw DeploymentFailure(message: "记忆服务进程已变化，请刷新后重试。") }
+                stoppedNode = pid
             } else {
                 try await stopCompose(in: directory, port: port, log: log)
             }
         }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(25))
-        while !portAvailable(port) {
+        while !portAvailable(port) || stoppedNode.map({ Darwin.kill($0, 0) == 0 }) == true {
             guard clock.now < deadline else { throw DeploymentFailure(message: "记忆服务尚未停止，请查看日志。") }
             try await Task.sleep(for: .milliseconds(200))
         }
@@ -313,6 +319,99 @@ final class ServiceDeployment {
                progress: @MainActor (String) -> Void, save: (Data, URL) throws -> Void) async throws -> [String: Any] {
         let lock = try deploymentLock(in: directory)
         defer { Darwin.close(lock) }
+        return try await startLocked(in: directory, mode: mode, config: config, port: port, progress: progress, save: save)
+    }
+
+    func restartEmbedding(in directory: URL, mode: String, embedding: [String: Any], serviceUrl: String, token: String,
+                          progress: @MainActor (String) -> Void, save: (Data, URL) throws -> Void) async throws -> [String: Any] {
+        let lock = try deploymentLock(in: directory)
+        defer { Darwin.close(lock) }
+        let destination = directory.appendingPathComponent("fish-memory.env")
+        let previous = try readConfig(destination)
+        let base = try previous ?? readConfig(directory.appendingPathComponent(".env")) ?? ""
+        let port = Int(setting("FISH_MEMORY_PORT", in: base) ?? "8787") ?? 0
+        guard (1...65535).contains(port), let savedToken = setting("FISH_MEMORY_TOKEN", in: base), !savedToken.isEmpty else {
+            throw DeploymentFailure(message: "所选部署缺少有效的记忆服务端口或令牌。请在「服务与存储」保存并启动。")
+        }
+        guard let target = URLComponents(string: serviceUrl), target.scheme?.lowercased() == "http",
+              ["127.0.0.1", "localhost", "[::1]", "::1"].contains(target.host?.lowercased()),
+              (target.port ?? 80) == port, target.user == nil, target.password == nil, target.query == nil,
+              target.fragment == nil, ["","/"].contains(target.path) else {
+            throw DeploymentFailure(message: "重建目标与所选部署的本机端口 \(port) 不一致。请在「服务与存储」重新选择部署，再核对重建目标。")
+        }
+        guard savedToken == token else {
+            throw DeploymentFailure(message: "所选部署的服务令牌已变化。请重新打开控制台以载入部署配置，然后重试。")
+        }
+        guard let raw = embedding["url"] as? String, var url = URLComponents(string: raw),
+              ["http","https"].contains(url.scheme), url.host?.isEmpty == false, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, let model = embedding["model"] as? String, !model.isEmpty,
+              let key = embedding["key"] as? String, let sha = embedding["sha256"] as? String,
+              (sha.isEmpty || sha.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil),
+              let dim = embedding["dimensions"] as? Int, (1...65536).contains(dim) else {
+            throw DeploymentFailure(message: "嵌入配置无效，请重新测试模型。")
+        }
+        func settingLine(_ name: String, _ value: String) throws -> String {
+            guard value.rangeOfCharacter(from: .controlCharacters) == nil else { throw DeploymentFailure(message: "嵌入字段含有控制字符。") }
+            if !value.contains("'") { return name + "='" + value + "'" }
+            if !value.contains(where: { "\"$`\\\\".contains($0) }) { return name + "=\"" + value + "\"" }
+            throw DeploymentFailure(message: "无法写入嵌入字段，请使用简短的模型别名。")
+        }
+        // Validate every user-provided value before interrupting the running service.
+        let rebuildId = UUID().uuidString
+        let fields = try ["FISH_MEMORY_EMBED_MODEL": model, "FISH_MEMORY_EMBED_KEY": key,
+                          "FISH_MEMORY_EMBED_DIM": String(dim), "FISH_MEMORY_EMBED_GGUF_SHA256": sha,
+                          "FISH_MEMORY_EMBED_REBUILD_ID": rebuildId].sorted { $0.key < $1.key }
+            .map { try settingLine($0.key, $0.value) }
+        _ = try settingLine("FISH_MEMORY_EMBED_URL", raw)
+        let oldPortAvailable = portAvailable(port)
+        var actualMode = Self.usesTestLauncher ? "node" : mode
+        if !oldPortAvailable && !Self.usesTestLauncher {
+            let log = try makeLog()
+            defer { try? log.close() }
+            if let pid = await listener(on: port, in: directory, log: log), await nodeIdentity(pid, in: directory, log: log) != nil {
+                actualMode = "node"
+            } else { actualMode = "compose" }
+        }
+        if actualMode == "node" && (setting("FISH_MEMORY_QDRANT_URL", in: base) ?? "").isEmpty {
+            throw DeploymentFailure(message: "请先为当前部署配置专用 Qdrant 地址。")
+        }
+        if actualMode == "compose", ["localhost","127.0.0.1","[::1]"].contains(url.host) { url.host = "host.docker.internal" }
+        let urlLine = try settingLine("FISH_MEMORY_EMBED_URL", url.string ?? raw)
+        let names = ["URL","KEY","MODEL","DIM","GGUF_SHA256","REBUILD_ID"].map { "FISH_MEMORY_EMBED_" + $0 }.joined(separator: "|")
+        let cleaned = base.replacingOccurrences(of: "(?m)^[ \\t]*(?:export[ \\t]+)?(?:" + names + ")[ \\t]*=[^\\r\\n]*(?:\\r?\\n|$)", with: "", options: .regularExpression)
+        let marker = "\n# Plastic memories 控制台保存的设置\n"
+        let endMarker = "\n# Plastic memories 控制台设置结束\n"
+        let settings = (fields + [urlLine]).joined(separator: "\n")
+        var updated = cleaned
+        if let start = cleaned.range(of: marker, options: .backwards),
+           let end = cleaned.range(of: endMarker, range: start.upperBound..<cleaned.endIndex) {
+            updated.insert(contentsOf: "\n" + settings, at: end.lowerBound)
+        } else {
+            updated += marker + settings + endMarker
+        }
+        progress("正在重启本机记忆服务…")
+        let stopped = try await stopLocked(in: directory)
+        do {
+            var result = try await startLocked(in: directory, mode: actualMode, config: updated, port: port,
+                                         replacement: updated, progress: progress, save: save)
+            result["rebuildId"] = rebuildId
+            return result
+        } catch {
+            let failure = error
+            do {
+                if let previous { try save(Data(previous.utf8), destination) }
+                else if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
+                if stopped["alreadyStopped"] as? Bool == false {
+                    _ = try await startLocked(in: directory, mode: actualMode, config: base, port: port,
+                                              replacement: base, progress: progress, save: save)
+                }
+            } catch { throw DeploymentFailure(message: "重启失败，恢复原服务时遇到错误。请在「服务与存储」查看日志。") }
+            throw failure
+        }
+    }
+
+    private func startLocked(in directory: URL, mode: String, config: String, port: Int, replacement: String? = nil,
+                             progress: @MainActor (String) -> Void, save: (Data, URL) throws -> Void) async throws -> [String: Any] {
         let destination = directory.appendingPathComponent("fish-memory.env")
         let existing = try readConfig(destination)
         let base = try existing ?? readConfig(directory.appendingPathComponent(".env")) ?? ""
@@ -342,6 +441,7 @@ final class ServiceDeployment {
         } else {
             content += "\n" + block
         }
+        if let replacement { content = replacement }
         func saveIfChanged() throws -> Bool {
             guard existing != content else { return false }
             if let existing {
@@ -354,6 +454,7 @@ final class ServiceDeployment {
         let result: [String: Any] = ["port": port, "token": token]
         if !portAvailable(port) {
             if await responding(port, token: token) {
+                if replacement != nil { throw DeploymentFailure(message: "服务端口被其他进程占用，请刷新后重试。") }
                 let configurationSaved = try saveIfChanged()
                 try clearStoppedMarker(in: directory)
                 return result.merging(["alreadyRunning": true, "configurationSaved": configurationSaved]) { _, new in new }
@@ -406,7 +507,7 @@ final class ServiceDeployment {
             let info = try spawn(docker, ["info", "--format", "{{.ServerVersion}}"], in: directory, environment: env, output: log)
             try await wait(info, seconds: 15, error: "Docker 未启动或无法连接。请打开 Docker 后重试。")
             arguments = ["compose", "--file", "compose.yaml", "--env-file", "fish-memory.env", "up", "-d", "--build"]
-                + ((setting("FISH_MEMORY_QDRANT_URL", in: config) ?? "").isEmpty ? [] : ["memory"])
+                + (replacement != nil ? ["--no-deps", "memory"] : (setting("FISH_MEMORY_QDRANT_URL", in: config) ?? "").isEmpty ? [] : ["memory"])
         }
 
         if mode == "compose" {

@@ -149,7 +149,8 @@ test('同键/同请求在现实、世界和剧情线中独立，原文与冷档�
     assert.deepEqual(recalls.body.memories.map(row => row.text), [text]);
   }
   const history = (await scoped(sea)('/v1/history/search', { query: '蓝莓' })).body;
-  assert.equal(history.hits.length, 2);
+  assert.equal(history.hits.length, 3);
+  assert.equal(history.hits.filter(hit => hit.volume).length, 1);
   for (const hit of history.hits) {
     assert.equal((await scoped(real)('/v1/history/expand', { documentId: hit.documentId })).status, 404);
     assert.equal((await scoped(other)('/v1/history/expand', { documentId: hit.documentId })).status, 404);
@@ -252,8 +253,155 @@ test('仅现实宿主的历史工具和自动归档引文只由读取授权控�
       assert.equal(queries.at(-1).includeArchive === true, allowed);
       const request = { sessionId: 's', messages: [message] };
       const sent = hooks.get('llm/stream')(request, () => request);
+      assert(sent.system.includes((await readFile(new URL('../dsh/ANSWERING.md', import.meta.url), 'utf8')).trim()));
+      assert.match(sent.system, allowed ? /获得了历史片段/ : /本轮没有查过历史原文/);
       assert.equal(JSON.stringify(sent.messages).includes('仅在旧归档里的测试标记'), allowed);
     } finally { for (const cleanup of cleanups) cleanup(); }
+  }
+});
+
+test('当前修订已回答时工具改写不能取回旧值，下一轮明确查原话可正常展开', async t => {
+  const config = join(await tempDir(), 'adapter.json'), historyCalls = [], queries = [];
+  const current = '当前的署名是什么？', past = '以前说过的署名原话是什么？', missing = '小刊物的署名和盒名分别是什么？';
+  const original = process.env.FISH_MEMORY_DSH_CONFIG;
+  process.env.FISH_MEMORY_DSH_CONFIG = config;
+  t.after(() => { if (original === undefined) delete process.env.FISH_MEMORY_DSH_CONFIG; else process.env.FISH_MEMORY_DSH_CONFIG = original; });
+  await writeFile(config, JSON.stringify({ serviceUrl: 'http://127.0.0.1:8787', token: 'test-only-fish-memory-phase-one',
+    sessionIds: ['s'], allowHistoryRead: true, extraction: { enabled: false } }));
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/context') {
+      const { query } = JSON.parse(options.body);
+      queries.push(query);
+      if (query === '核对修订来源') return Response.json({ scope: real, openThreads: [], memories: [] });
+      if (query === '询问旧版') return Response.json({ scope: real, openThreads: [], memories: [
+        { key: 'first', revision: 1, manualAction: 'manual_add' },
+        { key: 'undone', revision: 3, manualAction: 'manual_undo' },
+        { key: 'incomplete', manualAction: 'manual_correct' }] });
+      if (query === '按短词查') return Response.json({ scope: real, openThreads: [
+        { key: 'thread', text: '周五验样。', revision: 3, manualAction: 'manual_correct' }],
+        memories: [{ key: 'paper', text: '换纸。', revision: 2, manualAction: 'manual_add' }] });
+      const found = query === current;
+      return Response.json({ scope: real, openThreads: [], memories: [{ key: 'credit', text: found ? '署名待定。' : '旧名雁声。' }],
+        ...(found ? { currentAnswerKeys: ['credit'] } : {}), ...(query === missing || query.includes('文件') ? { lookupStatus: 'no_direct_match' } : {}) });
+    }
+    if (path.startsWith('/v1/history/')) {
+      historyCalls.push(path);
+      if (path.endsWith('/expand')) {
+        const { documentId, offset = 0 } = JSON.parse(options.body);
+        return Response.json({ documentId, offset, text: '旧名雁声。' });
+      }
+      return Response.json({ hits: [], excerpt: '旧名雁声。' });
+    }
+    return Response.json({});
+  });
+  const hooks = new Map(), tools = new Map(), cleanups = [];
+  let providerChunks;
+  const llm = { stream: request => providerChunks ?? request };
+  const agent = { id: 's', session: {}, ctx: { systemPrompt: { context: () => () => {} },
+    tools: { register: (tool, { when } = {}) => { tools.set(tool.name, { ...tool, when }); return () => {}; } } } };
+  apply({ llm, agents: new Map([['s', agent]]), on: (name, fn) => hooks.set(name, fn),
+    effect: fn => cleanups.push(fn()), logger: { warn: msg => assert.fail(msg) } });
+  t.after(() => { for (const dispose of cleanups) dispose(); });
+  const signal = new AbortController().signal;
+  const begin = async (turn, text) => {
+    const message = { source: { kind: 'user' }, content: [{ type: 'text', text }] };
+    hooks.get('session/event')(agent.session, { type: 'turn/start', data: { turn } });
+    hooks.get('session/event')(agent.session, { type: 'user/message', surfaceOp: 'append', data: message });
+    await hooks.get('agent/pre-step')({ agent, turn, step: 1, signal }, async () => ({ kind: 'enter', messages: [message] }));
+  };
+  const call = (name, args) => tools.get(name).execute(args, { agent, callId: name, signal });
+  await begin(1, current);
+  for (const [name, args] of [['fish_recall', { query: '署名' }], ['fish_search_history', { query: '署名' }], ['fish_expand', { documentId: 'A05' }]]) {
+    const output = await call(name, args);
+    assert.match(output, /署名待定/);
+    assert.doesNotMatch(output, /雁声/);
+  }
+  assert.deepEqual(historyCalls, []);
+  assert.deepEqual(queries, Array(4).fill(current));
+  await begin(2, past);
+  assert.match(await call('fish_search_history', { query: '署名' }), /雁声/);
+  assert.match(await call('fish_expand', { documentId: 'A05' }), /雁声/);
+  assert.deepEqual(historyCalls, ['/v1/history/search', '/v1/history/expand']);
+  const providerReceipt = () => hooks.get('llm/stream')({sessionId:'s', messages:[], system:'宿主原提示'}, ()=>null).system;
+  assert.match(providerReceipt(), /宿主原提示[\s\S]+获得了历史片段/);
+  assert(providerReceipt().includes((await readFile(new URL('../dsh/ANSWERING.md', import.meta.url), 'utf8')).trim()));
+  const endStep = turn => hooks.get('session/event')(agent.session, { type: 'step/end', data: { turn } });
+  // Distinct pages make progress. Two calls in the same parallel batch count once.
+  for (const offset of [0, 50, 100]) {
+    await call('fish_expand', { documentId: 'A05', offset }); endStep(2);
+    assert(tools.get('fish_expand').when());
+  }
+  for (let batch = 0; batch < 2; batch++) {
+    await Promise.all(['落款', '署名'].map(query => call('fish_search_history', { query })));
+    endStep(2);
+    assert.equal(tools.get('fish_recall').when(), batch === 0);
+  }
+  await begin(3, missing);
+  assert.match(providerReceipt(), /目前没有获得原文片段/);
+  const before = historyCalls.length;
+  assert.match(await call('fish_search_history', { query: '另一个名字' }), /没有查到/);
+  assert.equal(before, historyCalls.length);
+  assert.equal(tools.get('fish_expand').when(), false);
+  assert.equal(tools.get('fish_remember').when(), false);
+  const request = { sessionId: 's', messages: [], tools: [{ name: 'fish_recall' }, { name: 'read_file' }] };
+  const projected = () => hooks.get('llm/stream')(request, () => request).tools.map(tool => tool.name);
+  assert.deepEqual(projected(), []);
+  await begin(4, '翻一下原文，题签上留的是哪四个字？');
+  assert.deepEqual(projected(), ['fish_recall']);
+  await begin(4, '请读取附件文件，封面署名是什么？');
+  assert.deepEqual(projected(), ['read_file']);
+  await begin(5, past);
+  assert.deepEqual(projected(), ['fish_recall']);
+  assert(tools.get('fish_search_history').when());
+  assert.match(await call('fish_search_history', { query: '署名' }), /旧名/);
+
+  await begin(6, '核对修订来源');
+  assert.doesNotMatch(providerReceipt(), /【用户更正】/);
+  const [corrected, added] = JSON.parse(await call('fish_recall', { query: '按短词查' }));
+  const expectedNote = '本轮只读到了现行版本，旧版保存在控制台的版本记录里。';
+  assert.equal(corrected.revision, 3);
+  assert.equal(corrected.revisionNote, expectedNote);
+  assert.equal(added.revisionNote, undefined);
+  assert(providerReceipt().includes(expectedNote));
+  assert.match(providerReceipt(), /目前没有获得原文片段/);
+  await begin(7, '按短词查');
+  assert(providerReceipt().includes(expectedNote));
+  await begin(8, '询问旧版');
+  assert.doesNotMatch(providerReceipt(), /【用户更正】/);
+  const noCorrection = JSON.parse(await call('fish_recall', { query: '询问旧版' }));
+  assert(noCorrection.every(row => row.revisionNote === undefined));
+  assert.doesNotMatch(providerReceipt(), /【用户更正】/);
+
+  const block = (type, value) => ({ type: 'block-end', index: 0, block: { type, ...value } });
+  const phrase = block('text', { text: '周五验样。' });
+  const finish = kind => ({ type: 'finish', reason: { kind } });
+  const throughAdapter = chunks => {
+    providerChunks = chunks;
+    return Array.fromAsync(hooks.get('llm/stream')({ sessionId: 's', messages: [], signal }, () => chunks));
+  };
+  await begin(9, '旧版还在吗？');
+  await call('fish_recall', { query: '按短词查' });
+  const completed = await throughAdapter([phrase, finish('stop')]);
+  assert.deepEqual(completed.map(c => c.type), ['block-end', 'block-start', 'text-delta', 'block-end', 'finish']);
+  assert.equal(completed[2].text.trim(), expectedNote);
+  assert.equal(completed[2].index, 1);
+  for (const chunks of [[phrase, finish('tool-calls')], [phrase, finish('length')], [phrase, finish('error')],
+    [phrase, block('tool-call', { id: 't' }), finish('stop')], [finish('stop')],
+    [block('text', { text: expectedNote }), finish('stop')]]) {
+    assert.deepEqual(await throughAdapter(chunks), chunks);
+  }
+  const repeated = [expectedNote, '周五验样。', '版本读取说明：' + expectedNote].join('\n');
+  const split = [...repeated].map(text => ({ type: 'text-delta', index: 0, text }));
+  const normalized = await throughAdapter([...split, block('text', { text: repeated }), finish('stop')]);
+  const displayed = normalized.filter(c => c.type === 'text-delta').map(c => c.text).join('');
+  assert.equal(displayed.trim(), expectedNote + '\n周五验样。');
+  assert.equal(normalized.find(c => c.type === 'block-end').block.text, displayed);
+  for (const [i, query] of ['不用解释旧版，只回答目前约定。', '照版本记录核对，只回答现行值。',
+    '请用 JSON 格式回答旧版还在吗。'].entries()) {
+    await begin(10 + i, query);
+    await call('fish_recall', { query: '按短词查' });
+    assert.deepEqual(await throughAdapter([phrase, finish('stop')]), [phrase, finish('stop')]);
   }
 });
 
@@ -265,6 +413,7 @@ test('DSH 切换模式持久化，延迟的双边提取仍写入原回合范围�
   const handlers = new Map(), cleanups = [], seen = [];
   let release; const blocked = new Promise(resolve => { release = resolve; });
   const llm = fakeModel(async input => {
+    if (input.candidates) return { approved: input.candidates.map((_, i) => i), progress: null, meeting: null };
     if (input.scope.mode === 'roleplay') { await blocked; return { memory: [{ key: 'event.shelter', kind: 'event', text: '双方在灯塔避雨，助手递来披风', evidence: [quote('assistant', '我把披风披在你肩上')] }] }; }
     return { memory: [{ key: 'preference.drink', kind: 'preference', text: '用户喜欢草莓酸奶', evidence: [quote('user', '我喜欢草莓酸奶')] }] };
   }, seen);
@@ -313,4 +462,13 @@ test('引文和戏外事实不能自动进入当前范围，未来事件被拒�
     { key: 'event', kind: 'event', text: '助手递来披风', evidence: [quote('assistant', '我把披风披在你肩上')] },
   ] }), route, { scope: sea, user: '我走进灯塔。', assistant: '我把披风披在你肩上。' }, [], signal);
   assert.equal(repeated.length, 2); assert.notEqual(repeated[0].key, repeated[1].key);
+});
+
+test('剧情提取拒绝把推测或回忆性回答当新事件，保留本轮明确演出的动作', async () => {
+  const scene = async (user, assistant, quoteText) => extractFacts(fakeModel({memory:[
+    {key:'scene',kind:'event',text:'搭子已经交出信封',evidence:[quote('assistant',quoteText)]}
+  ]}),route,{scope:sea,user,assistant},[],new AbortController().signal);
+  assert.deepEqual(await scene('我等消息。','也许我已经交出信封。','我已经交出信封'),[]);
+  assert.deepEqual(await scene('当时发生过什么？','我已经交出信封。','我已经交出信封'),[]);
+  assert.equal((await scene('继续演，我伸手接信。','我已经交出信封。','我已经交出信封')).length,1);
 });
