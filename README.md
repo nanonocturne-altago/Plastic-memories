@@ -2,22 +2,23 @@
 
 **一个方便所有用户查看、整理和备份聊天记忆的控制台。** 当助手把一件事记反了，或把故事里的约定带进现实，你可以找到它记下的那一条，核对双方原话，修正内容，再查看下次对话召回了什么。
 
-[安装](#安装) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
+[下载 Build 90 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
-![Plastic memories 的记忆库页面，展示现实范围中的读书约定、共同经历和饮茶偏好](docs/images/memories.png)
+![Build 90 网页控制台的记忆库，显示当前浏览范围、四个标签页、候选和长期记忆列表](docs/images/memories.png)
 
-*图中是合成示例。在控制台选择记忆池和范围，可以查看当前事实、历史原文和最近的召回记录。*
+*Build 90 网页控制台实拍。植物园集合地点、天文馆经历和饮茶偏好均为合成示例。*
 
 ## 安装
 
-0.5.0 是本地实验版，构建输出在本分支的 `build/`。Mac 提供桌面控制台，Windows 和 Linux 使用浏览器控制台。两种界面都可以连接同一个记忆服务。[版本与下载](https://github.com/nanonocturne-altago/Plastic-memories/releases)
+在 Build 90 的 Release 附件中选择适合本机的安装包，并下载同页的 `SHA256SUMS.txt`。[Build 90 下载页](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90)
 
-| 使用环境 | 从哪里开始 | 需要准备 |
+| 使用环境 | 下载或准备 | 启动方式 |
 | --- | --- | --- |
-| Apple 芯片 Mac，macOS 13 或更新版本 | 打开本地构建的 App，或从 DMG 拖入「应用程序」 | 如需在本机启动服务，再准备同版本源码和 Node.js 24+ |
-| Windows x64 免安装测试版 | 解压 ZIP，双击 `Start Plastic memories.cmd` | 自带运行时，使用默认浏览器 |
-| 从源码运行 Windows 或 Linux 版 | 下载源码，在项目目录启动浏览器控制台 | Node.js 24+ 和 npm |
-| 希望用容器运行服务 | 在控制台选择 Docker Compose，导出服务配置 | Docker 与 Compose，项目内含独立 Qdrant 配置 |
+| Apple 芯片 Mac，macOS 13 或更新版本 | 名称含 `macos-arm64` 的 DMG | 复制 App 和「Plastic memories 服务」到本机，打开 App |
+| Windows x64 · Electron 桌面版 | 名称含 `electron-portable` 的 ZIP | 全部解压，双击 `Plastic memories.exe` |
+| Windows x64 · 网页版 | 名称含 `web-portable` 的 ZIP | 全部解压，双击 `Start Plastic memories.cmd`，在默认浏览器中使用 |
+| 从源码运行 Windows 或 Linux 版 | Node.js 24+ 和 npm | 在项目目录启动浏览器控制台 |
+| 使用 Docker Compose | Docker 与 Compose | 在控制台导出服务配置，用项目内的 Compose 文件启动 |
 
 ### 低配置电脑如何使用记忆召回
 
@@ -37,19 +38,24 @@
 
 ### macOS 桌面版
 
-下载同一版本的 DMG 和同名的 `.sha256` 文件，放在同一目录。可用下面的命令核对下载内容。
+下载后可在终端计算 DMG 的 SHA-256，与 `SHA256SUMS.txt` 中同名文件的一行比对。
 
 ```sh
-shasum -a 256 -c Plastic-memories-0.5.0-macos-arm64.dmg.sha256
+shasum -a 256 Plastic-memories-0.5.0-build90-macos-arm64-test.dmg
 ```
 
 双击 DMG，把「Plastic memories」拖入「应用程序」，再从那里打开。本预发布版使用临时签名，尚未经过 Apple 公证。如果首次打开被拦截，请确认文件来源与校验值，关闭提醒，再到「系统设置 → 隐私与安全性」找到 Plastic memories，点「仍要打开」并确认。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
 
-要让 Mac 托管记忆服务，在「服务与存储」选择本机 Node.js 或 Docker Compose，点击「保存并启动」。首次启动时选择同版本源码中含 `package.json` 和 `compose.yaml` 的目录。之后可在这一页查看日志、保存配置和关闭服务。
+要让 Mac 托管记忆服务，在「服务与存储」选择本机 Node.js 或 Docker Compose，点击「保存并启动」。首次启动时选择已从 DMG 复制到本机可写位置的「Plastic memories 服务」目录。之后可在这一页查看日志、保存配置和关闭服务。
 
 ### Windows x64 免安装测试版
 
-把测试 ZIP 全部解压到可写目录，双击 `Start Plastic memories.cmd`。启动窗口会列出两个地址。用控制台地址打开浏览器，用记忆服务地址连接聊天宿主。输入 `Q` 并回车可关闭控制台和服务。
+把所选 ZIP 全部解压到可写目录。两个版本都随包提供 Node.js 运行时。
+
+- **Electron 桌面版**双击 `Plastic memories.exe`。关闭独立窗口即退出该副本的控制台和记忆服务。
+- **网页版**双击 `Start Plastic memories.cmd`。命令窗口显示控制台地址和记忆服务地址。使用期间保持命令窗口打开，结束时输入 `Q` 并回车。
+
+在 PowerShell 中执行 `Get-FileHash -Algorithm SHA256 "下载的 ZIP 文件名"`，即可与校验清单比对。
 
 首次启动会生成独立令牌，使用 SQLite 和关键词召回。配置与记忆保存在解压目录的 `profile` 文件夹。迁移时先退出，再复制整个文件夹。[便携版使用说明](windows/使用说明.txt)
 
@@ -74,13 +80,21 @@ docker compose --env-file fish-memory.env up -d --build
 
 服务的默认地址为 `http://127.0.0.1:8787`。首次试用可在「模型与召回」选关键词检索并关闭重排，先验证一条记忆的写入和召回。需要按意思找记忆时，再配置嵌入服务和专用 Qdrant。[环境变量示例](.env.example) · [Compose 配置](compose.yaml)
 
-## 整理刊物认识页
+## MCP 客户端接入
 
-在「记忆库」选好记忆池和现实／剧情范围，打开「认识页」，输入刊名。选择「仅手动编辑」即可维护正文。选择「手动编辑并允许模型起草」并保存所选模型后，可按「帮我整理这页」索取一次草稿，也可以在已绑定的 DSH 聊天中发送“帮我整理《刊名》的认识页”。
+启动记忆服务后，在左侧选择「Agent 会话」，向下滚动到「DSH 事实提取」下方的 **「MCP 客户端接入」** 卡片。Claude Desktop、Cursor 和 Cherry Studio 选择 JSON，Codex 选择 TOML。选好记忆池和权限后，点「复制完整配置（含令牌）」，合并到客户端设置，重载 MCP 服务并调用 `memory_status` 核对当前池。分享配置时使用「复制脱敏示例」。[MCP 接入指南](docs/mcp-guide.md)
 
-整理模型可以使用已连接的 DSH 模型、已有的对话判别 API，或服务端单独配置的本地模型。卡片显示实际连接。每次只发送该刊物现行的事实及可编辑段落。模型离线时会提示失败并保留原有草稿。
+![Build 90 的 MCP 客户端接入卡片，显示 Codex TOML、默认记忆池、权限开关与脱敏预览](docs/images/mcp-build90.png)
 
-逐段比较生效内容、拟改内容和引用的事实修订，可以修改后接受、丢弃或锁定。审核后的段落用于需要梳理该刊物的提问。修改记录支持撤销；来源被更正后，对应段落立即退出后续项目页召回。事实对象不明的提取候选在「长期记忆 → 待核对的提取候选」中确认或丢弃。
+*图中的路径和端口来自独立演示目录。实际配置由控制台按本机部署生成。*
+
+## 整理认识页
+
+在「记忆库」选好记忆池和现实／剧情范围，打开「认识页」，输入主题名称。选择「仅手动编辑」即可维护正文。选择「手动编辑并允许模型起草」并保存所选模型后，可按「帮我整理这页」索取一次草稿，也可以在已绑定的 DSH 聊天中发送“帮我整理主题名称的认识页”。
+
+整理模型可以使用已连接的 DSH 模型、已有的对话判别 API，或服务端单独配置的本地模型。卡片显示实际连接。每次只发送该主题现行的事实及可编辑段落。模型离线时会提示失败并保留原有草稿。
+
+逐段比较生效内容、拟改内容和引用的事实修订，可以修改后接受、丢弃或锁定。审核后的段落用于需要梳理该主题的提问。修改记录支持撤销；来源被更正后，对应段落立即退出后续项目页召回。事实对象不明的提取候选在「长期记忆 → 待核对的提取候选」中确认或丢弃。
 
 ## 第一次连接
 
@@ -111,7 +125,7 @@ dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.5.0.tgz
 | 你要做的事 | 在控制台里的操作 |
 | --- | --- |
 | 查清助手记住了什么 | 在「记忆库」选择池和范围，搜索关键词。打开条目可查看正文、修订记录和已有证据 |
-| 补上一段漏记的经历 | 在「已记住」点「补记／更正」，选择类型、填写内容，在「保存补记」旁核对记忆池和现实／剧情线 |
+| 补上一段漏记的经历 | 在「长期记忆」点「补记一条」，选择类型、填写内容，在「保存补记」旁核对记忆池和现实／剧情线 |
 | 更正一条记反的约定 | 打开原条目，在详情核对说话者和原句，再保存更正。详情可以撤回上次更正，或撤回整条补记 |
 | 排查为什么想起这件事 | 在「召回记录」查看本次查询的命中项与实际使用的策略。在「历史原文」按关键词或日期回查已保存的文本 |
 | 调整召回 | 在「模型与召回」设置关键词或混合检索。混合检索合并关键词和向量候选，可再由对话 API 或兼容的本地重排模型判别 |
@@ -149,7 +163,7 @@ python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 
 
 ## 引用与鸣谢
 
-引用本次核对的 Mac 试用版可写为 **nanonocturne-altago. Plastic memories (Version 0.5.0, macOS arm64 build 80) [Software]. 2026.** 引用其他构建时请填写实际构建号。复现实验还应记录宿主、模型和原文读取设置。完整致谢列有构建指纹、随包组件、模型接口、设计参考和兼容性联测项目。[CITATION.cff](CITATION.cff) · [第三方来源与鸣谢](ACKNOWLEDGMENTS.md)
+引用本次核对的 Mac 试用版可写为 **nanonocturne-altago. Plastic memories (Version 0.5.0, macOS arm64 build 90) [Software]. 2026.** 引用其他构建时请填写实际构建号。复现实验还应记录宿主、模型和原文读取设置。完整致谢列有构建指纹、随包组件、模型接口、设计参考和兼容性联测项目。[CITATION.cff](CITATION.cff) · [第三方来源与鸣谢](ACKNOWLEDGMENTS.md)
 
 <details>
 <summary>复制 BibTeX 引用</summary>
@@ -159,7 +173,7 @@ python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
   version = {0.5.0},
-  note    = {macOS arm64 build 80},
+  note    = {macOS arm64 build 90},
   year    = {2026},
   url     = {https://github.com/nanonocturne-altago/Plastic-memories}
 }
