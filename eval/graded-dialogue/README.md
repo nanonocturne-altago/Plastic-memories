@@ -2,7 +2,7 @@
 
 题库包含 18 段写入材料、6 档 24 题，以及每题的必答项、禁项和跨域校验词。A 组由 DSH 插件自动提取，B 组用相同材料中预先整理好的事实建立对照。每组每题都创建新会话。
 
-从 fish-buddy-memory 项目根目录运行。需要支持 node:sqlite 和 backup 的 Node.js、可运行的 Qdrant 二进制、已安装的 DSH 和相应 Stage 会话适配器。聊天模型需要提供本地兼容 Anthropic 的 messages 接口并支持工具调用。嵌入服务需要提供 models、embeddings 接口并输出 4096 维向量。本轮使用的聊天服务在环回地址免鉴权。
+在 Plastic memories 源码根目录运行。需要支持 node:sqlite 和 backup 的 Node.js、可运行的 Qdrant 二进制、已安装的 DSH 和相应 Stage 会话适配器。聊天模型需要提供本地兼容 Anthropic 的 messages 接口并支持工具调用。嵌入服务需要提供 models、embeddings 接口并输出 4096 维向量。本轮使用的聊天服务在环回地址免鉴权。
 
 | 环境变量 | 用途 |
 |---|---|

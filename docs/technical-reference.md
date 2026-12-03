@@ -256,7 +256,7 @@ Mac 聊天测试版在「Agent 会话」点击「保存」后，会把测试会�
 控制台把名称和绑定保存在 `config/console-state.json`。服务在数据目录的 `memory-pools.json` 登记实际创建的池。默认池沿用原数据路径，新池保存到 `data/pools/<name>/`。导出的环境文件包含 `FISH_MEMORY_POOLS`，DSH 配置包含各池的 `sessionIds`。插件按池发送读写、召回和状态报告。全量备份包含所有已创建池的数据与集合快照。
 
 1. 在控制台的「Agent 会话」点击「读取本机会话」。列表包括已与当前记忆服务配对的 DSH 会话，以及其他 Agent 向该服务登记的目录。已绑定与未绑定会话均按更新时间从新到旧显示，标题前缀为 `[DSH]`、`[Hermes]` 等。重名时显示更新时间。遇到「待建立会话」，先在对应宿主里给这条聊天发送一条消息，再重新读取。
-2. 可在列表底部选择记忆池、输入一条完整 ID，然后点击「读取并绑定」。读取本机 Stage 或 DSH 会话成功后，条目出现在对应池中。在「导出与备份」的「DSH 配置」一行点击「导出」，将 `fish-buddy-memory.json` 保存到 `~/.dsh/`。Windows 的默认目录是 `%USERPROFILE%\.dsh\`。配置了 `DSH_HOME` 时放在该目录下。也可从 `config/fish-buddy-memory.example.json` 手动生成配置。`captureTurns: true` 可保存完成回合的文字副本。
+2. 可在列表底部选择记忆池、输入一条完整 ID，然后点击「读取并绑定」。读取本机 Stage 或 DSH 会话成功后，条目出现在对应池中。在「导出与备份」的「DSH 配置」一行点击「导出」，将 `fish-buddy-memory.json` 保存到 `~/.dsh/`。Windows 的默认目录是 `%USERPROFILE%\.dsh\`。配置了 `DSH_HOME` 时放在该目录下。也可填写[DSH 配置示例](../config/fish-buddy-memory.example.json)，按上述文件名保存。`captureTurns: true` 可保存完成回合的文字副本。
 3. 在宿主使用的 profile 安装插件，再退出并重开宿主。以下以兼容版 Stage 的 `acp` 为例。发布时用 `npm run build:dsh` 从当前源码生成包，散列清单位于同目录的 `.tgz.json`。
 
 ```sh

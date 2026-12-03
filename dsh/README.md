@@ -14,7 +14,7 @@
 
 Windows 用户可在「服务与存储 → 部署」选择「使用 Windows 系统证书」。导出的 DSH 配置会写入布尔值 `windowsSystemCa`，旧配置默认关闭。更新本版插件、替换配置并完全重启独立 DSH 后，聊天和插件请求都会使用该进程的信任库。开启时在 Node 原有信任库上加入 Windows 信任的证书，仍校验证书链和域名。便携版内置的 Node.js 支持此选项，独立 DSH 建议使用 Node.js 24.5 或更新的 24.x 版本。
 
-Node.js 宿主可导入 `dsh-fish-buddy-memory/provider` 的 `createFishMemoryProvider`。使用 Plastic memories 0.4.1 或更新的服务。令牌由宿主保管。传入 `getBinding(source, { signal })`，由宿主根据自己的会话权限决定返回 `{ pool, scope }` 或 `null`。范围是 `{ mode: 'real' }`，或包含 `worldId`、`timelineId` 及可选 `characterId` 的 `roleplay`。工作区聊天也由宿主单独授权绑定。
+Node.js 宿主可通过通用适配器连接 Plastic memories 0.4.1 或更新版本。插件保留原有的 npm 导入路径，宿主从 `dsh-fish-buddy-memory/provider` 导入 `createFishMemoryProvider`。令牌由宿主保管。传入 `getBinding(source, { signal })`，由宿主根据自己的会话权限决定返回 `{ pool, scope }` 或 `null`。范围是 `{ mode: 'real' }`，或包含 `worldId`、`timelineId` 及可选 `characterId` 的 `roleplay`。工作区聊天也由宿主单独授权绑定。
 
 - `recall({ source, query, includeArchive }, { signal })` 返回 `{ facts, history }`。未绑定时不发网络请求。历史引文只有在现实范围并显式允许时才查询。
 - `resolveScope(source, { signal })` 返回现实会话的向量归档目的地 `{ id, label }`。保存时传入同一个 `scopeId`，服务会逐页确认池、范围和内容校验和。

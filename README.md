@@ -108,18 +108,17 @@ docker compose --env-file fish-memory.env up -d --build
 
 1. **连接记忆服务。** 在「服务与存储 → 部署」复制本机服务令牌，将本机服务地址和令牌填入聊天宿主。「Agent 会话」默认跟随本机部署。要使用另一套服务，在「更改连接」选择「连接其他服务」，填写对应地址和令牌并保存。模型提供商的 API Key 在「模型与召回」单独配置。
 2. **选择要共享记忆的会话。** 在「服务与存储」创建或选用记忆池。在「Agent 会话」点「读取本机会话」，按 `[DSH]`、`[Hermes]` 等前缀辨认宿主，在会话右侧选择要绑定的池。目录按最近更新时间排列。首次连接 DSH 时，如果目录尚未出现，可先在列表底部输入完整的会话 ID 进行绑定。Hermes 可先用适配脚本登记会话。[Hermes 会话目录脚本](scripts/publish-hermes-sessions.mjs)
-3. **让宿主加载配置。** DSH 用户在「导出与备份」导出 `fish-buddy-memory.json`，放进对应的 `DSH_HOME`。在同一宿主 profile 安装插件后重开聊天。配置文件名和插件包名沿用已有接口。其他宿主也可以直接调用 HTTP 接口或加载 Node.js 通用适配器。[插件与适配器说明](dsh/README.md)
+3. **让宿主加载配置。** 在 Plastic memories 的「导出与备份」中导出「DSH 配置」，将文件按原名保存到宿主的 `DSH_HOME` 目录。在该宿主实际使用的 profile 安装插件后，重新打开聊天。其他宿主也可以直接调用 HTTP 接口或加载 Node.js 通用适配器。[插件与适配器说明](dsh/README.md)
 4. **试存一条记忆。** 在绑定会话说「请记住，我喜欢桂花乌龙，茶汤淡一点」。保存后在「记忆库」中切到该池的现实范围，搜索「桂花乌龙」。再从同池的另一条绑定会话问「我喜欢喝什么茶」，到「召回记录」核对命中项。
 
 在「Agent 会话 → 本机 DSH 插件」点「导出兼容指南」，可将 Markdown 交给宿主 Agent 排查第三方插件冲突。指南随插件安装，也可单独导出。维护时先核对实际 profile、工具和写入来源，再评估本地改动。[宿主插件兼容指南](dsh/HOST-COMPATIBILITY.md)
 
 Mac 测试版可在「Agent 会话 → 本机 DSH 插件」选择宿主配置，点击安装或更新。安装完成后完全退出并重开对应的聊天宿主。角色记忆可从「记忆库 → 长期记忆 → 补记一条」选择「角色设定」添加。[角色直写与 L3 展示方案](docs/角色直写与L3展示方案.md)
 
-以 DSH 的 `acp` profile 为例，在项目目录打包并安装。请把 `acp` 换成聊天宿主实际使用的 profile。
+在 Plastic memories 源码根目录运行以下命令，将插件装入聊天宿主使用的 DSH profile。把示例中的 `acp` 换成实际的 profile 名。此命令适用于 macOS、Linux 和 Windows PowerShell。
 
 ```sh
-npm run build:dsh
-dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.5.0.tgz
+dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 ```
 
 ## 管理记忆
@@ -167,7 +166,7 @@ python3 scripts/build-windows-portable.py --edition web       # 默认浏览器 
 python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 窗口，Windows x64
 ```
 
-0.4.1 的验收覆盖 Apple 芯片 Mac、Windows 11 ARM64 和 Ubuntu 26.04 ARM64。开发者可查阅服务接口表、记忆范围字段、召回参数、旧库迁移以及更多集成测试入口。[技术参考](docs/technical-reference.md) · [通用适配器](dsh/README.md) · [示例 DSH 配置](config/fish-buddy-memory.example.json)
+0.4.1 的验收覆盖 Apple 芯片 Mac、Windows 11 ARM64 和 Ubuntu 26.04 ARM64。开发者可查阅服务接口表、记忆范围字段、召回参数、旧库迁移以及更多集成测试入口。[技术参考](docs/technical-reference.md) · [通用适配器](dsh/README.md) · [DSH 配对步骤与配置示例](docs/technical-reference.md#记忆池与会话归属)
 
 ## 引用与鸣谢
 
