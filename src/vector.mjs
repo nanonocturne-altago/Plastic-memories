@@ -221,8 +221,8 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     archiveState = 'degraded';
   }
 
-  async function embed(input, signal) {
-    await checkIdentity();
+  async function embed(input, signal, readOnly = false) {
+    if (!readOnly) await checkIdentity();
     ensureCompatible();
     const headers = config.embedKey ? { authorization: `Bearer ${config.embedKey}` } : {};
     try {
@@ -231,17 +231,17 @@ export function createVectorIndex(config, store, history, sample = createIdentit
       });
       const vector = result.data?.[0]?.embedding;
       if (Array.isArray(vector) && vector.length && vector.every(Number.isFinite) && vector.some(value => value !== 0)) {
-        observedDimensions = vector.length;
+        if (!readOnly) observedDimensions = vector.length;
       } else throw new Error('Invalid embedding vector');
-      if (observedDimensions !== config.dimensions) {
+      if (vector.length !== config.dimensions) {
         throw new Error('Embedding vector dimensions or values mismatch');
       }
       ensureCompatible();
       if (identity.status().state !== 'matched') throw Error('嵌入指纹等待复核。');
-      lastEmbedding = true;
+      if (!readOnly) lastEmbedding = true;
       return vector;
     } catch (err) {
-      lastEmbedding = false;
+      if (!readOnly) lastEmbedding = false;
       throw err;
     }
   }
@@ -278,7 +278,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     }
   }
 
-  async function queryPoints(vector, scope, signal, { limit, minScore, archive = false }) {
+  async function queryPoints(vector, scope, signal, { limit, minScore, archive = false, readOnly = false }) {
     try {
       const found = await qdrant('/points/query', {
         method: 'POST', signal,
@@ -289,7 +289,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
       }, archive ? names.archiveUrl : names.collectionUrl);
       return Array.isArray(found.points) ? found.points : null;
     } catch (err) {
-      if (err.status === 404) {
+      if (!readOnly && err.status === 404) {
         if (archive) archiveRefreshAt = 0;
         else ready = false;
       }
@@ -297,7 +297,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     }
   }
 
-  async function searchSimilar(query, scope, { limit = 24, minScore = config.vectorMinScore ?? 0.62 } = {}, includeArchive = false) {
+  async function searchSimilar(query, scope, { limit = 24, minScore = config.vectorMinScore ?? 0.62, readOnly = false } = {}, includeArchive = false) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 96 || !Number.isFinite(minScore)
         || minScore < 0 || minScore > 1) throw new Error('invalid vector search options');
     const archive = enabled && includeArchive && scope.mode === 'real';
@@ -305,20 +305,44 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     const signal = AbortSignal.timeout(config.vectorTimeout);
     let vector;
     // An external identity check can take two rounds. Keep chat within its recall timeout.
-    void checkIdentity();
+    if (!readOnly) void checkIdentity();
     if (identity.settled()) return { warm: null, archive: null };
-    try { vector = await embed(query, signal); }
+    try { vector = await embed(query, signal, readOnly); }
     catch { return { warm: null, archive: null }; }
     // A longer quote mixes relevant words with surrounding turns.
     const archiveMinScore = Math.max(0.5, (config.vectorMinScore ?? 0.62) - 0.04);
     const [warm, snippets] = await Promise.all([
-      ready ? queryPoints(vector, scope, signal, { limit, minScore }) : null,
-      archive ? queryPoints(vector, scope, signal, { limit: 8, minScore: archiveMinScore, archive: true }) : null,
+      ready ? queryPoints(vector, scope, signal, { limit, minScore, readOnly }) : null,
+      archive ? queryPoints(vector, scope, signal, { limit: 8, minScore: archiveMinScore, archive: true, readOnly }) : null,
     ]);
     return { warm, archive: snippets };
   }
 
   return {
+    async similarSourceLabels(field, labels, signal) {
+      if (!ready || !labels.length || stopping || paused || identity.blocked || identity.status().state !== 'matched') return [];
+      const input = [field, ...labels];
+      const headers = config.embedKey ? { authorization: `Bearer ${config.embedKey}` } : {};
+      try {
+        const response = await jsonRequest('Embeddings', `${config.embedUrl}/embeddings`, {
+          method: 'POST', headers, signal, body: { model: config.embedModel, input },
+        });
+        const vectors = new Map((response.data ?? []).map(({ index, embedding }) => [index, embedding]));
+        if (vectors.size !== input.length || input.some((_, i) => {
+          const v = vectors.get(i);
+          return !Array.isArray(v) || v.length !== config.dimensions || !v.every(Number.isFinite);
+        })) return [];
+        ensureCompatible();
+        const base = vectors.get(0);
+        const norm = v => Math.sqrt(v.reduce((n, x) => n + x*x, 0));
+        const length = norm(base);
+        return labels.map((label, i) => {
+          const v = vectors.get(i + 1), dot = v.reduce((n,x,j) => n + x*base[j], 0);
+          return { label, score: dot / (norm(v) * length) };
+        }).filter(r => r.score >= (config.vectorMinScore ?? 0.62))
+          .sort((a,b) => b.score-a.score).slice(0,4).map(r => r.label);
+      } catch { return []; }
+    },
     archivePage,
     archiveStatus,
     checkIdentity,

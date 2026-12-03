@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "travel-zh",
+  "version": 1,
+  "locale": "zh",
+  "name": "旅行常用说法",
+  "entries": [
+    {
+      "id": "lodging",
+      "aliases": ["落脚的地方", "落脚的地儿"],
+      "addSearchTerms": ["住宿地点"]
+    }
+  ]
+}

@@ -9,6 +9,7 @@
   "scripts": {
     "build:macos": "bash scripts/build-macos.sh",
     "build:dsh": "node scripts/pack-dsh.mjs",
+    "mcp": "node src/mcp-server.mjs",
     "start": "node src/server.mjs",
     "setup": "node src/setup.mjs",
     "test": "node --test tests/*.test.mjs",

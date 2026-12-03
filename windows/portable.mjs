@@ -15,6 +15,16 @@ import { loadConfig } from '../src/config.mjs';
 const profile = fileURLToPath(new URL('../../profile/', import.meta.url));
 const envPath = join(profile, 'fish-memory.env');
 const host = '127.0.0.1';
+const desktop = process.argv.includes('--electron') && typeof process.send === 'function';
+let closeRequested = false;
+let closeConsole;
+
+function requestClose() {
+  closeRequested = true;
+  closeConsole?.();
+}
+
+if (desktop) process.once('disconnect', requestClose);
 
 async function availablePort(port) {
   const probe = createServer();
@@ -72,7 +82,7 @@ async function start() {
     await managed.start();
     if (!state.revision && !state.preferences) {
       state.preferences = {
-        models: { recallMode: config.embedUrl ? 'hybrid' : 'keyword', reranking: Boolean(config.rerankUrl), rerankProtocol: config.rerankProtocol },
+        models: { recallMode: config.embedUrl ? 'hybrid' : 'keyword', reranking: Boolean(config.rerankUrl) || config.rerankAuth === 'host', rerankAuth: config.rerankAuth, rerankProtocol: config.rerankProtocol },
         dsh: { captureTurns: false },
       };
       await saveConsoleState(state, profile);
@@ -81,13 +91,24 @@ async function start() {
     manageEmbedding(managed.restart);
     if (!ui.listening) await once(ui, 'listening');
     const url = `http://${host}:${ui.address().port}/`;
+    let input;
+    closeConsole = () => {
+      closeConsole = undefined;
+      input?.close();
+      ui.close();
+      void managed.close().catch(error => console.error(error.message));
+    };
+    process.once('SIGINT', requestClose);
+    process.once('SIGTERM', requestClose);
+    if (desktop) {
+      if (closeRequested || !process.connected) requestClose();
+      else process.send({ type: 'console-ready', url }, error => { if (error) requestClose(); });
+      return;
+    }
     console.log(`\n控制台地址  ${url}\n记忆服务    ${localUrl}\n数据目录    ${profile}\n\n输入 Q 并回车可关闭服务。`);
-    const input = createInterface({ input: process.stdin });
-    const closeConsole = () => { input.close(); ui.close(); void managed.close().catch(error => console.error(error.message)); };
-    process.once('SIGINT', closeConsole);
-    process.once('SIGTERM', closeConsole);
+    input = createInterface({ input: process.stdin });
     input.on('line', line => {
-      if (line.trim().toLowerCase() === 'q') closeConsole();
+      if (line.trim().toLowerCase() === 'q') requestClose();
     });
     const browser = spawn(join(process.env.SystemRoot, 'explorer.exe'), [url], {
       cwd: process.env.SystemRoot, stdio: 'ignore', windowsHide: true,
@@ -104,4 +125,9 @@ start().catch(error => {
   const detail = error.code === 'EADDRINUSE' ? '服务端口已占用。请查看已打开的启动窗口，或修改 profile\\fish-memory.env 中的 FISH_MEMORY_PORT。' : error.message;
   console.error('启动失败。' + detail);
   process.exitCode = 1;
+  if (desktop && process.connected) {
+    process.send({ type: 'startup-failed', code: error.code || '' }, () => {
+      if (process.connected) process.disconnect();
+    });
+  }
 });

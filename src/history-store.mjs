@@ -18,6 +18,7 @@ export function turnDocument(row) {
 
 export function createHistoryStore(db) {
   const read = db.prepare('SELECT * FROM history_documents WHERE id = ?');
+  const metadata = db.prepare('SELECT context_json,event_at FROM history_documents WHERE id = ?');
   const removeWords = db.prepare('DELETE FROM history_keywords WHERE document_id = ?');
   const insertWords = db.prepare('INSERT INTO history_keywords(document_id, words) VALUES (?, ?)');
   const archiveIndex = db.prepare('SELECT content_hash, index_signature FROM archive_vector_pages WHERE document_id = ?');
@@ -58,6 +59,7 @@ export function createHistoryStore(db) {
       return true;
     },
     get: id => read.get(id),
+    metadata: id => metadata.get(id),
     removeArchivesExcept(ids) {
       const remove = db.prepare("DELETE FROM history_documents WHERE id = ? AND kind = 'archive'");
       for (const { id } of db.prepare("SELECT id FROM history_documents WHERE kind = 'archive'").all()) {

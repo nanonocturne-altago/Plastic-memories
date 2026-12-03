@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { backupCategories, fileSha256 } from './backup.mjs';
 import { restoreBackup } from './restore-backup.mjs';
 import { readSystemResources } from './resources.mjs';
-import { findLocalSession, readLocalDshSessions } from './stage-sessions.mjs';
+import { readLocalDshSessions } from './stage-sessions.mjs';
 import { projectDirectory, readConsoleState, readServiceSettings, saveConsoleState } from './console-state.mjs';
 import { requestViewer } from './viewer.mjs';
 
@@ -24,19 +24,33 @@ const assets = {
   '/local-llama.js': ['local-llama.js', 'text/javascript; charset=utf-8'],
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/setup-core.js': ['setup-core.js', 'text/javascript; charset=utf-8'],
+  '/setup-agent.js': ['setup-agent.js', 'text/javascript; charset=utf-8'],
+  '/setup-models.js': ['setup-models.js', 'text/javascript; charset=utf-8'],
+  '/setup-model-status.js': ['setup-model-status.js', 'text/javascript; charset=utf-8'],
+  '/setup-overview.js': ['setup-overview.js', 'text/javascript; charset=utf-8'],
+  '/setup-service.js': ['setup-service.js', 'text/javascript; charset=utf-8'],
+  '/setup-settings.js': ['setup-settings.js', 'text/javascript; charset=utf-8'],
+  '/setup-backup.js': ['setup-backup.js', 'text/javascript; charset=utf-8'],
+  '/setup-mcp.js': ['setup-mcp.js', 'text/javascript; charset=utf-8'],
+  '/setup-lexicon.js': ['setup-lexicon.js', 'text/javascript; charset=utf-8'],
   '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'],
   '/pools.js': ['pools.js', 'text/javascript; charset=utf-8'],
   '/ANSWERING.md': ['../dsh/ANSWERING.md', 'text/markdown; charset=utf-8'],
   '/HOST-COMPATIBILITY.md': ['../dsh/HOST-COMPATIBILITY.md', 'text/markdown; charset=utf-8'],
   '/layers.js': ['layers.js', 'text/javascript; charset=utf-8'],
   '/project-pages.js': ['project-pages.js', 'text/javascript; charset=utf-8'],
+  '/memories-dialog.js': ['memories-dialog.js', 'text/javascript; charset=utf-8'],
+  '/memories-facts.js': ['memories-facts.js', 'text/javascript; charset=utf-8'],
+  '/memories-history.js': ['memories-history.js', 'text/javascript; charset=utf-8'],
+  '/memories-scope.js': ['memories-scope.js', 'text/javascript; charset=utf-8'],
   '/memories.js': ['memories.js', 'text/javascript; charset=utf-8'],
 };
 const bind = '127.0.0.1';
 const port = Number(process.env.FISH_MEMORY_SETUP_PORT || 0);
 const localHosts = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
-async function readObject(req, limit) {
+async function readObject(req, limit, strictUtf8 = false) {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('请提交 JSON');
   const chunks = [];
   let size = 0;
@@ -48,7 +62,8 @@ async function readObject(req, limit) {
     }
     chunks.push(chunk);
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const bytes = Buffer.concat(chunks);
+  return JSON.parse(strictUtf8 ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8'));
 }
 
 async function models(req) {
@@ -133,7 +148,7 @@ async function localSessions(payload) {
   const installed = await readInstalledDsh();
   const pairedDsh = installed?.token === config.token
     && serviceEndpoint(installed, '/v1/agent-sessions') === serviceEndpoint(config, '/v1/agent-sessions');
-  const dsh = pairedDsh || catalog.dshConnected === true ? await readLocalDshSessions() : [];
+  const dsh = pairedDsh ? await readLocalDshSessions() : [];
   return [...dsh, ...catalog.sessions];
 }
 
@@ -318,6 +333,8 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
       }
       const port = env.FISH_MEMORY_PORT || '8787';
       const deployment = { port, qdrantUrl: env.FISH_MEMORY_QDRANT_URL || '', qdrantKey: env.FISH_MEMORY_QDRANT_KEY || '' };
+      const script = join(projectDirectory, 'src', 'mcp-server.mjs');
+      deployment.mcp = { command: process.execPath, script: (await stat(script).catch(() => null))?.isFile() ? script : '' };
       if (env.FISH_MEMORY_TOKEN && Number.isInteger(+port) && +port > 0 && +port <= 65535) {
         deployment.connection = { serviceUrl: 'http://127.0.0.1:' + port, token: env.FISH_MEMORY_TOKEN };
         for (const name of ['fish-memory.env', '.env']) {
@@ -381,13 +398,15 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
     try {
       const payload = await readObject(req, 12 * 1024);
       const sessionId = payload.sessionId;
-      if (typeof sessionId === 'string' && sessionId.startsWith('agent:')) {
-        const { sessions } = await readAgentCatalog(await consoleConnection(payload));
-        const session = sessions.find(row => row.sessionId === sessionId);
-        if (!session) throw new Error('未找到这个 Agent 会话。请重新读取会话列表。');
-        return res.end(JSON.stringify({ session }));
-      }
-      return res.end(JSON.stringify({ session: await findLocalSession(sessionId) }));
+      if (typeof sessionId !== 'string' || !/^[\p{L}\p{N}_.:@/-]{1,150}$/u.test(sessionId)) throw Error('请填写完整的会话 ID。');
+      // First pairing has no installed DSH route. Allow an explicitly entered local ID.
+      const firstPairing = !sessionId.startsWith('agent:') && !await readInstalledDsh();
+      const local = firstPairing ? (await readLocalDshSessions()).filter(row => row.sessionId === sessionId) : [];
+      const rows = local.length ? local : await localSessions(payload);
+      const session = rows.filter(row => row.sessionId === sessionId)
+        .sort((a, b) => (b.updatedAt ?? -1) - (a.updatedAt ?? -1))[0];
+      if (!session) throw Error('当前连接的 Agent 目录中没有这个会话，请核对完整 ID。');
+      return res.end(JSON.stringify({ session }));
     } catch (error) {
       return res.writeHead(400).end(JSON.stringify({ error: error.message || '无法读取会话。' }));
     }
@@ -422,13 +441,14 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
       return res.writeHead(400).end(JSON.stringify({ error: err.message || '未能恢复备份。' }));
     }
   }
-  if (req.method === 'POST' && req.url === '/api/memory') {
+  if (req.method === 'POST' && ['/api/memory', '/api/query-lexicon'].includes(req.url)) {
     if (req.headers.origin !== 'http://' + host) return res.writeHead(403).end();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     try {
-      const payload = await readObject(req, 32 * 1024);
+      const lexicon = req.url === '/api/query-lexicon';
+      const payload = await readObject(req, lexicon ? 160 * 1024 : 32 * 1024, lexicon);
       const installed = payload.useInstalled ? await readInstalledDsh() : null;
-      const result = await requestViewer({ ...(installed ?? payload.dshConfig), pool: payload.pool }, payload.operation, payload.args, serviceEndpoint);
+      const result = await requestViewer({ ...(installed ?? payload.dshConfig), pool: payload.pool }, lexicon ? 'queryLexicon' : payload.operation, payload.args, serviceEndpoint);
       return res.end(JSON.stringify(result));
     } catch (err) {
       return res.writeHead(err.status || 502).end(JSON.stringify({ error: err.message || '无法读取记忆服务。' }));

@@ -1,10 +1,14 @@
 cff-version: 1.2.0
-message: "如果在研究、评测或作品中使用 Plastic memories，请引用本文件并注明所用版本。"
+message: "引用 Plastic memories 时请注明软件版本及所用构建号。复现评测时请另记宿主、模型和原文读取设置。第三方实现、设计参考与联测项目的归属见 ACKNOWLEDGMENTS.md。"
 type: software
 title: "Plastic memories"
 authors:
   - name: "nanonocturne-altago"
     website: "https://github.com/nanonocturne-altago"
 version: "0.5.0"
+identifiers:
+  - type: other
+    value: "03417f2cae834f68ec265bc3205e409af56dff41"
+    description: "Plastic memories 0.5.0，macOS arm64 build 80 的 App 签名 CDHash。"
 repository-code: "https://github.com/nanonocturne-altago/Plastic-memories"
 abstract: "面向所有用户的记忆控制台，用于查看、整理、召回和备份聊天记忆。"

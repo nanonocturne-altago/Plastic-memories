@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { draftPageTitle, requestedPageTitle } from '../dsh/page-language.mjs';
 import { reviewNamedClaim } from '../dsh/memory-contract.mjs';
 import { startMemory, tempDir } from './helpers.mjs';
 
@@ -268,4 +269,38 @@ test('两个同名 DSH 连接不能互领任务，所选连接下线保留草稿
   assert.equal((await page('generate', stamp)).status, 409);
   assert.equal((await page('view')).body.draft.id, task.id);
   assert.equal(fallbackCalls, 0);
+});
+
+test('普通主题的起草、引用与召回按完整名称归属，来源修订后旧段退出', async t => {
+  assert.equal(draftPageTitle('帮我整理《北岸》的刊物认识页'), '北岸');
+  assert.equal(draftPageTitle('请帮我起草北岸二期的认识页。'), '北岸二期');
+  assert.equal(draftPageTitle('帮我整理《北岸》和《北岸二期》的认识页'), undefined);
+  assert.equal(requestedPageTitle('查看北岸二期的认识页'), '北岸二期');
+  const { call } = await startMemory(t, await tempDir());
+  const page = async (action, extra = {}, expectedStatus = 200) => {
+    const result = await call('/v1/project-page', { title: '北岸', action, ...extra });
+    assert.equal(result.status, expectedStatus, JSON.stringify(result.body));
+    return result.body;
+  };
+  const write = async (key, text, requestId = key) => {
+    assert.equal((await call('/v1/remember', { key, text, requestId })).status, 200);
+  };
+  await write('north', '北岸的负责人是林青。');
+  await write('second', '北岸二期的负责人是周舟。');
+  await write('mention', '海湾的负责人是北岸的旧负责人。');
+  await write('mixed', '北岸的负责人是林青，北岸二期的负责人是周舟。');
+  const view = await page('view');
+  assert.deepEqual(view.sources.map(f => f.key), ['north']);
+  await page('chatGenerate', {}, 403);
+  const auth = await page('authorize', { policy: 'manual', epoch: view.epoch, revision: view.revision });
+  const section = { id: 'overview', text: '负责人是林青。', locked: false, refs: [{ key: 'north', revision: 1 }] };
+  await page('save', { epoch: auth.epoch, revision: auth.revision,
+    sections: [{ ...section, text: '北岸二期的负责人是周舟。' }] }, 422);
+  await page('save', { epoch: auth.epoch, revision: auth.revision, sections: [section] });
+  const query = '查看北岸的认识页';
+  assert.equal((await page('chatRead', { query })).pages[0].text, section.text);
+  assert.equal((await call('/v1/context', { query })).body.projectPages[0].title, '北岸');
+  assert.deepEqual((await page('chatRead', { query: '查看北岸二期的认识页' })).pages, []);
+  await write('north', '北岸的负责人改为沈月。', 'revision');
+  assert.deepEqual((await page('chatRead', { query })).pages, []);
 });

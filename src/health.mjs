@@ -167,7 +167,9 @@ export function createHealthOverview(config, index, now = Date.now) {
       const [memory, embedding, reranking] = await Promise.all([
         storageHealth(),
         modelHealth(config.embedUrl, config.embedKey, config.embedModel, config.dimensions, index.lastEmbedding()),
-        modelHealth(config.rerankUrl, config.rerankKey, config.rerankModel, undefined, lastRerank),
+        config.rerankAuth === 'host' && !config.chatApi
+          ? status('fault', '宿主尚未提供官方对话 API 凭据，当前沿用基础召回。')
+          : modelHealth(config.rerankUrl, config.rerankKey, config.rerankModel, undefined, lastRerank),
       ]);
       const profile = index.status?.().embedding;
       let embeddingStatus = embedding;

@@ -194,7 +194,7 @@ async function recover(source, destination, dsh) {
 try {
   const source = await deployment('source');
   const destination = await deployment('restored');
-  for (const name of ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json', 'src', 'dsh']) {
+  for (const name of ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json', 'src', 'dsh', 'config/mcp-client.example.json']) {
     await cp(join(root, name), join(source.directory, name), { recursive: true });
   }
   await writeFile(source.envFile, `FISH_MEMORY_TOKEN=${token}\nFISH_MEMORY_PORT=${source.port}\n`

@@ -6,7 +6,7 @@ import { setTimeout } from 'node:timers/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { tempDir, startMemory, startSetup, startTestQdrant, token } from './helpers.mjs';
 
@@ -20,6 +20,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
   const memory = await startMemory(t, join(dir, 'data'), {
     FISH_MEMORY_CONFIG_DIR: configDir, FISH_MEMORY_IDENTITY: join(configDir, 'identity.md'),
   });
+  await writeFile(join(dir, '.env'), 'FISH_MEMORY_PORT=' + new URL(memory.base).port + '\nFISH_MEMORY_TOKEN=' + token);
   const paired = join(dir, 'paired.json');
   const installed = { serviceUrl: memory.base, token, sessionIds: ['s1', 's2'], captureTurns: false,
     extraction: { enabled: false, provider: 'another-dsh-provider', model: 'test-extract' },
@@ -64,6 +65,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     headless: true, args: ['--no-first-run', '--disable-background-networking', '--disable-extensions'] });
   try {
     const page = await browser.newPage(), errors = [];
+    page.setDefaultTimeout(10000);
     page.on('pageerror', error => errors.push(error.message));
     await page.evaluateOnNewDocument(() => {
       Object.defineProperty(navigator, 'clipboard', {
@@ -143,33 +145,32 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.match(await page.$eval('#overview-session-list', element => element.textContent), /最近错误 提取模型请求/u);
     assert.match(await page.$eval('#overview-session-list', element => element.textContent), /第 1 轮 \/ 第 2 步 · 收到工具结果后 · 1 个工具结果 · TRANSPORT/u);
     await page.click('.nav-item[data-go=dsh]');
+    assert(await page.$eval('#agent-connection-editor', node => node.hidden));
+    await page.click('#edit-agent-connection');
+    assert.equal(await page.$eval('[name=connectionMode]', node => node.value), 'local');
+    assert(await page.$eval('#agent-remote-fields', node => node.hidden));
+    await page.click('.nav-item[data-go=service]');
     for (const width of [1010, 700, 320]) {
       await page.setViewport({ width, height: 940 });
       assert(await page.evaluate(() => {
-        const bounds = id => document.getElementById(id).getBoundingClientRect();
-        const url = bounds('dsh-service-url'), token = bounds('memory-token');
-        const copy = bounds('copy-token'), generate = bounds('new-token');
-        const card = document.querySelector('.agent-connection').getBoundingClientRect();
-        return ['dsh-service-url-help', 'memory-token-help', 'new-token-help'].every(id => {
-          const help = bounds(id);
-          return help.left >= card.left + 10 && help.right <= card.right - 10
-            && help.width >= card.width - 40 && help.top >= (id === 'dsh-service-url-help' ? url.bottom : generate.bottom);
-        }) && Math.abs(url.left - token.left) < 1 && Math.abs(url.right - generate.right) < 1
-          && copy.left >= token.right && generate.left >= copy.right;
-      }), `连接说明应独占一行，两组控件应在 ${width}px 窗口对齐`);
+        const box = id => document.getElementById(id).getBoundingClientRect();
+        return box('deployment-token').right <= box('copy-token').left && box('copy-token').right <= box('new-token').left
+          && box('new-token').right <= innerWidth;
+      }), '部署令牌及按钮应对齐');
     }
     await page.setViewport({ width: 1180, height: 940 });
     await page.click('#copy-token');
     await page.waitForFunction(() => document.querySelector('#copy-token').dataset.copyState === 'done');
     assert.equal(await page.evaluate(expected => window.copiedFixture === expected, token), true);
     assert.equal(await page.$eval('#copy-token', element => element.textContent.trim()), '');
-    assert.equal(await page.$eval('#memory-token', element => element.type), 'password');
+    assert.equal(await page.$eval('#deployment-token', element => element.type), 'password');
+    await page.click('.nav-item[data-go=dsh]');
     await page.click('#read-stage-sessions');
     await page.waitForFunction(() => document.querySelector('#stage-sessions-status').textContent.includes('已读取 3 个本机会话'));
-    assert.deepEqual(await page.$$eval('fieldset[aria-label="fish 的会话绑定"] .stage-session-title', labels =>
+    assert.deepEqual(await page.$$eval('#stage-sessions-list .stage-session-title', labels =>
       labels.slice(0, 3).map(label => label.textContent)), ['[Hermes] 更新的 Hermes 会话', '[DSH] 未绑定的 DSH 会话', '[Hermes] 更早的 Hermes 会话']);
-    assert.deepEqual(await page.$$eval('fieldset[aria-label="fish 的会话绑定"] .stage-session input', inputs =>
-      inputs.filter(input => input.checked).map(input => input.value).sort()), ['s1', 's2']);
+    assert.deepEqual(await page.$$eval('#stage-sessions-list select[data-session-id]', inputs =>
+      inputs.filter(input => input.value === 'fish').map(input => input.dataset.sessionId).sort()), ['s1', 's2']);
     assert.equal(await page.$eval('[name=extraction]', el => el.checked), false);
     assert.equal(await page.$eval('[name=captureTurns]', el => el.checked), false);
     const unchanged = await downloadDsh();
@@ -186,7 +187,7 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.equal(await page.$eval('[name=captureTurns]', el => el.checked), false);
     await page.click('[name=captureTurns]');
     assert.equal(await page.$eval('[name=captureTurns]', el => el.checked), true);
-    await page.click('fieldset[aria-label="fish 的会话绑定"] input[value=s3]');
+    await page.select('.stage-session select[data-session-id="s3"]', 'fish');
     await page.click('.nav-item[data-go=overview]');
     await page.waitForFunction(() => document.querySelector('#summary-sessions').textContent.includes('绑定变更待应用'));
     assert.match(await page.$eval('#summary-sessions', el => el.textContent), /在线 1\/2/u);
@@ -405,6 +406,14 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     await page.click('.nav-item[data-go=models]');
     assert.equal(await page.$eval('[name=recallMode][value=hybrid]', element => element.checked), true);
     assert.equal(await page.$eval('[name=reranking]', element => element.checked), true);
+    assert.deepEqual(await page.$$eval('[name=rerankAuth] option', options => options.map(x => x.textContent)),
+      ['直接读取对话服务令牌', '输入自定义']);
+    assert.equal(await page.$eval('#rerank-custom', el => el.hidden), true);
+    await page.waitForSelector('#rerank-host-warning', {visible: true});
+    assert.match(await page.$eval('#rerank-host-warning', el => el.textContent), /宿主尚未提供/);
+    await page.select('[name=rerankAuth]', 'custom');
+    assert.equal(await page.$eval('#rerank-host-options', el => el.disabled), true);
+    assert.equal(await page.$eval('#rerank-custom', el => el.hidden), false);
     assert.equal(await page.$eval('[name=rerankProtocol]', element => element.value), 'chat');
     assert.equal(await page.$eval('[name=rerankUrl]', element => element.value), 'https://api.deepseek.com');
     await page.$eval('[name=rerankKey]', element => { element.value = 'fixture-only-key'; element.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -559,13 +568,25 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     await page.waitForFunction(() => document.querySelector('#stage-sessions-status').textContent.includes('已读取'));
     await page.click('[name=extraction]');
     assert.equal(await page.$eval('[name=extractionProvider]', el => el.value), 'another-dsh-provider');
-    const fishBindings = 'details:has(fieldset[aria-label="fish 的会话绑定"])';
-    if (!await page.$eval(fishBindings, group => group.open)) await page.click(fishBindings + ' > summary');
-    await page.click('fieldset[aria-label="fish 的会话绑定"] input[value=s2]');
+    await page.select('.stage-session select[data-session-id="s2"]', '');
     const reduced = await downloadDsh();
     assert.deepEqual([...reduced.sessionIds].sort(), ['s1', 's3']);
     assert.deepEqual(reduced.sessionContexts, { s1: installed.sessionContexts.s1 });
     assert.deepEqual(reduced.extraction, { ...installed.extraction, enabled: true });
+    await page.click('.nav-item[data-go=dsh]');
+    for (const id of ['s1', 's3']) {
+      await page.select('.stage-session select[data-session-id="' + id + '"]', '');
+      await page.waitForFunction(id => {
+        const select = document.querySelector('.stage-session select[data-session-id="' + id + '"]');
+        return select && !select.disabled && select.value === '';
+      }, {}, id);
+    }
+    const empty = await downloadDsh();
+    assert.deepEqual(empty.sessionIds, []);
+    assert(empty.pools.every(pool => !pool.sessionIds.length));
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.click('.nav-item[data-go=dsh]');
+    assert.equal(await page.$$eval('.stage-session select', rows => rows.filter(row => row.value).length), 0);
 
     await page.click('.nav-item[data-go=models]');
     assert.equal(await page.$('[data-preset]'), null);
@@ -1173,7 +1194,30 @@ test('未配对也可从 Agent 会话导出随包兼容指南', async t => {
   await page.goto(setup.base);
   await page.click('.nav-item[data-go=dsh]');
   assert.equal(await page.$eval('#dsh-plugin-manager', node => node.hidden), true);
-  await page.click('#export-plugin-guide');
+  await page.click('.session-manual summary');
+  for (const width of [1180, 720, 320]) {
+    await page.setViewport({ width, height: 850 });
+    const layout = await page.$eval('#dsh', pane => {
+      const offsets = Array.from(pane.querySelectorAll('.button')).filter(el => el.getClientRects().length).map(el => {
+        const box = el.getBoundingClientRect();
+        const content = document.createRange();
+        content.selectNodeContents(el);
+        const label = (el.querySelector('.token-copy-icon') || content).getBoundingClientRect();
+        return { id: el.id || el.textContent, dx: label.left + label.width / 2 - box.left - box.width / 2,
+          dy: label.top + label.height / 2 - box.top - box.height / 2 };
+      });
+      const link = pane.querySelector('#export-plugin-guide');
+      const row = link.parentElement;
+      const edge = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight);
+      return { offsets, guideInset: edge - link.getBoundingClientRect().right };
+    });
+    for (const { id, dx, dy } of layout.offsets) {
+      assert(Math.abs(dx) <= 1 && Math.abs(dy) <= 1, width + 'px ' + id + ' 内容偏移 ' + dx + ', ' + dy);
+    }
+    assert(Math.abs(layout.guideInset) <= 1, width + 'px 导出按钮应贴齐内容区右边缘');
+  }
+  await page.focus('#export-plugin-guide');
+  await page.keyboard.press('Enter');
   const name = 'HOST-COMPATIBILITY.md';
   for (let n = 0; n < 100 && !(await readdir(dir)).includes(name); n++) await setTimeout(50);
   assert.deepEqual(await readFile(join(dir, name)), await readFile(new URL('../dsh/' + name, import.meta.url)));
@@ -1204,7 +1248,7 @@ test('Qdrant 端口与自定义地址在旧配置回显、保存、导出和 Com
   await cdp.send('Page.setDownloadBehavior', {behavior:'allow',downloadPath:downloads});
   const reopen = async () => {
     await page.goto(setup.base);
-    await page.evaluate(() => modelPreferencesReady);
+    await page.waitForFunction(port => document.querySelector('[name=port]').value === port, {}, deployedPort);
     await page.click('.nav-item[data-go=service]');
   };
   const fill = (id, value) => page.$eval(id,(input, text) => {
@@ -1326,11 +1370,14 @@ test('设置页在窄屏和深色下对齐，备份使用所示服务，错误�
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }, value);
   await page.click('.nav-item[data-go=dsh]');
+  await page.click('#edit-agent-connection');
+  await page.select('[name=connectionMode]', 'custom');
   await edit('#dsh-service-url', 'file:///invalid');
   await page.click('[data-save-pane=dsh]');
   assert.equal(await page.$eval('#dsh-service-url', input => input.validity.valid), false);
   assert.match(await page.$eval('#save-dsh-status', element => element.textContent), /尚未保存/);
   await edit('#dsh-service-url', second.base);
+  await edit('#memory-token', token);
   await page.select('[name=extractionProvider]', 'deepseek-official');
   await edit('[name=extractionModel]', ' ');
   await page.click('[data-save-pane=dsh]');
@@ -1454,5 +1501,435 @@ require('node:http').createServer((req, res) => {
   assert.equal(JSON.parse(await readFile(profiles)).rerankGpuFailure, undefined);
   await page.click(card + '[data-action=stop]');
   await page.waitForFunction(s => document.querySelector(s).dataset.state === 'off', {}, card + '[data-process-light]');
+  assert.deepEqual(errors, []);
+});
+
+test('宿主判别只显示路线，导出不含密钥，切换后保留自定义草稿', async t => {
+  const dir = await tempDir(), paired = join(dir, 'paired.json');
+  const mem = await startMemory(t, join(dir, 'data'), { PLASTIC_MEMORIES_CHAT_PROVIDER: 'openai',
+    PLASTIC_MEMORIES_CHAT_MODEL: 'host-test-model', PLASTIC_MEMORIES_CHAT_API_KEY: 'host-only-browser-fixture' });
+  await writeFile(paired, JSON.stringify({serviceUrl: mem.base, token, sessionIds: []}));
+  const setup = await startSetup(t, dir, paired);
+  const {default: puppeteer} = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({headless: true, executablePath: process.env.FISH_MEMORY_TEST_CHROME});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(setup.base);
+  await page.click('.nav-item[data-go=models]');
+  await page.waitForFunction(() => document.querySelector('#rerank-host-info').textContent.includes('OpenAI / host-test-model'));
+  await page.click('[name=recallMode][value=keyword] + span');
+  await page.select('[name=rerankAuth]', 'custom');
+  await page.$eval('[name=rerankKey]', el => { el.value = 'custom-browser-fixture'; });
+  await page.select('[name=rerankAuth]', 'host');
+  const terms = '[name=rerankTerms]';
+  assert.equal(await page.$eval(terms, el => el.checked), false);
+  assert.equal(await page.$eval('#rerank-host-warning', el => el.hidden), true);
+  await page.click('[data-save-status=save-rerank-status]');
+  await page.waitForFunction(() => document.querySelector('#save-rerank-status').textContent.includes('已保存草稿'));
+  await page.click('.nav-item[data-go=export]');
+  await page.click('#export-env');
+  await page.waitForFunction(() => document.activeElement.name === 'rerankTerms');
+  assert.match(await page.$eval(terms, el => el.validationMessage), /服务商条款/);
+  await page.click(terms);
+  const downloads = join(dir, 'downloads');
+  await mkdir(downloads);
+  const cdp = await page.createCDPSession();
+  await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
+  await page.click('.nav-item[data-go=export]');
+  await page.click('#export-env');
+  await page.waitForFunction(() => document.querySelector('#export-status').textContent.includes('已生成'));
+  const envPath = join(downloads, 'fish-memory.env');
+  let content;
+  for (let i = 0; i < 80 && !content; i++) {
+    await setTimeout(50);
+    content = await readFile(envPath, 'utf8').catch(err => { if (err.code !== 'ENOENT') throw err; });
+  }
+  assert.ok(content, '应下载 fish-memory.env');
+  const exported = parseEnv(content);
+  await page.click('.nav-item[data-go=models]');
+  assert.equal(exported.FISH_MEMORY_RERANK_AUTH, 'host');
+  assert.equal(exported.FISH_MEMORY_RERANK_URL, '');
+  assert.equal(exported.FISH_MEMORY_RERANK_KEY, '');
+  assert(!JSON.stringify(exported).includes('browser-fixture'));
+  await page.click('[data-save-status=save-rerank-status]');
+  await page.waitForFunction(() => document.querySelector('#save-rerank-status').textContent.includes('已保存'));
+  await page.reload(); await page.click('.nav-item[data-go=models]');
+  assert.equal(await page.$eval('#rerank-custom', el => el.hidden), true);
+  await page.waitForFunction(() => document.querySelector('[name=rerankTerms]').checked);
+  let indexes = [];
+  await page.setRequestInterception(true);
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === '/api/overview-status') {
+      void req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ indexes }) });
+    } else void req.continue();
+  });
+  await page.waitForFunction(() => !document.querySelector('#rerank-host-warning').hidden);
+  assert.match(await page.$eval('#rerank-host-warning', el => el.innerText), /检查服务连接/);
+  for (const [provider, model, accepted] of [['gemini', 'example', false], ['openai', 'another-model', true]]) {
+    indexes = [{ recall: { chatApi: { provider, model } } }];
+    await page.waitForFunction(id => document.querySelector('#rerank-host-info').textContent.includes(id), {}, model);
+    assert.equal(await page.$eval(terms, el => el.checked), accepted);
+  }
+  await page.select('[name=rerankAuth]', 'custom');
+  assert.equal(await page.$eval('[name=rerankKey]', el => el.value), 'custom-browser-fixture');
+  const statePath = join(dir, 'config', 'console-state.json');
+  const legacy = JSON.parse(await readFile(statePath, 'utf8'));
+  delete legacy.preferences.models.rerankAuth;
+  await writeFile(statePath, JSON.stringify(legacy));
+  await page.reload(); await page.click('.nav-item[data-go=models]');
+  await page.waitForFunction(() => document.querySelector('[name=rerankAuth]').value === 'custom');
+  assert.equal(await page.$eval('[name=rerankKey]', el => el.value), 'custom-browser-fixture');
+  const poolInfo = (await mem.call('/v1/pools')).body;
+  assert(!JSON.stringify(poolInfo).includes('host-only-browser-fixture'));
+});
+
+test('Agent 会话按当前服务读取、筛选和换池，迟到的目录及错误不会覆盖新的连接', { timeout: 45000 }, async t => {
+  const dir = await tempDir();
+  const first = await startMemory(t, join(dir, 'one'));
+  const second = await startMemory(t, join(dir, 'two'));
+  await first.call('/v1/pools', { name: 'orchard' });
+  const paired = join(dir, 'paired.json');
+  await writeFile(paired, JSON.stringify({ serviceUrl: first.base, token, sessionIds: [] }));
+  const local = join(dir, 'stage-data', 'profile', 'conversations');
+  await mkdir(local, { recursive: true });
+  const id = '00000000-0000-0000-0000-000000000001';
+  await writeFile(join(local, id + '.json'), JSON.stringify({ version: 1, id, sessionId: 'local-only',
+    providerId: 'deepseek-harness', title: '同名会话', updatedAt: 200 }));
+  await first.call('/v1/agent-sessions', { agentId: 'hermes', agentName: 'Hermes', sessions:
+    Array.from({ length: 8 }, (_, n) => ({ sessionId: 's' + n, title: n === 7 ? '同名会话' : '草稿 ' + n, updatedAt: 100 + n })) });
+  await second.call('/v1/agent-sessions', { agentId: 'dsh', agentName: 'DSH', sessions: [
+    { sessionId: 'second-only', title: '第二个服务的聊天', updatedAt: 300 }] });
+  const setup = await startSetup(t, dir, paired);
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({ headless: true, executablePath: process.env.FISH_MEMORY_TEST_CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(7000);
+  const list = '#stage-sessions-list', search = '#session-search', read = '#read-stage-sessions';
+  const change = (selector, value) => page.$eval(selector, (el, text) => {
+    el.value = text; el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+  const waitText = (selector, text) => page.waitForFunction((q, v) => document.querySelector(q).textContent.includes(v), {}, selector, text);
+  await page.goto(setup.base + '/#dsh');
+  await page.waitForSelector(read, { visible: true });
+  await page.click(read);
+  await waitText('#stage-sessions-status', '已读取 9 个');
+  assert.equal(await page.$$eval(list + ' select', els => els.length), 9);
+  await change(search, '同名');
+  assert.deepEqual(await page.$$eval(list + ' small', els => els.map(e => e.textContent.split(' · ').at(-1))), ['local-only', 'agent:hermes:s7']);
+  await change(search, 'HERMES');
+  assert.equal(await page.$$eval(list + ' select', els => els.length), 8);
+  await change(search, 'agent:hermes:s4');
+  const picker = list + ' select[data-session-id="agent:hermes:s4"]';
+  for (const name of ['fish', 'orchard']) {
+    await page.select(picker, name);
+    await page.waitForFunction((q, v) => !document.querySelector(q).disabled && document.querySelector(q).value === v, {}, picker, name);
+  }
+  const saved = JSON.parse(await readFile(join(dir, 'config/console-state.json'), 'utf8'));
+  assert.deepEqual(saved.sessions.filter(s => s.selected).map(s => [s.sessionId, s.pool]), [['agent:hermes:s4', 'orchard']]);
+  await change(search, '');
+  let hold;
+  await page.setRequestInterception(true);
+  page.on('request', req => req.url().endsWith('/api/local-sessions') && hold ? hold(req) : req.continue());
+  const delayed = new Promise(resolve => { hold = req => { hold = undefined; resolve(req); }; });
+  await page.click(read);
+  const old = await delayed;
+  await page.click('#edit-agent-connection');
+  await page.select('[name=connectionMode]', 'custom');
+  await change('#dsh-service-url', second.base);
+  await change('#memory-token', token);
+  await old.respond({ status: 502, contentType: 'application/json', body: '{"error":"old-connection-error"}' });
+  await page.waitForFunction(() => !document.querySelector('#read-stage-sessions').disabled);
+  assert.doesNotMatch(await page.$eval('#stage-sessions-status', e => e.textContent), /old-connection-error/);
+  await page.click(read);
+  await waitText('#stage-sessions-status', '已读取 1 个');
+  await waitText(list, '第二个服务的聊天');
+  assert.doesNotMatch(await page.$eval(list, e => e.textContent), /同名会话/);
+  assert.match(await page.$eval(list, e => e.textContent), /控制台记录/);
+  await page.click('.session-manual summary');
+  await page.type('#manual-session-id', 'local-only');
+  await page.click('#bind-manual-session');
+  await waitText('#manual-session-status', '没有这个会话');
+  await change('#memory-token', 'invalid-fixture-token-of-adequate-length');
+  await waitText('#layers-permissions', '无法读取此池');
+  assert(await page.$eval('#layers-permissions', e => e.classList.contains('error')));
+  await waitText('#dsh-connection-difference-text', '地址和令牌');
+  await page.click('#restore-paired-connection');
+  assert(await page.$eval('#dsh-connection-difference', e => e.hidden));
+  await page.click(read);
+  await waitText('#stage-sessions-status', '已读取 9 个');
+});
+
+test('旧自定义连接、本机部署与两份导出的令牌在切换和重开后独立', { timeout: 45000 }, async t => {
+  const dir = await tempDir(), downloads = join(dir, 'downloads');
+  await mkdir(downloads);
+  const local = await startMemory(t, join(dir, 'local'));
+  const otherToken = 'other-deployment-only-isolated-token';
+  const other = await startMemory(t, join(dir, 'other'), { FISH_MEMORY_TOKEN: otherToken });
+  const pair = join(dir, 'paired.json'), localPort = new URL(local.base).port;
+  await writeFile(join(dir, '.env'), 'FISH_MEMORY_PORT=' + localPort + '\nFISH_MEMORY_TOKEN=' + token);
+  await writeFile(pair, JSON.stringify({ serviceUrl: local.base, token, sessionIds: [] }));
+  await mkdir(join(dir, 'config'));
+  await writeFile(join(dir, 'config/console-state.json'), JSON.stringify({ version: 1, revision: 1, pools: ['fish'],
+    activePool: 'fish', sessions: [], preferences: { models: { recallMode:'keyword', reranking:false }, dsh: { serviceUrl: other.base, token: otherToken } } }));
+  for (const [service, name, credential] of [[local,'本机',token],[other,'外部',otherToken]]) {
+    assert.equal((await service.call('/v1/agent-sessions', { agentId:'hermes', agentName:'Hermes',
+      sessions:[{ sessionId:'session',title:name }] }, { headers:{ authorization:'Bearer ' + credential } })).status, 200);
+  }
+  const setup = await startSetup(t,dir,pair);
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({headless:true,executablePath:process.env.FISH_MEMORY_TEST_CHROME});
+  t.after(() => browser.close());
+  const page = await browser.newPage(); page.setDefaultTimeout(7000);
+  const cdp = await page.createCDPSession();
+  await cdp.send('Page.setDownloadBehavior', {behavior:'allow', downloadPath:downloads});
+  const pane = id => page.click('.nav-item[data-go=' + id + ']');
+  const waitText = (id, value) => page.waitForFunction((id, value) =>
+    document.getElementById(id).textContent.includes(value), {}, id, value);
+  const exportConfig = async (button, name) => {
+    const path = join(downloads,name);
+    await rm(path,{force:true}); await pane('export'); await page.click(button);
+    for (let i=0;i<100;i++) {
+      const bytes=await readFile(path,'utf8').catch(e=>{ if(e.code!=='ENOENT') throw e; });
+      if(bytes) return bytes;
+      await setTimeout(50);
+    }
+    assert.fail('未生成 ' + name);
+  };
+  const check = async (active, credential, label) => {
+    await pane('dsh');
+    await waitText('agent-target-url', active.base);
+    assert(await page.$eval('#agent-connection-editor', e=>e.hidden));
+    await page.click('#read-stage-sessions');
+    await waitText('stage-sessions-list', label);
+    const env=parseEnv(await exportConfig('#export-env','fish-memory.env'));
+    assert.equal(env.FISH_MEMORY_TOKEN,token);
+    assert.equal(env.FISH_MEMORY_PORT,localPort);
+    const dsh=JSON.parse(await exportConfig('#export-dsh','fish-buddy-memory.json'));
+    assert.equal(dsh.serviceUrl,active.base);
+    assert.equal(dsh.token,credential);
+  };
+  await page.goto(setup.base + '/#dsh');
+  await check(other,otherToken,'外部');
+  for(const [mode,active,credential,label] of [['local',local,token,'本机'],['custom',other,otherToken,'外部']]){
+    await pane('dsh'); await page.click('#edit-agent-connection'); await page.select('[name=connectionMode]',mode);
+    assert.equal(await page.$eval('#agent-remote-fields',e=>e.hidden),mode==='local');
+    await page.click('[data-save-pane=dsh]'); await waitText('save-dsh-status','已保存');
+    await page.reload(); await check(active,credential,label);
+  }
+  await pane('dsh'); await page.click('#edit-agent-connection');
+  await page.$eval('#dsh-service-url',(input,next)=>{input.value=next;input.dispatchEvent(new Event('input',{bubbles:true}));},local.base);
+  assert.equal(await page.$eval('#memory-token',input=>input.value),'');
+  await page.click('[data-save-pane=dsh]'); await waitText('save-dsh-status','尚未保存');
+  assert.equal(await page.$eval('#deployment-token',input=>input.value),token);
+});
+
+test('查询词表支持文件、64 KiB 草稿、只读试跑、版本回退及切池时的迟到响应', { timeout: 60000 }, async t => {
+  const root = await tempDir(), cfg = join(root, 'config');
+  await mkdir(cfg);
+  const mem = await startMemory(t, join(root, 'data'), { FISH_MEMORY_POOLS: 'fish,other' });
+  const paired = join(root, 'paired.json');
+  await writeFile(paired, JSON.stringify({ serviceUrl: mem.base, token, sessionIds: [] }));
+  await writeFile(join(root, 'fish-memory.env'), 'FISH_MEMORY_TOKEN=' + token + '\nFISH_MEMORY_PORT=' + new URL(mem.base).port);
+  await writeFile(join(cfg, 'console-state.json'), JSON.stringify({ version: 1, revision: 1,
+    pools: ['fish', 'other'], activePool: 'fish', sessions: [] }));
+  await mem.call('/v1/remember', { requestId: 'inn', key: 'inn', text: '岚溪春游的住宿地点已改订苔纹旅舍。' });
+  const setup = await startSetup(t, root, paired);
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({ headless: true, executablePath: process.env.FISH_MEMORY_TEST_CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.setDefaultTimeout(7000);
+  await page.goto(setup.base);
+  await page.click('.nav-item[data-go=models]');
+  const message = (id, part) => page.waitForFunction((id, part) => document.getElementById('lexicon-' + id).textContent.includes(part), {}, id, part);
+  const click = id => page.click('#lexicon-' + id);
+  const input = (id, v) => page.$eval('#lexicon-' + id, (node, val) => {
+    node.value = val; node.dispatchEvent(new Event('input', { bubbles: true }));
+  }, v);
+  await message('active', '未启用');
+  const pack = JSON.parse(await readFile(new URL('../config/travel.example.json', import.meta.url)));
+  const file = join(root, 'import.json');
+  await writeFile(file, JSON.stringify(pack));
+  await (await page.$('#lexicon-file')).uploadFile(file);
+  await message('draft', 'v1');
+  await input('query', '岚溪春游，最后落脚的地儿叫什么？');
+  await click('preview'); await message('result', '住宿地点');
+  assert.deepEqual((await mem.call('/v1/recalls')).body.traces, []);
+  await click('activate'); await message('active', '1/1');
+  await page.click('#lexicon-entries input'); await message('active', '0/1');
+  const bad = join(root, 'bad.json'); await writeFile(bad, Buffer.from([0xff]));
+  await (await page.$('#lexicon-file')).uploadFile(bad);
+  await message('status', 'UTF-8');
+  await input('json', JSON.stringify({ ...pack, name: ' 错' }));
+  await click('stage'); await message('status', '$.name');
+  const v2 = JSON.stringify({ ...pack, version: 2 });
+  await input('json', '\n'.repeat(65536 - Buffer.byteLength(v2)) + v2);
+  await click('stage'); await message('draft', 'v2');
+  await click('activate'); await message('active', 'v2');
+  await page.select('#lexicon-versions', pack.id + ':1');
+  await click('rollback'); await message('active', '0/1');
+  const cdp = await page.createCDPSession();
+  await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: root });
+  await click('export-active'); await message('status', '已生成');
+  let portable;
+  for (let i = 0; i < 60 && !portable; i++) {
+    await setTimeout(50);
+    portable = await readFile(join(root, 'query-lexicon.json'), 'utf8').catch(e => { if (e.code !== 'ENOENT') throw e; });
+  }
+  assert.deepEqual(JSON.parse(portable), pack);
+  // A concurrent writer wins. The stale browser refreshes without applying its action.
+  const serviceLex = args => mem.call('/v1/query-lexicon', args, { headers: { 'x-fish-memory-pool': 'fish' } });
+  const live = (await serviceLex({ action: 'get' })).body;
+  assert.equal((await serviceLex({ action: 'toggle', entryId: 'lodging', enabled: true, expectedConfigRev: live.configRev })).status, 200);
+  await click('deactivate'); await message('status', '变化'); await message('active', '1/1');
+  let intercepted;
+  const held = new Promise(resolve => { intercepted = resolve; });
+  let hold = true;
+  await page.setRequestInterception(true);
+  page.on('request', req => {
+    if (hold && req.url().endsWith('/api/query-lexicon') && JSON.parse(req.postData()).pool === 'fish') {
+      hold = false; intercepted(req);
+    } else void req.continue();
+  });
+  await click('reload');
+  const old = await held;
+  await page.select('#lexicon-pool', 'other'); await message('active', '未启用');
+  const finished = page.waitForResponse(res => res.request() === old);
+  await old.continue(); await finished;
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await page.$eval('#lexicon-pool', n => n.value), 'other');
+  assert.match(await page.$eval('#lexicon-active', n => n.textContent), /未启用/);
+  assert.equal(await page.$$eval('#lexicon-entries input', nodes => nodes.length), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('MCP 接入卡按实际部署与目标池生成脱敏预览，仅主动复制完整配置时带令牌', { timeout: 45000 }, async t => {
+  const dir = await tempDir(), local = await startMemory(t, join(dir, 'local'));
+  const customToken = 'other-test-"quoted\\path-credential';
+  const other = await startMemory(t, join(dir, 'other'), { FISH_MEMORY_TOKEN: customToken, FISH_MEMORY_POOLS: 'fish,garden' });
+  await local.call('/v1/pools', { name: 'orchard' });
+  const envPath = join(dir, 'fish-memory.env');
+  await writeFile(envPath, 'FISH_MEMORY_PORT=' + new URL(local.base).port + '\nFISH_MEMORY_TOKEN=' + token);
+  const { base } = await startSetup(t, dir, join(dir, 'paired.json'));
+  const expects = { command: process.execPath, script: fileURLToPath(new URL('../src/mcp-server.mjs', import.meta.url)) };
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const browser = await puppeteer.launch({ headless: true, executablePath: process.env.FISH_MEMORY_TEST_CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6500);
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.evaluateOnNewDocument(() => {
+    window.copies = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async text => window.copies.push(text),
+    } });
+  });
+  const preview = () => page.$eval('#mcp-preview', node => node.textContent);
+  const config = text => JSON.parse(text).mcpServers['plastic-memories'];
+  const poolNames = () => page.$$eval('#mcp-pool option', nodes => nodes.map(node => node.value));
+  const edit = (selector, text) => page.$eval(selector, (input, text) => {
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, text);
+  const disabled = () => page.$eval('#mcp-copy-full', button => button.disabled);
+  const copy = async selector => {
+    const before = await page.evaluate(() => window.copies.length);
+    await page.click(selector);
+    await page.waitForFunction(n => window.copies.length === n + 1, {}, before);
+    return page.evaluate(() => window.copies.at(-1));
+  };
+  const assertMasked = async () => {
+    assert(await page.$eval('#mcp-client-card', (card, secrets) => {
+      const strings = [card.textContent, ...[...card.querySelectorAll('*')].flatMap(e => e.getAttributeNames().map(n => e.getAttribute(n)))];
+      return secrets.every(secret => !strings.some(s => s.includes(secret) || s.includes(JSON.stringify(secret).slice(1,-1))));
+    }, [token, customToken]));
+  };
+
+  await page.goto(base + '/#dsh');
+  await page.waitForSelector('#mcp-pool option[value=orchard]');
+  const initial = config(await preview()), masked = '替换为本机记忆服务令牌';
+  assert.deepEqual(initial, { command: expects.command, args: [expects.script],
+    env: { FISH_MEMORY_URL: local.base, FISH_MEMORY_TOKEN: masked } });
+  assert.deepEqual(await page.evaluate(() => window.copies), []);
+  await page.select('#mcp-pool', 'orchard');
+  await page.click('#mcp-write');
+  await page.click('#mcp-history');
+  await edit('[name=localToken]', 'new-unapplied-fixture-token-1234');
+  await edit('[name=port]', '17777');
+  const selected = config(await preview());
+  assert.deepEqual(selected.env, { FISH_MEMORY_URL: local.base, FISH_MEMORY_TOKEN: masked,
+    FISH_MEMORY_POOL: 'orchard', FISH_MEMORY_ALLOW_WRITE: '0', FISH_MEMORY_ALLOW_HISTORY_READ: '1' });
+  assert.deepEqual(config(await copy('#mcp-copy-full')), { ...selected, env: { ...selected.env, FISH_MEMORY_TOKEN: token } });
+  assert.equal(await copy('#mcp-copy-example'), await preview());
+  await assertMasked();
+
+  await page.click('#edit-agent-connection');
+  await page.select('[name=connectionMode]', 'custom');
+  await edit('#dsh-service-url', other.base);
+  assert(await disabled());
+  await edit('#memory-token', customToken);
+  await page.waitForSelector('#mcp-pool option[value=garden]');
+  assert(!(await poolNames()).includes('orchard'));
+  assert.equal(config(await preview()).env.FISH_MEMORY_POOL, undefined);
+  await page.select('#mcp-format', 'toml');
+  const toml = await preview();
+  assert(toml.includes('[mcp_servers.plastic-memories.env]'));
+  assert(toml.includes('FISH_MEMORY_URL = ' + JSON.stringify(other.base)));
+  assert.equal(await copy('#mcp-copy-full'), toml.replace(masked, JSON.stringify(customToken).slice(1,-1)));
+  await assertMasked();
+  await edit('#dsh-service-url', 'https://memory.example.invalid');
+  await edit('#memory-token', customToken);
+  assert(await disabled());
+  assert.match(await page.$eval('#mcp-guidance', node => node.textContent), /本地 MCP 仅允许连接本机回环地址/u);
+  assert.equal(await copy('#mcp-copy-example'), await preview());
+  assert.deepEqual(await poolNames(), ['']);
+  await assertMasked();
+
+  // An already-open console can outlive a service redeployment.
+  await page.select('[name=connectionMode]', 'local');
+  await page.click('.nav-item[data-go="overview"]');
+  const appliedSettings = await readFile(envPath, 'utf8');
+  await writeFile(envPath, 'FISH_MEMORY_PORT=' + new URL(other.base).port + '\nFISH_MEMORY_TOKEN=' + customToken);
+  await page.click('.nav-item[data-go="dsh"]');
+  await page.waitForSelector('#mcp-pool option[value=garden]');
+  await page.select('#mcp-format', 'json');
+  const redeployed = config(await copy('#mcp-copy-full'));
+  assert.equal(redeployed.env.FISH_MEMORY_URL, other.base);
+  assert.equal(redeployed.env.FISH_MEMORY_TOKEN, customToken);
+  assert(!(await poolNames()).includes('orchard'));
+  await assertMasked();
+  await writeFile(envPath, appliedSettings);
+
+  // A portable profile lives outside app/src. Exercise Windows quoting in the actual card.
+  const windows = { command: 'C:\\Plastic memories\\runtime\\node.exe', script: 'C:\\Plastic memories\\app\\src\\mcp-server.mjs' };
+  await page.setRequestInterception(true);
+  page.on('request', async request => {
+    if (!request.url().endsWith('/api/console-state')) return request.continue();
+    const response = await fetch(request.url(), { method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
+      body: request.postData() });
+    const body = await response.json();
+    if (body.deployment) body.deployment.mcp = windows;
+    await request.respond({ status: response.status, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await page.reload();
+  await page.waitForSelector('#mcp-copy-full:not(:disabled)');
+  assert.equal(config(await preview()).command, windows.command);
+  assert.deepEqual(config(await preview()).args, [windows.script]);
+  await page.select('#mcp-format', 'toml');
+  const rows = (await preview()).split('\n');
+  assert(rows.includes('command = ' + JSON.stringify(windows.command)));
+  assert(rows.includes('args = [' + JSON.stringify(windows.script) + ']'));
+  assert.equal(await copy('#mcp-copy-example'), await preview());
+
+  // The generated password in a fresh form has never been applied to any service.
+  await rm(envPath);
+  await page.reload();
+  await page.waitForFunction(() => !document.getElementById('dsh').hidden && document.getElementById('mcp-guidance').textContent.includes('已应用的令牌'));
+  assert(await disabled());
+  assert.deepEqual(await page.evaluate(() => window.copies), []);
+  assert.equal(await copy('#mcp-copy-example'), await preview());
   assert.deepEqual(errors, []);
 });

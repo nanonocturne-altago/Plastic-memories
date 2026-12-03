@@ -1,11 +1,19 @@
 # 第三方来源与鸣谢
 
-本清单于 2026-11-30 按 **0.5.0 实验版（build 59）** 的工作树及本地测试包核对。DSH 插件清单列有八个 JavaScript 模块，并附有宿主兼容指南。[插件清单](dsh/package.json) · [服务锁文件](package-lock.json) · [部署配置](compose.yaml)
+2026-12-02 核对了 **Plastic memories 0.5.0 实验版，macOS arm64 build 80** 的本机试用 App、内置插件和同次服务源码。引用实验时请注明实际使用的构建、宿主、模型及原文读取设置。本页各项联测保留其原始构建号。[软件引用](CITATION.cff)
+
+| 可核对的产物 | 本次实测指纹 |
+| --- | --- |
+| build 80 Mac App 的签名 CDHash | `03417f2cae834f68ec265bc3205e409af56dff41` |
+| App 内的 DSH 插件压缩包 SHA-256（与 build 68、79 相同） | `9befb3edae090f2c53fdb2d813d56b3657d180830b9dfc16cc7a47fa788c4930` |
+
+本机启动脚本另指定服务目录。核对时，该目录中的配置、重排请求和认识页起草代码与 build 80 工作树有差异。下表的四家对话接口按本次服务源码和适配测试记载；复现时还需记录实际启动的服务版本。[服务配置](src/config.mjs) · [重排适配测试](tests/recall.test.mjs)
 
 ## 测试包随附的第三方组件
 
-- **Node.js 24.22.3**。macOS arm64 测试 DMG 的 App 内有 Node 可执行文件和 `Node-LICENSE`，同一磁盘映像另附记忆服务。Windows x64 便携 ZIP 的 `runtime/` 内有 `node.exe` 和上游 `LICENSE`。两端的服务目录均带下表四个 npm 包和各自的许可文件。[Node.js 官方发行目录](https://nodejs.org/dist/v24.22.3/) · [macOS 运行时打包](scripts/prepare-mac-model-runtime.py) · [Windows 打包](scripts/build-windows-portable.py)
-- **llama.cpp b12556、LLVM OpenMP**。两个平台的测试包均附有官方 llama.cpp 运行时归档，供本机启动 `llama-server` 生成嵌入或重排候选。安装前核验归档的 SHA-256，GGUF 模型由用户另选。macOS 归档含 llama.cpp 的 MIT 许可。Windows Vulkan x64 归档含 `libomp.dll` 与 `LICENSE-LLVM-OpenMP`（Apache-2.0 with LLVM Exceptions）。本清单文末也收录了该版本 llama.cpp 的许可原文。[llama.cpp b12556](https://github.com/ggml-org/llama.cpp/releases/tag/b12556) · [LLVM OpenMP](https://openmp.llvm.org/) · [运行时管理](src/local-llama.mjs)
+- **Mac 本机试用 App** 内含 Node.js 24.22.3、`Node-LICENSE` 及 llama.cpp b12556 的官方 arm64 归档。归档带 MIT 许可，安装前按 SHA-256 校验。本地嵌入和重排所用的 GGUF 权重由用户另选。启动脚本连接单独的试用服务目录。[Node.js 官方发行目录](https://nodejs.org/dist/v24.22.3/) · [llama.cpp b12556](https://github.com/ggml-org/llama.cpp/releases/tag/b12556) · [运行时打包](scripts/prepare-mac-model-runtime.py)
+- **DSH 插件与记忆服务**。App 内的插件有十个 JavaScript 模块，新增的 `write-review.mjs` 和 `source-statements.mjs` 用于写入复核、区分说话者和证据来源。插件同时附有问答证据规则和宿主兼容指南。从 build 59 到本次核对，服务的 npm 锁文件一致，仍使用下表四个直接或间接依赖。[插件清单](dsh/package.json) · [问答证据规则](dsh/ANSWERING.md) · [宿主兼容指南](dsh/HOST-COMPATIBILITY.md) · [服务锁文件](package-lock.json)
+- **历史测试包（build 59）**。Mac DMG 单独附带记忆服务，Windows x64 便携 ZIP 含 `runtime/node.exe` 和上游 `LICENSE`，两端服务目录都附有四个 npm 包及各自许可。该 Windows 包的 llama.cpp Vulkan 归档还含 LLVM OpenMP 的 `libomp.dll` 和 `LICENSE-LLVM-OpenMP`（Apache-2.0 with LLVM Exceptions）。llama.cpp 的 MIT 许可全文见文末。[Windows 打包](scripts/build-windows-portable.py) · [LLVM OpenMP](https://openmp.llvm.org/)
 
 ## 服务依赖与外部接口
 
@@ -14,6 +22,7 @@
 | Josh Wolfe 的 yazl 3.3.1、yauzl 3.4.0 | 服务用 yazl 生成 ZIP，用 yauzl 回读校验备份并在恢复时解包。yazl 引入 Brian J. Brennan 的 buffer-crc32 1.0.0，yauzl 引入 Andrew Kelley 的 pend 1.2.0。四个包均为 MIT。 | [yazl](https://github.com/thejoshwolfe/yazl) · [yauzl](https://github.com/thejoshwolfe/yauzl) · [buffer-crc32](https://github.com/brianloveswords/buffer-crc32) · [pend](https://github.com/andrewrk/node-pend) · [恢复实现](src/restore-backup.mjs) |
 | Node.js、SQLite、Docker Compose、Qdrant | 服务通过 Node.js 的 SQLite 接口保存事实、修订和证据，以 FTS5 检索关键词。Compose 使用 Node 24 基础镜像和 Qdrant 1.20.0；Qdrant 提供温层与会话冷档的向量索引、带范围的查询及备份快照。 | [Node.js SQLite](https://nodejs.org/api/sqlite.html) · [SQLite FTS5](https://sqlite.org/fts5.html) · [Compose](https://github.com/docker/compose) · [Qdrant](https://github.com/qdrant/qdrant) |
 | DeepSeek Harness、DeepSeek API | DSH 插件使用会话事件、工具注册、上下文注入和模型路由。服务还可单独调用 DeepSeek 对话 API，以 JSON 选出与查询相关的候选记忆。 | [DSH 插件入口](dsh/index.mjs) · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) · [API 文档](https://api-docs.deepseek.com/guides/json_mode/) |
+| OpenAI、DeepSeek、Google Gemini、阿里云百炼（Qwen） | build 80 的可选对话重排可使用宿主提供的模型和凭据。服务用 Node.js 的 `fetch` 调用所选服务商的 Chat Completions 兼容端点，以 JSON 返回候选编号。四家的贡献为接口与模型服务；本项目实现请求和结果校验。 | [本项目判别请求](src/judgment.mjs) · [OpenAI](https://platform.openai.com/docs/api-reference/chat/create) · [DeepSeek](https://api-docs.deepseek.com/) · [Gemini](https://ai.google.dev/gemini-api/docs/openai) · [百炼](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope) |
 | llama.cpp、Qwen 团队 | 通过 llama.cpp 调用 Qwen3-Embedding 生成向量，或调用 Qwen3-Reranker 对候选评分。0.6B 与 8B 重排器均已实际推理并完成留出集对照。 | [llama.cpp](https://github.com/ggml-org/llama.cpp) · [Qwen 模型系列](https://github.com/QwenLM/Qwen3-Embedding) |
 
 ## 格式、宿主与设计参考
@@ -36,6 +45,21 @@
 - **DSH 分级对话评测**通过 Stage 会话适配器驱动 DeepSeek Harness。在线组调用 DeepSeek 的 Anthropic Messages 兼容接口，复测自动提取、召回和原文读取权限。[评测说明](eval/graded-dialogue/README.md) · [DeepSeek 接口文档](https://api-docs.deepseek.com/guides/anthropic_api/)
 
 ## 同类项目实测与实现参考
+
+### 12 月的宿主兼容性与错误记忆实验
+
+12 月 1 日的共存实验使用 build 68、DeepSeek Harness 0.2.2-rc.3 和 Cordis 4.1.0。三个第三方插件分别安装在隔离的 DSH 环境中。Plastic memories 通过 DSH 的压缩事件记录被覆盖的消息序号，按会话和范围归档。原文回读和工具同名测试核查的是各插件一起运行时的表现。[DSH](https://github.com/deepseek-ai/deepseek-harness) · [Cordis](https://github.com/cordiverse/cordis) · [本项目归档实现](src/session-volumes.mjs)
+
+| 项目与作者 | 实际使用及归属 |
+| --- | --- |
+| zman406986 · CREMATOR | 运行 `cremator-dsh` 和 `@cremator/core` 0.1.3，用其忘却工具和重复读取裁剪机制检查工具输出裁剪后能否按回执恢复原文。[上游项目](https://github.com/zman406986/Agent-Memory-CREMATOR) |
+| tuhengyu（Toctsu）· dsh-full-life-memory | 测试 `@tuhengyu/dsh-full-life-memory` 0.8.0 的上下文折叠。另在上游测试副本中适配配置读取，分别触发宿主接受与拒绝替换，检查 Plastic memories 的归档何时封卷。build 72 的拒绝替换复测也用了该副本；此处的直接修改仅用于联测。[0.8.0 发行包](https://www.npmjs.com/package/@tuhengyu/dsh-full-life-memory/v/0.8.0) · [项目仓库](https://github.com/Toctsu/dsh-full-life-memory) |
+| MarsStorm · dsh-hierarchical-fishmemory、空气凤梨 · feiyu-memory | 双库实验使用 Mars 1.41.1。我们在两个库中给同一件藏品写入不同编号，再核对绑定与未绑定会话中的同名 `fish_recall` 究竟读了哪个库。MarsStorm 在该版本的 README 中将日记引擎设计与大部分文档归功于空气凤梨的 feiyu-memory。[Mars 实测提交与署名](https://github.com/MarsStorm/dsh-hierarchical-fishmemory/blob/014e2cd3f456746900c512a0a656a7597dc09289/README.md) · [feiyu-memory](https://github.com/AirPineApplea/feiyu-memory) |
+| Mieksido · SurfCore | 12 月 2 日用 build 79 的记忆 HTTP 接口与 SurfCore `v0.8.11-pre-release.1` 做隔离实验。实际调用其目标形成与下一步选择接口，对照“更正一条记忆”与“撤回依赖该记忆的提醒目标”。提醒是合成用例，实验只观察可选动作，没有对外发送提醒。SurfCore 用于验证两个系统的行为边界。[SurfCore 实测提交](https://github.com/Mieksido/surfcore/tree/c5a2db9f45c886a296effafc245b5fcb054ebaa7) |
+
+**评测宿主与模型。** 共存实验的问答使用本地 Qwen3-1.7B Q8_0。build 68/69 的压缩后召回对照在 DSH/Stage 中使用 DeepSeek V4 Flash；另在 Hermes Agent 中用 Qwen 4 Max 与 DeepSeek V4 Flash 比较相同材料的回答。连续 20 轮的对照还使用了 Mac 版 Gemini App。SurfCore 实验使用本地记录的 `qwen3.8-27b-orig.gguf`，经 llama.cpp 直接调用或由 Hermes Agent 调用。这里列出的是实验环境和记录的模型名。[Qwen3-1.7B 模型卡](https://huggingface.co/Qwen/Qwen3-1.7B) · [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+
+### 11 月的八个对照项目
 
 2026-11-26，我们编写对照用例，用合成数据在隔离环境中实测了以下八个项目。表中链接指向当时检出的提交。前三项影响了控制台的只读交互，第四项用于短查询实验。
 

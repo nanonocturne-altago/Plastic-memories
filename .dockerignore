@@ -2,6 +2,9 @@
 !Dockerfile
 !package.json
 !package-lock.json
+!config/
+config/*
+!config/mcp-client.example.json
 !src/
 !src/**
 !dsh/
@@ -9,3 +12,4 @@
 !dsh/package.json
 !dsh/cordis.patch.yml
 !dsh/HOST-COMPATIBILITY.md
+!dsh/ANSWERING.md

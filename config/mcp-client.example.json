@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "plastic-memories": {
+      "command": "/absolute/path/to/node",
+      "args": [
+        "/absolute/path/to/src/mcp-server.mjs"
+      ],
+      "env": {
+        "FISH_MEMORY_URL": "http://127.0.0.1:8787",
+        "FISH_MEMORY_TOKEN": "替换为本机记忆服务令牌"
+      }
+    }
+  }
+}

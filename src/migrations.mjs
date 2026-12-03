@@ -12,6 +12,7 @@ export function factSlot(text, kind) {
   return property ? createHash('sha256').update(JSON.stringify(property)).digest('hex') : null;
 }
 
+// legacy-fact-slot-compat: v3 migration uses the original withdrawal grammar.
 // Only retire an old automatic value when a later, grounded decision explicitly
 // withdraws that very value. Other collisions remain editable in the console.
 function retireSupersededAliases(db) {

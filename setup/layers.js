@@ -4,38 +4,64 @@ window.createLayerOverview = function (viewer, pools) {
   const session = el('layers-session');
   const unavailable = '未取得状态，请检查服务连接和版本。';
   let generation = 0, permissionGeneration = 0, timer, permissionViewVisible = false;
-  let entries = [], permissionPool;
+  const poolPicker = el('permission-pool');
+  let entries = [], permissionPool, chosenPool, lastCatalogGeneration, permissionMessage = '', permissionFailed = false;
 
   function displayPermission() {
     const live = entries.find(entry => entry.id === session.value)?.historyPermissions;
-    el('layers-permissions').textContent = !session.value ? '选择已绑定会话查看权限。' : !live
-      ? '未取得该会话的运行权限。请打开聊天并确认插件已更新。'
-      : '保存新副本' + (live.captureTurns ? '已开启' : '已关闭') + ' · 聊天读取原文' + (live.allowHistoryRead ? '已开启' : '已关闭');
+    const note = el('layers-permissions');
+    note.classList.toggle('error', permissionFailed);
+    note.textContent = permissionMessage || (!session.value
+      ? (session.options.length > 1 ? '请选择会话查看运行回报。' : '此池暂无已绑定或已上报的会话。')
+      : !live ? '尚未收到此会话的原文权限。请打开会话，并检查宿主适配器是否支持上报。'
+      : '保存新副本' + (live.captureTurns ? '已开启' : '已关闭') + ' · 聊天读取原文' + (live.allowHistoryRead ? '已开启' : '已关闭'));
+    if (live && !session.value.startsWith('agent:')) {
+      const changed = ['captureTurns', 'allowHistoryRead'].some(key =>
+        document.querySelector('#dsh [name="' + key + '"]').checked !== live[key]);
+      if (changed) note.textContent += '。当前开关与该会话的运行回报不同。';
+    }
+  }
+  for (const control of document.querySelectorAll('#dsh [name=captureTurns], #dsh [name=allowHistoryRead]')) {
+    control.addEventListener('input', displayPermission);
   }
   session.onchange = displayPermission;
+  poolPicker.onchange = () => { chosenPool = poolPicker.value; void refreshPermissions(); };
 
   async function refreshPermissions() {
     clearTimeout(timer);
-    const n = ++permissionGeneration, target = viewer.layerTarget();
+    if (!pools.state.pools.includes(chosenPool)) chosenPool = undefined;
+    const n = ++permissionGeneration, target = viewer.layerTarget(undefined, chosenPool);
+    poolPicker.replaceChildren(...pools.state.pools.map(name => new Option(name, name, false, name === target.pool)));
     const records = pools.state.sessions.filter(s => s.selected && s.pool === target.pool && pools.canBind(s.sessionId, s.pool));
-    const names = new Map(records.map(s => [s.sessionId, '[' + s.agentName + '] ' + s.title]));
-    function show(rows) {
+    const names = new Map(records.map(s => [s.sessionId, '[' + (s.agentName || s.agentId || 'DSH') + '] ' + s.title]));
+    function show(rows, message = '', failed = false) {
       const selected = permissionPool === target.pool ? session.value : '';
       permissionPool = target.pool;
+      permissionMessage = message;
+      permissionFailed = failed;
       entries = rows;
-      for (const { id } of rows) if (!names.has(id)) names.set(id, '[DSH] ' + id);
+      for (const { id } of rows) if (!names.has(id)) {
+        const known = pools.localSessions.find(row => row.sessionId === id);
+        const agent = known?.agentName || (/^agent:([^:]+):/.exec(id)?.[1] ?? 'DSH');
+        names.set(id, '[' + agent + '] ' + (known?.title || id));
+      }
       session.replaceChildren(new Option('选择会话', ''), ...Array.from(names, ([id, name]) => new Option(name, id)));
       session.value = names.has(selected) ? selected : names.size === 1 ? names.keys().next().value : '';
-      el('layers-permission-pool').textContent = '记忆池 ' + target.pool;
+      session.disabled = !names.size;
       displayPermission();
     }
-    if (permissionPool !== target.pool) show([]);
-    let rows;
-    try { rows = (await target.read('layers', { view: 'permissions' })).sessions; }
-    catch { rows = []; }
-    if (n !== permissionGeneration) return;
-    show(rows);
-    if (permissionViewVisible && !document.hidden) timer = setTimeout(refreshPermissions, 8000);
+    if (permissionPool !== target.pool || lastCatalogGeneration !== pools.catalogGeneration) {
+      lastCatalogGeneration = pools.catalogGeneration;
+      show([], '正在读取所选记忆池的会话权限…');
+    }
+    try {
+      const { sessions } = await target.read('layers', { view: 'permissions' });
+      if (!Array.isArray(sessions)) throw Error('无效的权限回报');
+      if (n === permissionGeneration) show(sessions);
+    } catch {
+      if (n === permissionGeneration) show([], '无法读取此池的会话权限。请检查记忆服务地址、令牌和运行状态。', true);
+    }
+    if (n === permissionGeneration && permissionViewVisible && !document.hidden) timer = setTimeout(refreshPermissions, 8000);
   }
 
   async function refresh() {

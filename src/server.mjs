@@ -19,6 +19,8 @@ import { openMemoryPools, validPoolName } from './pools.mjs';
 import { pageAction, pageWorker } from './page-drafting.mjs';
 import { PageError } from './project-pages.mjs';
 import { readStageSessions } from './stage-sessions.mjs';
+import { LexiconError } from './query-lexicon-store.mjs';
+import { queryLexiconAction } from './query-lexicon-api.mjs';
 import { readProgramBuild } from './program.mjs';
 
 const maxBodyBytes = 72 * 1024;
@@ -165,7 +167,7 @@ function send(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
-async function readJson(request, limit = maxBodyBytes) {
+async function readJson(request, limit = maxBodyBytes, strictUtf8 = false) {
   if (!request.headers['content-type']?.toLowerCase().startsWith('application/json')) {
     throw new HttpError(415, 'Content-Type 需要 application/json');
   }
@@ -180,7 +182,8 @@ async function readJson(request, limit = maxBodyBytes) {
     chunks.push(chunk);
   }
   try {
-    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const bytes = Buffer.concat(chunks);
+    const data = JSON.parse(strictUtf8 ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8'));
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('object required');
     return data;
   } catch {
@@ -405,6 +408,7 @@ async function route(request, response) {
   }
   const explicit = request.headers['x-fish-memory-pool'];
   const management = ['/v1/backup','/v1/overview-status','/v1/status','/v1/embedding-check'].includes(pathname);
+  if (pathname === '/v1/query-lexicon' && !explicit) throw new HttpError(400, '词表操作需要显式选择记忆池。');
   if (!explicit && !pools.legacyPool && !management) throw new HttpError(409, '原默认池已删除，请在 Agent 中显式绑定记忆池。');
   const pool = pools.get(explicit);
   if (!pool) throw new HttpError(404, '记忆池尚未创建，请在控制台添加后保存并启动');
@@ -427,6 +431,10 @@ async function routePool(request, response, { pathname, searchParams, method, co
         staleRefs: pages.reduce((sum, p) => sum + p.staleRefs, 0) },
       sessions,
     });
+  }
+  if (pathname === '/v1/query-lexicon' && method === 'POST') {
+    const body = await readJson(request, 160 * 1024, true);
+    return send(response, 200, await queryLexiconAction(body, config, store, index, scope));
   }
   if (pathname === '/v1/project-page' && method === 'POST') return send(response,200,pageAction(config,store,scope,await readJson(request)));
   if (pathname === '/v1/auto-review' && method === 'POST') {
@@ -658,8 +666,9 @@ async function routePool(request, response, { pathname, searchParams, method, co
   if (pathname === '/v1/context' && method === 'POST') {
     const body = await readJson(request);
     const query = string(body.query, 'query', limits.query, true) || '';
+    const decisionOnlyFor = body.decisionOnlyFor === undefined ? undefined : string(body.decisionOnlyFor, 'decisionOnlyFor', limits.query);
     return send(response, 200, await buildContext(query, config, store, index, health.reportRerank, scope,
-      body.includeArchive === true ? history : undefined, body.allowHistoryEvidence === true, history.refresh));
+      body.includeArchive === true ? history : undefined, body.allowHistoryEvidence === true, history.refresh, decisionOnlyFor));
   }
   if (pathname === '/v1/remember' && method === 'POST') {
     const body = await readJson(request);
@@ -798,7 +807,7 @@ export const server = createServer({ headersTimeout: 10000, requestTimeout: 1500
   activeRequests++;
   route(request, response).catch(err => {
     if (err instanceof PoolRemovalError) return send(response, 409, { error: err.message });
-    if (err instanceof HttpError || err instanceof HistoryError || err instanceof PageError) return send(response, err.status, { error: err.message });
+    if (err instanceof HttpError || err instanceof HistoryError || err instanceof PageError || err instanceof LexiconError) return send(response, err.status, { error: err.message });
     console.error(`[fish-memory] 请求失败 (${err.code || err.name})`);
     if (!response.headersSent) send(response, 500, { error: '记忆服务处理失败' });
     else response.destroy();

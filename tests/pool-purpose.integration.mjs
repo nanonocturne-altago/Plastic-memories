@@ -18,9 +18,11 @@ test('通过控制台新建、补填、清空用途，重开和两类 ZIP 恢复
     const page = await browser.newPage();
     page.setDefaultTimeout(7000);
     page.on('pageerror', err => errors.push(err.message));
+    const loaded = page.waitForResponse(response => response.url().endsWith('/api/console-state') && response.ok());
     await page.goto(setup.base);
+    await loaded;
     await page.click('.nav-item[data-go="service"]');
-    await page.evaluate(() => memoryPools.ready);
+    await page.waitForSelector('#service-companion option:checked');
     return page;
   };
   const create = async (page, name, purpose) => {
@@ -47,8 +49,11 @@ test('通过控制台新建、补填、清空用途，重开和两类 ZIP 恢复
     await page.click('#pool-removal-preview [data-cancel]');
   };
   const select = async (page, name) => {
+    if (await page.$eval('#service-companion', el => el.value) === name) return;
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/console-state')
+      && JSON.parse(response.request().postData() || '{}').state?.activePool === name);
     await page.select('#service-companion', name);
-    await page.evaluate(() => memoryPools.flush().then(() => true));
+    assert.equal((await saved).status(), 200);
   };
   const notes = { fish: '写作约定', queued: '离线登记用途', letters: '编辑后的用途 <工作室> & 校对' };
   let page = await open();

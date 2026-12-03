@@ -1,24 +1,27 @@
+import { otherPublication, publishingStep, publishingAttribute, publishingTopics, printRunWitness, legacyProjectTitle } from './publishing-compat.mjs';
 import { recallTerms, terms } from './text.mjs';
-import { evidenceInScope, namedDecisions, pendingDecisions, projectProperty, sameDecisionSubject, userAssertions, workTitles } from '../dsh/memory-contract.mjs';
+import { normalizeDecisionQuery } from './query-rewrite.mjs';
+export { normalizeDecisionQuery };
+import { evidenceInScope, namedDecisions, pendingDecisions, projectProperty, sameDecisionSubject, userAssertions } from '../dsh/memory-contract.mjs';
 
 // Terms for separate requested attributes should not compete against each
 // other under the relative score threshold for the whole query.
-export function questionTopics(query) {
+export function otherObject(text) {
+  return otherPublication(text) || /另一[本部个项份种]|其他(?:作品|项目|主题|对象|方案|材料)/u.test(text);
+}
+
+export function questionTopics(query, publishingCompat = true) {
   // Keep the named operation when a comma separates it from “哪道工序”.
   const step = query.match(/^([^，。！？?]{2,80}?)(?:之|以)?(前|后)[，,]?[^，。！？?]{0,24}(?:工序|步骤|工步)(?:是什么|是哪.{0,4}|[？?])/u);
   if (step && !/[、；;]/u.test(query) && !/(?:分别|还要|以及)/u.test(query)) {
     const title = query.match(/《[^》]+》/u)?.[0] || '';
-    const anchor = step[1].replace(/《[^》]+》|^(?:在|要|请问)|的|(?:之前|之后)$/gu,'')
-      .replace(/(?:寄出|寄送|邮寄)(?:样本|样品|样书)/u,'寄样').replace(/^(?:完成|进行)/u,'').trim();
+    const operation = step[1].replace(/《[^》]+》|^(?:在|要|请问)|的|(?:之前|之后)$/gu,'')
+      .replace(/^(?:完成|进行)/u,'').trim();
+    const anchor = publishingCompat ? publishingStep(operation) : operation;
     if (anchor.length >= 2 && anchor.length <= 12) return [title + anchor + step[2] + '一道工序'];
   }
-  const titles = [...query.matchAll(/《[^》]+》/gu)].map(m => m[0]);
-  if (titles.length === 1 && /首印(?:量|册数|数|数量)?(?:是|有)?多少(?:册|本)?/u.test(query) &&
-      !/原来|以前|当初|增加|改到|从|分别|另外|以及|还有|[、；;]/u.test(query)) return [titles[0] + '首印量'];
-  if (titles.length > 1 && /署名|落款/u.test(query) &&
-      titles.every(title => query.includes(title + '现名')) &&
-      !/原名|旧名|曾用|由来/u.test(query)) return [...new Set(titles)].slice(0,4).map(title => title + '署名');
-  if (titles.length === 1 && /^(?:请问)?《[^》]+》的?(?:以前|之前|当初|原先)(?:打算|准备|计划)?用(?:什么|哪个)(?:封面)?(?:署名|落款)[？?，,。 ]*(?:(?:现在|目前)(?:还在用|还用)吗[？?。 ]*)?$/u.test(query.trim())) return [titles[0] + '的署名'];
+  const specialized = publishingCompat && publishingTopics(query);
+  if (specialized) return specialized;
   const topics = new Set();
   const questions = /([^。！？!?：:\n]{2,120}?)(?:究竟|到底|分别|各自|各)?(?:是|叫|有|为)(?:什么|哪[个些位]|谁)/gu;
   for (const match of query.matchAll(questions)) {
@@ -28,7 +31,7 @@ export function questionTopics(query) {
     for (const part of parts) {
       const named = part.match(/《[^》]+》/u)?.[0];
       if (named) inherited = named;
-      else if (/另一本|另一[本部个]|其他刊物/u.test(part)) inherited = '';
+      else if (otherObject(part)) inherited = '';
       const topic = (inherited && !named ? inherited + '的' : '') + part.replace(/又$|(?:的)?(?:名字|名称)$/u, '').trim();
       if (topic.length >= 2 && topic.length <= 32 && recallTerms(topic).length) topics.add(topic);
     }
@@ -36,13 +39,13 @@ export function questionTopics(query) {
   return [...topics].slice(0, 4);
 }
 
-function topicTerms(topic) {
-  const attribute=topic.replace(/《[^》]+》的?/gu,'').replace(/(?:封面)?落款|封面署名/gu,'署名');
-  return recallTerms(attribute);
+function topicTerms(topic, publishingCompat) {
+  const attribute=topic.replace(/《[^》]+》的?/gu,'');
+  return recallTerms(publishingCompat ? publishingAttribute(attribute) : attribute);
 }
-function coversTopic(quote, wanted) {
+function coversTopic(quote, wanted, publishingCompat) {
   if (!wanted.length) return false;
-  const tokens = new Set(topicTerms(quote));
+  const tokens = new Set(topicTerms(quote, publishingCompat));
   const hits = wanted.filter(term => tokens.has(term)).length;
   return hits >= Math.min(2, wanted.length) && hits / wanted.length >= 0.4;
 }
@@ -59,16 +62,16 @@ function supportsStep(topic, quote) {
   });
 }
 
-export function historyWitness(topic, store, scope, previous = false) {
-  const wanted = topicTerms(topic);
-  if (/另一本|另一[本部个]|其他刊物/u.test(topic) && !/《[^》]+》/u.test(topic)) return;
+export function historyWitness(topic, store, scope, previous = false, publishingCompat = true) {
+  const wanted = topicTerms(topic, publishingCompat);
+  if (otherObject(topic) && !/《[^》]+》/u.test(topic)) return;
   const hits = store.history.search(topic, { kind: 'turn', limit: 12, scope });
   const matches = [];
   for (const hit of hits) {
     const turn = store.getTurn(hit.session_id, hit.turn_id, scope);
     if (!turn) continue;
     const quote = userAssertions([{ speaker: 'user', quote: turn.user_text }])
-      .find(line => line.length <= 200 && evidenceInScope(scope, turn.user_text, line) && compatibleTitle(topic, line) && (supportsStep(topic, line) ?? coversTopic(line, wanted)));
+      .find(line => line.length <= 200 && evidenceInScope(scope, turn.user_text, line) && compatibleTitle(topic, line) && (supportsStep(topic, line) ?? coversTopic(line, wanted, publishingCompat)));
     if (!quote) continue;
     const superseded = store.supersededQuote(hit.session_id, hit.turn_id, quote, scope);
     if (!superseded || previous) matches.push({ topic, quote, documentId: hit.id, eventAt: hit.event_at,
@@ -93,21 +96,14 @@ export function previousDecisionWitness(topic, store, scope, before) {
   }
 }
 
-// Standard written-name paraphrases may omit the word 署名 altogether.
-export function normalizeDecisionQuery(query) {
-  return query.replace(/封面(?:上)?(?:该|要|应该)?(?:写|印|用)(?:谁的名字|哪个名字)/gu, '封面署名是什么')
-    .replace(/封面落款/gu, '封面署名').replace(/用的那个盒子/gu, '盒子')
-    .replace(/(?:已经?|现在)?(?:确定|定下(?:来)?|定好|敲定|定)(?:了[吗没]|了吗|没有)/gu, '是什么');
-}
-
-export function wantsPreviousValue(query, subject) {
+export function wantsPreviousValue(query, subject, publishingCompat = true) {
   const clauses = query.split(/[，,。；;！？!?\n]/u);
   const past = /撤回前|更改前|变更前|曾用|曾经|当初|最初|最早|一开始|原先|原来|当时|过去|以往|旧的|以前|之前/u;
   const explicitCurrent = /现在|当前|目前|最新|如今/u;
   if (/(?:哪[一个项些本]|其中|有无|有没有).{0,10}(?:后来|曾经|中途)?(?:变更|改过|撤回|更改|改了)/u.test(query)) return true;
   return clauses.some(clause => past.test(clause) && !explicitCurrent.test(clause)
-    && (!subject || normalizeDecisionQuery(clause).includes(subject)
-      || questionTopics(normalizeDecisionQuery(clause)).some(topic => sameDecisionSubject(topic, subject)))
+    && (!subject || normalizeDecisionQuery(clause, publishingCompat).includes(subject)
+      || questionTopics(normalizeDecisionQuery(clause, publishingCompat), publishingCompat).some(topic => sameDecisionSubject(topic, subject)))
     && !/(?:之前|以前).{0,20}(?:已经?|说过.{0,8})(?:取消|撤回)/u.test(clause));
 }
 
@@ -115,60 +111,6 @@ export function compatibleTitle(query, text) {
   const titles = value => [...value.matchAll(/《([^》]+)》/gu)].map(match => match[1]);
   const asked = titles(query), named = titles(text);
   return !asked.length || (named.length > 0 && named.every(title => asked.includes(title)));
-}
-
-function printRunWitness(topic, row, proof) {
-  const asked = projectProperty(topic);
-  if (asked?.attribute !== '首印量') return;
-  const property = projectProperty(row.text);
-  if (property?.title !== asked.title || property.attribute !== asked.attribute) return;
-  const count = /(?:改为|改成|调整为|定为|为|是)([零〇一二两三四五六七八九十百千万\d]+[册本])/gu;
-  const affirmed = (text, match) => {
-    const before = text.slice(0, match.index).split(/[，,。；;]/u).at(-1);
-    const tail = text.slice(match.index + match[0].length);
-    return !/原先|原定|此前|曾经|曾用|旧(?:的|方案|计划|数)|原计划|当初|曾$/u.test(before)
-      && !/^[，,。；;]?\s*(?:现|现在|已|已经|随后|后来)?(?:作废|取消|撤回|弃用|失效)/u.test(tail);
-  };
-  const values = [...row.text.matchAll(count)];
-  if (values.length !== 1 || !affirmed(row.text, values[0]) || /待定|未定|尚未|暂缓|可能|如果|拟定|考虑|并非|不(?:是|改|定|为)|没有(?:定|改)|计划取消/u.test(row.text)) return;
-  for (const source of proof.filter(e => e.status === 'verified' && e.speaker === 'user')) {
-    for (const line of userAssertions([source])) {
-      if (projectProperty(line)?.title !== asked.title || projectProperty(line)?.attribute !== asked.attribute) continue;
-      const evidence = [...line.matchAll(count)];
-      if (evidence.length === 1 && evidence[0][1] === values[0][1] &&
-          affirmed(line, evidence[0])) {
-        const subject = '《' + asked.title + '》的首印量';
-        return { subject, text: subject + '为' + values[0][1] + '。', clause: evidence[0][0], source };
-      }
-    }
-  }
-}
-
-// Older facts sometimes refer to “该书”. Resolve only an explicit publication
-// identifier with a unique, independently attested title in the current scope.
-function legacyProjectTitle(row, store, scope) {
-  if (workTitles(row.text).length || !/^(?:该书|该刊|本书|本刊)(?:的)?装订暗号/u.test(row.text)) return;
-  const identifier = text => {
-    const clause = text.split(/[，,。；;！？?]/u).find(part => part.includes('装订暗号'));
-    if (!clause || /原先|原定|以前|旧|取消|作废|撤回|停用|不再|可能|如果|并非|不是/u.test(clause)) return;
-    return /装订暗号(?:是|为)\s*[「“"]?([\p{L}\p{N}_-]{3,48})(?=[」”"（(]|$)/u.exec(clause)?.[1];
-  };
-  const value = identifier(row.text);
-  if (!value) return;
-  const refs = store.namedReferences(value, scope);
-  if (refs.length > 32) return;
-  const titles = new Set();
-  let attested = false;
-  for (const ref of refs) {
-    if (identifier(ref.text) !== value) continue;
-    const names = workTitles(ref.text);
-    for (const title of names) titles.add(title);
-    if (names.length !== 1) continue;
-    const proof = store.evidence({ key: ref.key, revision: ref.revision, scope });
-    attested ||= userAssertions(proof.filter(e => e.speaker === 'user' && e.status === 'verified')).some(line =>
-      workTitles(line).length === 1 && workTitles(line)[0] === names[0] && identifier(line) === value);
-  }
-  return attested && titles.size === 1 ? [...titles][0] : undefined;
 }
 
 function pendingWitness(topic, row, proof) {
@@ -202,9 +144,10 @@ function pendingWitness(topic, row, proof) {
 }
 
 export function topicWitnesses(topics, store, scope, config, query) {
+  const publishingCompat = config.publishingCompat !== false;
   const witnesses = new Map(), decisions = new Map();
-  for (const topic of topics.length ? topics : [normalizeDecisionQuery(query)]) {
-    if (/另一本|另一[本部个]|其他刊物/u.test(topic) && !/《[^》]+》/u.test(topic)) continue;
+  for (const topic of topics.length ? topics : [normalizeDecisionQuery(query, publishingCompat)]) {
+    if (otherObject(topic) && !/《[^》]+》/u.test(topic)) continue;
     const tokens = terms(topic);
     const ordinary = store.keywords(tokens, scope, 24);
     const revised = store.keywords(tokens, scope, 24, true);
@@ -213,20 +156,20 @@ export function topicWitnesses(topics, store, scope, config, query) {
     // generated question label carry no information about the document.
     const search = topic.replace(/[前后]一道工序$/u, '');
     const { candidates } = candidateSignals(search, lexical, null, store, scope, config);
-    const wanted = topicTerms(topic);
+    const wanted = topicTerms(topic, publishingCompat);
     const byKey = new Map();
     const supported = candidates.filter(({ row }) => {
       const directTitle = compatibleTitle(topic, row.text);
       const property = directTitle ? null : projectProperty(topic);
-      if (!directTitle && (!property || legacyProjectTitle(row, store, scope) !== property.title)) return false;
+      if (!directTitle && (!publishingCompat || !property || legacyProjectTitle(row, store, scope) !== property.title)) return false;
       const proof = store.evidence({ key: row.key, revision: row.revision, scope });
       const pending = ((!directTitle || compatibleTitle(query, row.text)) && pendingWitness(topic, row, proof))
-        || (directTitle && topics.length && printRunWitness(topic, row, proof));
+        || (publishingCompat && directTitle && topics.length && printRunWitness(topic, row, proof));
       if (pending) { byKey.set(row.key, pending); return true; }
       if (!directTitle) return false;
       const quotes = userAssertions(proof.filter(e => e.status === 'verified'));
       if (!proof.some(e => e.quote) && row.origin === 'explicit') quotes.push(row.text);
-      return quotes.some(quote => supportsStep(topic, quote) ?? coversTopic(quote, wanted));
+      return quotes.some(quote => supportsStep(topic, quote) ?? coversTopic(quote, wanted, publishingCompat));
     });
     // A current user decision about this attribute outranks an older direct
     // answer. A later grounded answer can in turn supersede the pending state.
@@ -282,7 +225,7 @@ export function retrievalProfile(config, semantic = Boolean(config.rerankUrl)) {
     : { strategy: 'conservative_hybrid', limit: 24, minScore: config.vectorMinScore ?? 0.62, poolLimit: 24 };
 }
 
-export function candidateSignals(query, lexical, points, store, scope, config = {}, singleWord = '') {
+export function candidateSignals(query, lexical, points, store, scope, config = {}, singleWord = '', addedTerms = [], expanded = []) {
   const vectors = new Map(), rows = new Map(), ranks = new Map();
   let staleVectorCount = 0;
   const validVector = [];
@@ -292,10 +235,11 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
     if (!Number.isFinite(point.score)) continue;
     vectors.set(row.key, point.score); validVector.push(row);
   }
-  for (const list of [lexical, validVector]) for (const [rank, row] of list.entries()) {
+  for (const list of [lexical, validVector, expanded]) for (const [rank, row] of list.entries()) {
     rows.set(row.key, row);
     ranks.set(row.key, (ranks.get(row.key) || 0) + 1 / (60 + rank + 1));
   }
+  const expandedRanks = new Map(expanded.map((row, rank) => [row.key, rank]));
   const lexKeys = new Set(lexical.map(row => row.key)), specific = singleWord ? [singleWord] : recallTerms(query);
   const preferences = /(?:我|用户).*(?:喜欢|偏好|爱吃|爱喝).*(?:什么|哪些)|(?:什么|哪些).*(?:我|用户).*(?:喜欢|偏好)/u.test(query);
   const allTerms = [...rows.values()].map(row => new Set(singleWord && lexKeys.has(row.key) ? [singleWord] : recallTerms(row.text)));
@@ -311,8 +255,13 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
     // A durable fact does not become irrelevant merely because it was written
     // years ago. Recency is a small tie breaker, not an exponential gate.
     const recency = 0.01 * Math.pow(2, -ageDays / 90);
-    const lexicalScore = coverage + (preferenceIntent ? 0.25 : 0);
+    // Added words rank lexical candidates. Admission and witnesses still use the original question.
+    const lexiconRank = expandedRanks.get(row.key) ?? -1;
+    const lexiconTerms = lexiconRank >= 0 ? addedTerms.filter(term => row.text.includes(term)) : [];
+    const extraTokens = new Set(lexiconTerms.flatMap(recallTerms).filter(term => !weights.has(term)));
+    const lexicalScore = Math.min(1, coverage + (matchedTerms.length ? extraTokens.size / denominator : 0)) + (preferenceIntent ? 0.25 : 0);
     return { row, key: row.key, revision: row.revision, selected: false, reason: 'candidate', matchedTerms,
+      ...(addedTerms.length ? { lexiconTerms, lexiconRank, lexiconOnly: lexiconRank >= 0 && !lexKeys.has(row.key) && vectorScore === null } : {}),
       lexical: lexKeys.has(row.key), lexicalRank: lexical.findIndex(item => item.key === row.key),
       vectorRank: validVector.findIndex(item => item.key === row.key), vectorScore, coverage, preferenceIntent,
       fusionScore: ranks.get(row.key), rerankScore: null,
@@ -326,7 +275,8 @@ export function conservativeCandidates(candidates, config) {
   const lexicalMin = config.lexicalMinCoverage ?? 0.25;
   const margin = config.recallScoreMargin ?? 0.08;
   const admitted = candidates.filter(entry => {
-    const lexicalInPool = entry.lexicalRank >= 0 && entry.lexicalRank < profile.limit;
+    const lexicalInPool = (entry.lexicalRank >= 0 && entry.lexicalRank < profile.limit)
+      || (entry.lexiconRank >= 0 && entry.lexiconRank < profile.limit);
     const vectorInPool = entry.vectorRank >= 0 && entry.vectorRank < profile.limit;
     const strongLexical = lexicalInPool && (entry.coverage >= lexicalMin || entry.preferenceIntent);
     const strongVector = vectorInPool && entry.vectorScore >= profile.minScore;

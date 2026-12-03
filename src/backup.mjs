@@ -115,11 +115,17 @@ async function captureFiles(root, config, pools, category, signal) {
     throw err;
   });
   if (originalEnv !== null && (startupEnvFile || parseEnv(originalEnv).FISH_MEMORY_TOKEN === config.token)) {
-    await writeFile(join(root, '.env'), originalEnv, { flag: 'wx' });
+    const sanitized = originalEnv.replace(/^[ \t]*(?:export[ \t]+)?PLASTIC_MEMORIES_CHAT_API_KEY[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^\r\n]*)[^\r\n]*(?:\r?\n|$)/gm, '');
+    const copiedEnv = memberPath(envFile);
+    if (sanitized !== originalEnv && copiedEnv && await stat(join(root, copiedEnv)).catch(() => null)) {
+      await writeFile(join(root, copiedEnv), sanitized);
+    }
+    await writeFile(join(root, '.env'), sanitized, { flag: 'wx' });
   }
   await mkdir(join(root, 'runtime'), { recursive: true });
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('FISH_MEMORY_')));
-  await writeFile(join(root, 'runtime', 'service-settings.json'), JSON.stringify({ config, environment }, null, 2) + '\n');
+  const exported = config.rerankAuth === 'host' ? { ...config, rerankKey: '' } : config;
+  await writeFile(join(root, 'runtime', 'service-settings.json'), JSON.stringify({ config: exported, environment }, null, 2) + '\n');
   return { ...paths, identity };
 }
 

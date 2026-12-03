@@ -260,3 +260,31 @@ test('不同小数和标识符不被展示去重隐藏，字数预算留有明�
   assert(result.memories.reduce((n, row) => n + Array.from(row.text).length + 14, 0) <= 800);
   assert(result.trace.candidates.some(row => ['char_budget', 'item_limit'].includes(row.reason)));
 });
+
+test('宿主共享凭据仅可向所选服务商官方端点判别，缺失时不会复用其他密钥', async t => {
+  const { loadConfig } = await import('../src/config.mjs');
+  const env = { FISH_MEMORY_TOKEN: 'test-service-token-not-a-provider-key', FISH_MEMORY_RERANK_AUTH: 'host',
+    FISH_MEMORY_RERANK_URL: 'https://custom.invalid', FISH_MEMORY_RERANK_KEY: 'custom-only',
+    PLASTIC_MEMORIES_CHAT_API_KEY: 'host-api-key', PLASTIC_MEMORIES_CHAT_MODEL: 'chat-test' };
+  let last;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    last = { url, options, body: JSON.parse(options.body) };
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"selected":[0]}' } }] });
+  });
+  for (const [provider, base] of Object.entries({ qwen: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    deepseek: 'https://api.deepseek.com', gemini: 'https://generativelanguage.googleapis.com/v1beta/openai', openai: 'https://api.openai.com/v1' })) {
+    const cfg = loadConfig({ ...env, PLASTIC_MEMORIES_CHAT_PROVIDER: provider });
+    assert.deepEqual(cfg.chatApi, { provider, model: 'chat-test' });
+    assert.equal((await rerank('问题', [{ text: '样本' }], cfg)).reranked, true);
+    assert.equal(last.url, base + '/chat/completions');
+    assert.equal(last.options.headers.authorization, 'Bearer host-api-key');
+    assert.equal(last.options.redirect, 'error');
+    assert.equal(last.body.model, 'chat-test');
+  }
+  for (const override of [{ PLASTIC_MEMORIES_CHAT_PROVIDER: 'antigravity' }, { PLASTIC_MEMORIES_CHAT_API_KEY: '' },
+    { PLASTIC_MEMORIES_CHAT_API_BASE: 'https://api.deepseek.com.example.org' }, { PLASTIC_MEMORIES_CHAT_API_BASE: 'https://api.openai.com/v1' }]) {
+    const cfg = loadConfig({ ...env, PLASTIC_MEMORIES_CHAT_PROVIDER: 'deepseek', ...override });
+    assert.equal(cfg.rerankKey, ''); assert.equal(cfg.rerankUrl, '');
+    assert.equal((await rerank('问题', [{ text: '样本' }], cfg)).attempted, false);
+  }
+});

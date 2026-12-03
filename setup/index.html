@@ -9,9 +9,23 @@
   <link rel="stylesheet" href="./style.css">
   <script src="./layers.js" defer></script>
   <script src="./project-pages.js" defer></script>
+  <script src="./memories-dialog.js" defer></script>
+  <script src="./memories-facts.js" defer></script>
+  <script src="./memories-history.js" defer></script>
+  <script src="./memories-scope.js" defer></script>
   <script src="./memories.js" defer></script>
   <script src="./pools.js" defer></script>
   <script src="./local-llama.js" defer></script>
+  <script src="./setup-core.js" defer></script>
+  <script src="./setup-agent.js" defer></script>
+  <script src="./setup-models.js" defer></script>
+  <script src="./setup-model-status.js" defer></script>
+  <script src="./setup-overview.js" defer></script>
+  <script src="./setup-service.js" defer></script>
+  <script src="./setup-settings.js" defer></script>
+  <script src="./setup-backup.js" defer></script>
+  <script src="./setup-lexicon.js" defer></script>
+  <script src="./setup-mcp.js" defer></script>
   <script src="./setup.js" defer></script>
 </head>
 <body>
@@ -158,6 +172,15 @@
             <div class="service-field-control">
               <input id="service-port" name="port" type="number" value="8787" min="1" max="65535" required aria-describedby="service-port-help service-port-error">
               <p id="service-port-error" class="status error" role="alert" hidden></p>
+            </div>
+          </div>
+          <div class="preference service-field">
+            <div><label for="deployment-token">本机服务令牌</label><p id="deployment-token-help">接入本机服务的 Agent 使用此令牌。</p></div>
+            <div class="field-action service-field-control">
+              <input id="deployment-token" name="localToken" type="password" autocomplete="new-password" required minlength="24" maxlength="256" aria-describedby="deployment-token-help">
+              <button id="copy-token" type="button" class="button token-copy" aria-label="复制本机服务令牌" title="复制本机服务令牌"><span class="token-copy-icon" aria-hidden="true"></span></button>
+              <button id="new-token" type="button" class="button">重新生成</button>
+              <span id="copy-token-status" class="token-copy-status" role="status"></span>
             </div>
           </div>
           <div class="preference service-field">
@@ -353,15 +376,29 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
             <div data-local hidden></div>
             <p class="index-warning" data-runtime-warning role="status" hidden></p>
             <div data-external>
-              <label class="preference"><span>判别协议</span><select name="rerankProtocol"><option value="chat">对话 API（如 DeepSeek）</option><option value="rerank">重排 API（如 Qwen）</option></select></label>
-              <label class="preference"><span>服务地址</span><input type="url" name="rerankUrl" spellcheck="false" value="https://api.deepseek.com"></label>
-              <label class="preference"><span>API Key <small id="rerank-key-hint">DeepSeek 需要</small></span><input name="rerankKey" type="password" autocomplete="new-password" placeholder="输入服务密钥"></label>
-              <div class="preference">
-                <label id="rerank-model-label" for="rerank-model-select">模型</label>
-                <div class="model-control">
-                  <span id="rerank-model-display" class="model-name">待读取</span>
-                  <select id="rerank-model-select" name="rerankModel" aria-labelledby="rerank-model-label" hidden disabled></select>
-                  <button id="rerank-detect" type="button" class="button">读取模型</button>
+              <label class="preference"><span>凭据来源</span><select name="rerankAuth"><option value="host">直接读取对话服务令牌</option><option value="custom">输入自定义</option></select></label>
+              <fieldset id="rerank-host-options" aria-label="宿主 API 使用确认" hidden disabled>
+                <p id="rerank-host-info" class="card-note" role="status"></p>
+                <div id="rerank-host-warning" class="index-warning" role="status" hidden>
+                  <strong>无法读取对话服务令牌</strong>
+                  <p></p>
+                </div>
+                <div class="card-note">
+                  <p id="rerank-host-terms">启用后，问题和候选记忆会发送给服务商，并可能产生 API 费用。请核对服务商对第三方调用和凭据共享的条款。Plastic Memories 无法代你判断账号的授权范围。</p>
+                  <label class="host-terms-check"><input type="checkbox" name="rerankTerms" aria-describedby="rerank-host-terms">我已核对服务条款，确认有权以此方式调用 API。</label>
+                </div>
+              </fieldset>
+              <div id="rerank-custom" hidden>
+                <label class="preference"><span>判别协议</span><select name="rerankProtocol"><option value="chat">对话 API（如 DeepSeek）</option><option value="rerank">重排 API（如 Qwen）</option></select></label>
+                <label class="preference"><span>服务地址</span><input type="url" name="rerankUrl" spellcheck="false" value="https://api.deepseek.com"></label>
+                <label class="preference"><span>API Key <small id="rerank-key-hint">DeepSeek 需要</small></span><input name="rerankKey" type="password" autocomplete="new-password" placeholder="输入服务密钥"></label>
+                <div class="preference">
+                  <label id="rerank-model-label" for="rerank-model-select">模型</label>
+                  <div class="model-control">
+                    <span id="rerank-model-display" class="model-name">待读取</span>
+                    <select id="rerank-model-select" name="rerankModel" aria-labelledby="rerank-model-label" hidden disabled></select>
+                    <button id="rerank-detect" type="button" class="button">读取模型</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -415,6 +452,43 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
             <button type="button" class="button primary" data-action="download">安装运行时</button>
           </div>
         </dialog>
+        <section class="group console-card" id="query-lexicon" aria-labelledby="lexicon-title">
+          <header class="settings-card-head"><h2 id="lexicon-title">查询词表</h2></header>
+          <label class="preference"><span>操作记忆池</span><select id="lexicon-pool"></select></label>
+          <p class="card-note" id="lexicon-active"></p>
+          <div id="lexicon-entries"></div>
+          <div class="local-actions">
+            <button type="button" class="button" id="lexicon-reload">刷新</button>
+            <button type="button" class="button" id="lexicon-export-active">导出生效词表</button>
+            <button type="button" class="button" id="lexicon-deactivate">停用整包</button>
+          </div>
+          <label class="preference"><span>已保存版本</span><select id="lexicon-versions"></select></label>
+          <div class="local-actions">
+            <button type="button" class="button" id="lexicon-export-version">导出所选版本</button>
+            <button type="button" class="button" id="lexicon-rollback">切回所选版本</button>
+          </div>
+          <label for="lexicon-json">导入 v1 词表草稿</label>
+          <textarea id="lexicon-json" rows="4" class="memory-edit" placeholder="粘贴词表 JSON，也可选择本地 JSON 文件" spellcheck="false"></textarea>
+          <input id="lexicon-file" type="file" accept=".json,application/json" hidden>
+          <div class="local-actions">
+            <button type="button" class="button" id="lexicon-import">从文件导入</button>
+            <button type="button" class="button" id="lexicon-stage">暂存粘贴内容</button>
+          </div>
+          <p class="card-note" id="lexicon-draft"></p>
+          <label class="preference"><span>试跑范围</span><output id="lexicon-scope"></output></label>
+          <label class="preference"><span>测试问句</span><input type="text" id="lexicon-query" placeholder="输入要比较的问句"></label>
+          <div class="local-actions">
+            <button type="button" class="button" id="lexicon-preview">试跑草稿</button>
+            <button type="button" class="button" id="lexicon-preview-version">试跑所选版本</button>
+          </div>
+          <div id="lexicon-result" aria-live="polite"></div>
+          <div class="local-actions">
+            <button type="button" class="button" id="lexicon-discard">丢弃草稿</button>
+            <button type="button" class="button" id="lexicon-export-draft">导出草稿</button>
+            <button type="button" class="button primary" id="lexicon-activate">启用此草稿</button>
+          </div>
+          <p id="lexicon-status" class="status" role="status"></p>
+        </section>
       </section>
 
       <section class="pane console-pane settings-pane" id="dsh" aria-labelledby="dsh-title" hidden>
@@ -422,26 +496,86 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
           <h1 id="dsh-title" tabindex="-1">Agent 会话</h1>
           <p>连接记忆服务，绑定会话，再设置聊天宿主可保存和读取的内容。</p>
         </header>
-        <section class="group console-card agent-connection" aria-labelledby="agent-connection-title">
-          <h2 class="console-card-title" id="agent-connection-title">记忆服务连接</h2>
-          <div class="preference service-field">
-            <label for="dsh-service-url">记忆服务地址</label>
-            <input id="dsh-service-url" type="url" name="serviceUrl" placeholder="http://127.0.0.1:8787" spellcheck="false" aria-describedby="dsh-service-url-help">
-            <p class="connection-help" id="dsh-service-url-help">留空使用「服务与存储」的本机端口。连接其他服务时，填写其 HTTP(S) 地址。</p>
+        <section class="group console-card agent-connection" aria-label="记忆服务连接">
+          <div class="preference agent-target">
+            <div><strong id="agent-target-mode">使用本机部署</strong> <code id="agent-target-url"></code></div>
+            <button id="edit-agent-connection" type="button" class="button" aria-expanded="false" aria-controls="agent-connection-editor">更改连接</button>
           </div>
-          <div class="preference service-field">
-            <label for="memory-token">记忆服务令牌</label>
-            <div class="field-action">
-              <input id="memory-token" name="token" type="password" autocomplete="new-password" required minlength="24" maxlength="256" aria-describedby="memory-token-help">
-              <button id="copy-token" type="button" class="button token-copy" aria-label="复制记忆服务令牌" title="复制记忆服务令牌"><span class="token-copy-icon" aria-hidden="true"></span></button>
-              <button id="new-token" type="button" class="button" aria-describedby="new-token-help">重新生成</button>
-              <span id="copy-token-status" class="token-copy-status" role="status"></span>
-            </div>
-            <div class="connection-help">
-              <p id="memory-token-help">记忆服务和 DSH 共用这个令牌。首次配置保留自动生成的值，已有部署填回服务正在使用的令牌。</p>
-              <p id="new-token-help">已有部署更换令牌时，重新导出并替换服务和 DSH 两份配置，再重启两端。</p>
+          <div id="agent-connection-editor" hidden>
+            <label class="preference"><span>连接方式</span><select name="connectionMode"><option value="local">使用本机部署</option><option value="custom">连接其他服务</option></select></label>
+            <fieldset id="agent-remote-fields" hidden disabled>
+              <label class="preference service-field"><span>服务地址</span><input id="dsh-service-url" type="url" name="serviceUrl" placeholder="https://memory.example.com" required spellcheck="false"></label>
+              <div class="preference service-field">
+                <label for="memory-token">服务令牌</label>
+                <div class="field-action">
+                  <input id="memory-token" name="token" type="password" autocomplete="new-password" required minlength="24" maxlength="256">
+                  <button id="copy-agent-token" type="button" class="button token-copy" aria-label="复制目标服务令牌" title="复制目标服务令牌"><span class="token-copy-icon" aria-hidden="true"></span></button>
+                  <span id="copy-agent-token-status" class="token-copy-status" role="status"></span>
+                </div>
+              </div>
+            </fieldset>
+            <p id="agent-connection-help" class="card-note"></p>
+            <div class="preference" id="dsh-connection-difference" hidden>
+              <span id="dsh-connection-difference-text" class="detail" role="status"></span>
+              <button type="button" id="restore-paired-connection" class="button">使用已配对连接</button>
             </div>
           </div>
+        </section>
+        <section class="group console-card session-picker" aria-labelledby="session-binding-title">
+          <header class="settings-card-head">
+            <h2 id="session-binding-title" tabindex="-1">会话绑定</h2>
+            <button id="read-stage-sessions" type="button" class="button" aria-controls="stage-sessions-list">读取本机会话</button>
+          </header>
+          <p class="card-note">每个会话选择一个记忆池；选择「未绑定」可解除绑定。改动自动记入控制台。</p>
+          <p id="stage-sessions-status" class="session-picker-status status" role="status">尚未读取本机会话。</p>
+          <label class="preference" id="session-search-row" hidden><span>筛选会话</span><input type="search" id="session-search" placeholder="标题、Agent 或会话 ID" autocomplete="off"></label>
+          <div id="stage-sessions-list" aria-labelledby="session-binding-title"></div>
+          <details class="session-manual">
+            <summary>按会话 ID 绑定</summary>
+            <p class="detail">首次配对 DSH 时，可输入本机会话的完整 ID。其他 Agent 使用记忆服务目录中的完整 ID。</p>
+            <div class="manual-session-controls">
+              <input id="manual-session-id" placeholder="输入一条会话 ID" aria-label="完整会话 ID" spellcheck="false" autocomplete="off">
+              <select id="manual-session-pool" aria-label="绑定到记忆池"><option value="fish">fish</option></select>
+              <button id="bind-manual-session" class="button" type="button">读取并绑定</button>
+            </div>
+            <p id="manual-session-status" class="status" role="status"></p>
+          </details>
+        </section>
+        <section class="group console-card" aria-labelledby="history-permissions-title">
+          <h2 class="console-card-title" id="history-permissions-title" tabindex="-1">DSH 原文权限</h2>
+          <p class="card-note">开关用于配置 DSH。下方按记忆池和会话显示宿主实际报告的权限。</p>
+          <label class="preference"><span>保存文字副本 <small class="detail">将新完成的回合存入「记忆库 → 历史原文」</small></span><input class="switch" name="captureTurns" type="checkbox" role="switch" checked></label>
+          <label class="preference"><span>允许读取历史原文 <small class="detail">允许绑定的聊天会话搜索、展开当前范围的旧原文，用于回忆</small></span><input class="switch" name="allowHistoryRead" type="checkbox" role="switch"></label>
+          <div class="preference"><label for="permission-pool">核对实际权限的记忆池</label><select id="permission-pool"></select></div>
+          <div class="preference"><label for="layers-session">查看会话运行回报</label>
+            <select id="layers-session"><option value="">选择会话</option></select></div>
+          <p class="session-permissions" id="layers-permissions" role="status">选择已绑定会话查看权限。</p>
+        </section>
+        <section class="group console-card" aria-labelledby="recording-title">
+          <h2 class="console-card-title" id="recording-title" tabindex="-1">DSH 事实提取</h2>
+          <label class="preference"><span>自动提取事实 <small class="detail">回合结束后记入可长期使用的事实</small></span><input class="switch" name="extraction" type="checkbox" role="switch" checked></label>
+          <fieldset id="extraction-fields">
+            <label class="preference"><span>提取模型来源</span><select name="extractionProvider"><option value="">沿用会话模型和认证</option><option value="deepseek-account">指定模型 · DSH 的 DeepSeek 账号</option><option value="deepseek-official">指定模型 · DSH 的 DeepSeek API Key</option></select></label>
+            <label class="preference" id="extract-model-field" hidden><span>提取模型 ID</span><input name="extractionModel" value="deepseek-flash" disabled required spellcheck="false"></label>
+          </fieldset>
+        </section>
+        <section class="group console-card" id="mcp-client-card" aria-labelledby="mcp-client-title">
+          <h2 class="console-card-title" id="mcp-client-title">MCP 客户端接入</h2>
+          <label class="preference"><span>客户端格式</span><select id="mcp-format">
+            <option value="json">标准 JSON（Claude Desktop / Cursor / Cherry Studio）</option>
+            <option value="toml">TOML（Codex）</option>
+          </select></label>
+          <label class="preference"><span>默认记忆池</span><select id="mcp-pool"><option value="">跟随服务默认池</option></select></label>
+          <label class="preference"><span>允许写入与遗忘</span><input type="checkbox" class="switch" role="switch" id="mcp-write" checked></label>
+          <label class="preference"><span>允许搜索历史原文</span><input type="checkbox" class="switch" role="switch" id="mcp-history"></label>
+          <p class="card-note" id="mcp-instructions"></p>
+          <div class="service-guide card-note"><pre aria-label="脱敏配置预览"><code id="mcp-preview"></code></pre></div>
+          <p id="mcp-guidance" class="card-note" role="status"></p>
+          <div class="local-actions card-note">
+            <button type="button" class="button" id="mcp-copy-example">复制脱敏示例</button>
+            <button type="button" class="button primary" id="mcp-copy-full" disabled>复制完整配置（含令牌）</button>
+          </div>
+          <p id="mcp-copy-status" class="status" role="status"></p>
         </section>
         <section id="dsh-plugin-card" class="group console-card plugin-card" aria-labelledby="dsh-plugin-title">
           <h2 class="console-card-title" id="dsh-plugin-title">本机 DSH 插件</h2>
@@ -460,39 +594,6 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
             <a class="button" id="export-plugin-guide" href="./HOST-COMPATIBILITY.md" download="HOST-COMPATIBILITY.md" aria-describedby="plugin-guide-help">导出兼容指南</a>
           </div>
           <p class="status" id="plugin-guide-status" role="status"></p>
-        </section>
-        <section class="group console-card session-picker" aria-labelledby="session-binding-title">
-          <header class="settings-card-head">
-            <h2 id="session-binding-title" tabindex="-1">会话绑定</h2>
-            <button id="read-stage-sessions" type="button" class="button" aria-controls="stage-sessions-list">读取本机会话</button>
-          </header>
-          <p id="stage-sessions-status" class="session-picker-status status" role="status">尚未读取本机会话。</p>
-          <div id="stage-sessions-list" aria-labelledby="session-binding-title"></div>
-          <div class="session-manual">
-            <label for="manual-session-id" class="manual-session-label">手动添加会话</label>
-            <div class="manual-session-controls">
-              <input id="manual-session-id" placeholder="输入一条会话 ID" aria-label="会话 ID" spellcheck="false" autocomplete="off">
-              <select id="manual-session-pool" aria-label="绑定到记忆池"><option value="fish">fish</option></select>
-              <button id="bind-manual-session" class="button" type="button">读取并绑定</button>
-            </div>
-            <p id="manual-session-status" class="status" role="status"></p>
-          </div>
-        </section>
-        <section class="group console-card" aria-labelledby="history-permissions-title">
-          <h2 class="console-card-title" id="history-permissions-title" tabindex="-1">原文权限</h2>
-          <label class="preference"><span>保存文字副本 <small class="detail">将新完成的回合存入「记忆库 → 历史原文」</small></span><input class="switch" name="captureTurns" type="checkbox" role="switch" checked></label>
-          <label class="preference"><span>允许读取历史原文 <small class="detail">允许绑定的聊天会话搜索、展开当前范围的旧原文，用于回忆</small></span><input class="switch" name="allowHistoryRead" type="checkbox" role="switch"></label>
-          <div class="preference"><label for="layers-session">查看已上报的会话权限 <small class="detail" id="layers-permission-pool"></small></label>
-            <select id="layers-session"><option value="">选择会话</option></select></div>
-          <p class="session-permissions" id="layers-permissions" role="status">选择已绑定会话查看权限。</p>
-        </section>
-        <section class="group console-card" aria-labelledby="recording-title">
-          <h2 class="console-card-title" id="recording-title" tabindex="-1">事实提取</h2>
-          <label class="preference"><span>自动提取事实 <small class="detail">回合结束后记入可长期使用的事实</small></span><input class="switch" name="extraction" type="checkbox" role="switch" checked></label>
-          <fieldset id="extraction-fields">
-            <label class="preference"><span>提取使用的认证</span><select name="extractionProvider"><option value="">沿用会话模型和认证</option><option value="deepseek-account">DeepSeek 账号</option><option value="deepseek-official">DeepSeek API Key</option></select></label>
-            <label class="preference" id="extract-model-field" hidden><span>提取模型 ID</span><input name="extractionModel" value="deepseek-flash" disabled required spellcheck="false"></label>
-          </fieldset>
         </section>
         <footer class="pane-save">
           <p id="dsh-apply-help" class="settings-help">保存后从「导出与备份」导出 DSH 配置，并在宿主重新加载。</p>
@@ -571,7 +672,7 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
             <div id="memory-project-tools" class="library-tools">
               <header class="library-subhead"><h3>认识页</h3><button id="memory-project-new" type="button" class="button primary" disabled>新建认识页</button></header>
               <div class="library-filterbar memory-filters">
-                <input type="search" id="memory-project-search" placeholder="查找刊名" aria-label="查找刊名" maxlength="80">
+                <input type="search" id="memory-project-search" placeholder="查找主题名称" aria-label="查找主题名称" maxlength="80">
                 <select id="memory-project-filter" aria-label="筛选认识页"><option value="all">全部认识页</option><option value="effective">有生效内容</option><option value="draft">有待审草稿</option><option value="staleRefs">有失效引用</option></select>
               </div>
             </div>

@@ -94,7 +94,15 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
       const callId = 'toolu_isolated_' + capturedPhase;
       const action = capturedPhase.startsWith('write-') ? 'fish_remember'
         : capturedPhase.startsWith('recall-') ? 'fish_recall' : null;
-      const callTool = action && body.tools?.some(tool => tool.name === action) && !JSON.stringify(body.messages).includes(callId);
+      const review = JSON.stringify(body.system || '').includes('写前核对员');
+      let reviewResult;
+      if (review) {
+        const content = body.messages.at(-1).content;
+        const input = JSON.parse(typeof content === 'string' ? content : content.find(block => block.type === 'text').text);
+        const approved = input.candidates.flatMap(({ text }, i) => input.sources.user.includes(text) ? [i] : []);
+        reviewResult = JSON.stringify({ approved, userSupported: approved });
+      }
+      const callTool = !review && action && body.tools?.some(tool => tool.name === action) && !JSON.stringify(body.messages).includes(callId);
       const pool = capturedPhase.split('-')[1];
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const event = (type, data) => response.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
@@ -107,7 +115,7 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
         event('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
       } else {
         event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-        event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '独立测试完成' } });
+        event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: reviewResult ?? '独立测试完成' } });
       }
       event('content_block_stop', { index: 0 });
       event('message_delta', { delta: { stop_reason: callTool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 10 } });
@@ -201,6 +209,7 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
     stage = undefined;
     report.sessionIds = sessionIds;
 
+    await writeFile(join(consoleDirectory, 'fish-memory.env'), 'FISH_MEMORY_PORT=' + memoryPort + '\nFISH_MEMORY_TOKEN=' + memoryToken);
     setup = startProcess(process.execPath, [join(project, 'src/setup.mjs')], { cwd: scratch, env: {
       PATH: process.env.PATH, DSH_HOME: dshHome, FISH_MEMORY_DSH_CONFIG: dshConfig,
       FISH_MEMORY_STAGE_DATA_DIR: stageDataDirectory,
@@ -237,6 +246,7 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
     report.checkpoints.push('The GUI created sakana alongside fish in the real Qdrant process');
     await page.click('.nav-item[data-go="dsh"]');
     for (const name of ['fish', 'sakana']) {
+      if (!await page.$eval('.session-manual', el => el.open)) await page.click('.session-manual summary');
       await page.select('#manual-session-pool', name);
       await page.type('#manual-session-id', sessionIds[name]);
       await page.click('#bind-manual-session');
@@ -259,7 +269,7 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
     stage = createDeepSeekProvider({ directory: stageDirectory, onChange() {} });
     for (const name of ['fish', 'sakana']) {
       const session = await stage.openSession(sessionIds[name]);
-      await reply(session, '帮我记住校验口令。', 'write-' + name);
+      await reply(session, '帮我记住：' + secrets[name] + '。', 'write-' + name);
       const detail = await call('/v1/memory?key=pool.secret', undefined, name);
       assert.equal(detail.status, 200);
       assert.equal(detail.body.current.text, secrets[name]);
@@ -329,7 +339,7 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
     }
     await page.reload({ waitUntil: 'networkidle0' });
     await page.click('.nav-item[data-go="dsh"]');
-    assert.equal(await page.$$eval('.stage-session input:checked', inputs => inputs.length), 2);
+    assert.equal(await page.$$eval('.stage-session select', selects => selects.filter(select => select.value).length), 2);
     assert.deepEqual(pageErrors, []);
     report.checkpoints.push('Qdrant, memory service and DSH restarted with the same pool IDs, collections, vectors, session bindings and isolated recall');
     report.status = 'passed';

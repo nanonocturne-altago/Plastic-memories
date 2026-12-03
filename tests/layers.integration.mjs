@@ -70,6 +70,7 @@ test('L3 双入口、会话权限、审核生效、来源失效与跨池跨剧�
   }
   t.after(() => stopPlugin());
   await connect(true, false);
+  await writeFile(join(dir, '.env'), 'FISH_MEMORY_PORT=' + new URL(memory.base).port + '\nFISH_MEMORY_TOKEN=' + token);
   const setup = await startSetup(t, dir, paired);
   const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
   const browser = await puppeteer.launch({ executablePath: process.env.FISH_MEMORY_TEST_CHROME, headless: true,
@@ -116,6 +117,10 @@ test('L3 双入口、会话权限、审核生效、来源失效与跨池跨剧�
   await screenshot('overview');
   await page.click('.nav-item[data-go=dsh]');
   await wait('#layers-permissions', '保存新副本已开启 · 聊天读取原文已关闭');
+  await page.click('[name=allowHistoryRead]');
+  await wait('#layers-permissions', '当前开关与该会话的运行回报不同');
+  await page.click('[name=allowHistoryRead]');
+  assert.doesNotMatch(await textOf('#layers-permissions'), /运行回报不同/);
   assert(await page.$eval('[name=captureTurns]', e => e.checked));
   assert.equal(await page.$eval('[name=allowHistoryRead]', e => e.checked), false);
   await overview(); await page.click('[data-memory-view=history]');
@@ -183,9 +188,13 @@ test('L3 双入口、会话权限、审核生效、来源失效与跨池跨剧�
   await page.click('#memory-scope-open'); await page.select('#memory-context-mode', 'real'); await page.click('#memory-context-apply');
   await page.click('#memory-scope-open'); await page.select('#memory-scope-pool', 'orchard'); await page.click('#memory-context-apply'); await wait('#memory-history-list', '异池原文银钟五号');
   await overview(); await wait('#layers-scope', 'orchard'); await count('effective', 0);
-  await page.click('.nav-item[data-go=dsh]'); await wait('#layers-permission-pool', 'orchard');
+  await page.click('.nav-item[data-go=dsh]'); await page.waitForFunction(() => document.querySelector('#permission-pool').value === 'orchard');
+  await wait('#layers-permissions', '此池暂无');
   assert.equal(await page.$eval('#layers-session', e => e.options.length), 1);
+  await page.select('#permission-pool', 'fish');
+  await wait('#layers-permissions', '保存新副本已关闭 · 聊天读取原文已开启');
   await overview();
+  await wait('#layers-scope', 'orchard');
   await page.click('[data-memory-view=history]'); await page.click('#memory-scope-open'); await page.select('#memory-scope-pool', 'fish'); await page.click('#memory-context-apply');
   await wait('#memory-history-list', '青叶');
   await call('remember', { key: 'cover', requestId: 'revised', expectedRevision: 1, text: '《云篆》的封面改用铜版。' });

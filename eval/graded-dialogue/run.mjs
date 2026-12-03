@@ -36,6 +36,12 @@ const token = randomBytes(24).toString('hex'),
 const base = process.env.PM_CHAT_BASE,
   model = process.env.PM_CHAT_MODEL;
 const online = process.env.PM_DEEPSEEK_EVAL === "1";
+const keywordOnly = process.env.PM_EVAL_KEYWORD_ONLY === '1';
+if (keywordOnly) {
+  assert(online && process.env.PM_EVAL_STOCK_ONLY === '1', 'Keyword baseline requires online stock-only mode');
+  assert(!reviewSource, 'Keyword evaluation requires a new isolated database');
+  if (process.env.PM_EVAL_MANUAL_REFERENCE) assert(process.env.PM_EVAL_PAIRED_HISTORY === '1', 'Seeded keyword control requires paired history');
+}
 const pairedHistory = online && process.env.PM_EVAL_PAIRED_HISTORY === '1';
 const onlineModule = online ? await import("./deepseek-api.mjs") : null;
 const askDeepSeek = online ? await onlineModule.deepSeekConnection() : null;
@@ -45,6 +51,7 @@ const report = {
     .update(await readFile(bankFile))
     .digest('hex'),
   model,
+  ...(keywordOnly ? { retrieval: 'keyword', reranker: false, historyRead: pairedHistory ? 'paired' : false } : {}),
   ...(online ? { provider: 'DeepSeek official API', thinking: 'disabled', automated: true,
     pairedHistory, projectPolicy: process.env.PM_EVAL_PROJECT_POLICY === '1' } : {}),
   seeds: [],
@@ -135,7 +142,7 @@ try {
       const j = JSON.parse(await bytes(req)),
         system = JSON.stringify(j.system),
         extraction = system.includes('长期记忆提取器'),
-        review = system.includes('对话记忆证据复核员');
+        review = system.includes('对话记忆证据复核员') || system.includes('写前核对员');
       if (!req.url.endsWith('/messages') || !current) return res.writeHead(404).end();
       if (current.fixture && !extraction && !review) {
         return sendStream(res, {
@@ -166,7 +173,7 @@ try {
       j.model = model;
       j.stream = false;
       j.temperature = 0;
-      j.max_tokens = extraction ? 2200 : review ? 180 : 640;
+      j.max_tokens = extraction ? 2200 : system.includes('写前核对员') ? 1400 : review ? 180 : 640;
       j.output_config = { effort: 'low' };
       j.reasoning_effort = 'low';
       delete j.thinking;
@@ -237,7 +244,10 @@ try {
       if (current) {
         if (path === '/v1/dsh-status') {
           const s = b.sessions?.find((s) => s.id === current.sessionId);
-          if (s) current.health = s.extraction;
+          if (s) {
+            current.health = s.extraction;
+            if (s.lastError) current.lastError = s.lastError;
+          }
         } else if (pairedHistory && path === '/v1/turns' && req.method === 'POST') {
           current.copy = { pool, sessionId: b.sessionId, turnId: b.turnId, status: upstream.status };
         } else if (path === '/v1/auto-review') {
@@ -258,6 +268,7 @@ try {
             mode: v.mode,
             query: b.query,
             keys: [...(v.memories || []), ...(v.openThreads || [])].map((m) => m.key),
+            ...(keywordOnly ? { selected: [...(v.memories || []), ...(v.openThreads || [])].map(({ key, revision, text, evidence, scope }) => ({ key, revision, text, evidence, scope })) } : {}),
             context: v.context,
             coverage: v.topicCoverage,
             ...(pairedHistory ? { requestedHistory: b.allowHistoryEvidence === true, rawEvidence: v.historyEvidence || [], historical: v.historical || [] } : {}),
@@ -273,29 +284,29 @@ try {
     }
   });
   const proxy = await listen(monitor);
-  const qdrant = await startTestQdrant(
+  const qdrant = keywordOnly ? null : await startTestQdrant(
     { after: (fn) => cleanups.push(fn) },
     join(scratch, 'qdrant'),
     process.env.PM_QDRANT_BIN
   );
-  const embed = process.env.PM_EMBED_BASE,
-    key = (await readFile(process.env.PM_EMBED_KEY_FILE, 'utf8')).trim();
-  const embedding = (
-    await (await fetch(embed + '/models', { headers: { authorization: 'Bearer ' + key } })).json()
-  ).data[0].id;
-  report.embedding = embedding;
+  let vectorEnv = {};
+  if (!keywordOnly) {
+    const embed = process.env.PM_EMBED_BASE;
+    const key = (await readFile(process.env.PM_EMBED_KEY_FILE, 'utf8')).trim();
+    const modelList = await fetch(embed + '/models', { headers: { authorization: 'Bearer ' + key } });
+    assert(modelList.ok, 'Embedding model list HTTP ' + modelList.status);
+    report.embedding = (await modelList.json()).data[0].id;
+    vectorEnv = { FISH_MEMORY_QDRANT_URL: qdrant, FISH_MEMORY_EMBED_URL: embed, FISH_MEMORY_EMBED_KEY: key,
+      FISH_MEMORY_EMBED_MODEL: report.embedding, FISH_MEMORY_EMBED_DIM: '4096', FISH_MEMORY_VECTOR_TIMEOUT_MS: '10000' };
+  }
   const ctl = {
     PATH: process.env.PATH,
     FISH_MEMORY_PORT: port,
     FISH_MEMORY_TOKEN: token,
     FISH_MEMORY_COMPANION: 'a_studio',
     FISH_MEMORY_POOLS: 'a_garden,b_studio,b_garden,probe',
-    FISH_MEMORY_QDRANT_URL: qdrant,
-    FISH_MEMORY_EMBED_URL: embed,
-    FISH_MEMORY_EMBED_KEY: key,
-    FISH_MEMORY_EMBED_MODEL: embedding,
-    FISH_MEMORY_EMBED_DIM: '4096',
-    FISH_MEMORY_VECTOR_TIMEOUT_MS: '10000',
+    ...vectorEnv,
+    FISH_MEMORY_STAGE_DATA_DIR: join(scratch, 'stage'),
     FISH_MEMORY_CONFIG_DIR: join(scratch, 'config'),
     FISH_MEMORY_DATA_DIR: dataDir,
   };
@@ -339,6 +350,7 @@ try {
     for (let i = 0; i < 300; i++) {
       try {
         const x = await call('status', undefined, pool);
+        if (keywordOnly && x.status === 200 && x.body.vector?.state === 'disabled') return x.body.vector;
         if (x.body.vector?.state === 'ready' && x.body.vector.pending === 0) return x.body.vector;
       } catch {}
       if (service.exitCode !== null) throw Error('memory startup ' + serviceLog);
@@ -420,7 +432,10 @@ try {
       const c = await app.openSession(fresh.id);
       const t = Date.now();
       rec.answer = '';
-      const result = await c.reply(query, {
+      // Each evaluation question uses a new session. Build 80 applies the scope
+      // through the host switch, independent of old sessionContexts settings.
+      const input = keywordOnly && scope.mode === 'roleplay' ? `/rp ${scope.worldId} ${scope.timelineId}\n${query}` : query;
+      const result = await c.reply(input, {
         signal: AbortSignal.timeout(95000),
         onText: (x) => (rec.answer += x),
         onTool() {},

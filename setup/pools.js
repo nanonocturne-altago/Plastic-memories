@@ -20,7 +20,7 @@ class MemoryPools {
     this.pending = Promise.resolve();
     this.livePools = new Map();
     this.livePoolsKnown = false;
-    this.expandedPools = new Map();
+    this.catalogGeneration = 0;
     this.dateFormat = new Intl.DateTimeFormat('zh-CN', {
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
     });
@@ -60,20 +60,18 @@ class MemoryPools {
     document.getElementById('read-stage-sessions').addEventListener('click', () => this.readSessions());
     document.getElementById('bind-manual-session').addEventListener('click', () => this.bindManual());
     document.getElementById('manual-session-id').addEventListener('keydown', event => {
-      if (event.key === 'Enter') { event.preventDefault(); void this.bindManual(); }
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void this.bindManual(); }
     });
+    document.getElementById('session-search').addEventListener('input', () => this.renderSessions());
     document.getElementById('stage-sessions-list').addEventListener('change', event => {
-      const input = event.target;
-      if (!input.matches('input[type="checkbox"]') || !this.canBind(input.value, input.dataset.pool)) return;
-      const record = this.localSessions.find(item => item.sessionId === input.value)
-        || this.state.sessions.find(item => item.sessionId === input.value);
-      void this.save(state => {
-        const previous = state.sessions.find(item => item.sessionId === input.value);
-        const next = { sessionId: input.value, ...sessionMetadata(record ?? { title: input.value }),
-          pool: input.dataset.pool, selected: input.checked };
-        if (previous) Object.assign(previous, next);
-        else state.sessions.push(next);
-      }).catch(error => this.report('stage-sessions-status', error.message, true));
+      const select = event.target.closest('select[data-session-id]');
+      if (!select || select.disabled) return;
+      const id = select.dataset.sessionId, pool = select.value;
+      const previous = this.state.sessions.find(row => row.sessionId === id);
+      const record = this.localSessions.find(row => row.sessionId === id) ?? previous;
+      if (!record || !this.canBind(id, pool || previous?.pool)) return;
+      select.disabled = true;
+      void this.storeBinding(record, pool).catch(error => this.report('stage-sessions-status', error.message, true));
     });
   }
 
@@ -136,7 +134,7 @@ class MemoryPools {
   }
 
   setManagedDsh(info) {
-    if (info) this.managedDsh = { pool: info.pool, sessions: new Set(info.sessionIds) };
+    this.managedDsh = info ? { pool: info.pool, sessions: new Set(info.sessionIds) } : null;
   }
 
   canBind(id, pool) {
@@ -144,7 +142,7 @@ class MemoryPools {
   }
 
   serviceConnection() {
-    return this.deployment?.connection ?? (window.webkit?.messageHandlers?.setupHost ? null : this.installedConnection);
+    return this.deployment?.connection ?? null;
   }
 
   removeFromState(state, removed, primaryPool) {
@@ -394,7 +392,15 @@ class MemoryPools {
 
   async refreshPools(loading = false) {
     const dshConfig = this.serviceConnection();
-    if (!dshConfig) return;
+    if (!dshConfig) {
+      // A paired service can supply names for browsing and binding without becoming a local deployment.
+      if (loading && this.installedConnection) {
+        const catalog = await this.request('memory-pools', { dshConfig: this.installedConnection }).catch(() => null);
+        for (const { name } of catalog?.pools ?? []) if (!this.state.pools.includes(name)) this.state.pools.push(name);
+        this.render();
+      }
+      return;
+    }
     let result;
     try { result = await this.request('memory-pools', { dshConfig }); }
     catch { return; }
@@ -485,14 +491,43 @@ class MemoryPools {
     finally { button.disabled = false; }
   }
 
+  storeBinding(record, pool) {
+    const generation = this.catalogGeneration;
+    return this.save(state => {
+      if (generation !== this.catalogGeneration) throw Error('服务连接已变更，请重新读取会话。');
+      const previous = state.sessions.find(item => item.sessionId === record.sessionId);
+      if (pool && !state.pools.includes(pool)) throw Error('目标记忆池已变更，请重新选择。');
+      if (!pool && !previous) return;
+      const next = { ...sessionMetadata(record), sessionId: record.sessionId, pool: pool || previous.pool, selected: Boolean(pool) };
+      if (previous) Object.assign(previous, next);
+      else state.sessions.push(next);
+    }).then(() => {
+      if ((record.agentId || 'dsh') === 'dsh') {
+        this.report('save-dsh-status', this.managedDsh ? 'DSH 绑定已记入控制台，点击保存同步到试用聊天。' : 'DSH 绑定已记入控制台，导出配置并重新加载后生效。');
+      } else this.report('save-dsh-status', '绑定已记入控制台；请在对应 Agent 的适配器中核对实际使用的记忆池。');
+    });
+  }
+
+  invalidateSessionCatalog() {
+    this.catalogGeneration++;
+    this.localSessions = [];
+    this.localRead = false;
+    document.getElementById('session-search').value = '';
+    this.report('manual-session-status', '');
+    this.renderSessions();
+  }
+
   async readSessions() {
     const button = document.getElementById('read-stage-sessions');
     if (button.disabled) return;
     button.disabled = true;
+    const generation = this.catalogGeneration;
     this.report('stage-sessions-status', '正在读取本机会话…');
     try {
       await this.ready;
+      if (generation !== this.catalogGeneration) return;
       const result = await this.request('local-sessions', this.connection());
+      if (generation !== this.catalogGeneration) return;
       this.setManagedDsh(result.managedDsh);
       const ids = new Set();
       this.localSessions = result.sessions.map(record => ({
@@ -505,7 +540,10 @@ class MemoryPools {
       });
       this.localRead = true;
       this.render();
-    } catch (error) { this.report('stage-sessions-status', error.message || '无法读取本机会话。', true); }
+    } catch (error) {
+      if (generation === this.catalogGeneration) this.report('stage-sessions-status',
+        (error.message || '无法读取本机会话。') + (this.localRead ? ' 下方仍显示上次读取的目录。' : ''), true);
+    }
     finally { button.disabled = false; }
   }
 
@@ -520,115 +558,100 @@ class MemoryPools {
     const button = document.getElementById('bind-manual-session');
     if (button.disabled) return;
     button.disabled = true;
+    const generation = this.catalogGeneration;
     this.report('manual-session-status', '正在读取会话…');
     try {
       await this.ready;
+      if (generation !== this.catalogGeneration) return;
       const pool = document.getElementById('manual-session-pool').value;
       const { session } = await this.request('lookup-session', { ...this.connection(), sessionId: id });
+      if (generation !== this.catalogGeneration) return;
       if (session?.sessionId !== id) throw new Error('读取到的会话 ID 不一致，请重新读取。');
-      if (!this.canBind(id, pool)) throw new Error('此会话在当前测试构建中仅可查看。');
-      await this.save(state => {
-        const record = state.sessions.find(item => item.sessionId === id);
-        const next = { sessionId: id, ...sessionMetadata(session), pool, selected: true };
-        if (record) Object.assign(record, next);
-        else state.sessions.push(next);
-        this.expandedPools.set(pool, true);
-      });
-      input.value = '';
+      if (!this.canBind(id, pool)) throw new Error('试用聊天仅允许绑定指定的会话和记忆池。');
+      await this.storeBinding(session, pool);
+      if (generation !== this.catalogGeneration) return;
+      if (input.value.trim() === id) input.value = '';
       this.report('manual-session-status', `已绑定到 ${pool}。`);
-    } catch (error) { this.report('manual-session-status', error.message || '无法读取会话。', true); }
+    } catch (error) {
+      if (generation === this.catalogGeneration) this.report('manual-session-status', error.message || '无法读取会话。', true);
+    }
     finally { button.disabled = false; }
   }
 
-  row(record, pool, showTime) {
-    const row = document.createElement('label');
+  row(record, binding, sameTitle, catalogOnlyMissing) {
+    const row = document.createElement('div'), label = document.createElement('div');
     row.className = 'stage-session';
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.value = record.sessionId || '';
-    input.dataset.pool = pool;
-    const readOnly = Boolean(record.sessionId && !this.canBind(record.sessionId, pool));
-    input.disabled = !record.sessionId || readOnly;
-    const binding = this.state.sessions.find(item => item.sessionId === record.sessionId && item.selected
-      && this.canBind(item.sessionId, item.pool));
-    input.checked = binding?.pool === pool;
     const title = document.createElement('span');
     title.className = 'stage-session-title';
     title.textContent = `[${sessionMetadata(record).agentName}] ${record.title}`;
-    if (showTime) {
-      const date = new Date(record.updatedAt ?? NaN);
-      const known = Number.isFinite(date.getTime());
-      const time = document.createElement(known ? 'time' : 'span');
-      time.className = 'stage-session-updated';
-      time.textContent = known ? `更新于 ${this.dateFormat.format(date)}` : '更新时间未知';
-      if (known) time.dateTime = date.toISOString();
-      title.append(time);
+    label.append(title);
+    const date = new Date(record.updatedAt ?? NaN);
+    const details = [];
+    if (catalogOnlyMissing) details.push('控制台记录 · 本次目录未返回');
+    if (Number.isFinite(date.getTime())) details.push(this.dateFormat.format(date));
+    if (sameTitle && record.sessionId) details.push(record.sessionId);
+    if (details.length) {
+      const meta = document.createElement('small');
+      meta.className = 'stage-session-updated';
+      meta.textContent = details.join(' · ');
+      label.append(meta);
     }
-    row.append(input, title);
-    if (readOnly || !record.sessionId || (binding && binding.pool !== pool)) {
-      const badge = document.createElement('span');
-      badge.className = 'stage-session-pending';
-      badge.textContent = readOnly ? '仅查看' : record.sessionId ? `已绑定 ${binding.pool}` : '待建立会话';
-      row.append(badge);
+    row.append(label);
+    const id = record.sessionId;
+    const allowed = id && this.state.pools.filter(pool => this.canBind(id, pool));
+    if (!allowed?.length) {
+      const note = document.createElement('span');
+      note.className = 'stage-session-pending';
+      note.textContent = id ? '试用环境只读' : '待建立会话';
+      row.append(note);
+    } else {
+      const select = document.createElement('select');
+      select.dataset.sessionId = id;
+      select.setAttribute('aria-label', title.textContent + ' 的绑定记忆池');
+      select.add(new Option('未绑定', ''));
+      for (const name of allowed) {
+        const pending = this.livePoolsKnown && !this.livePools.has(name);
+        select.add(new Option(name + (pending ? ' · 待创建' : ''), name));
+      }
+      select.value = binding?.selected ? binding.pool : '';
+      row.append(select);
     }
     return row;
   }
 
   render() {
     this.renderPurpose();
-    const focused = document.activeElement;
-    const selectedRow = focused?.matches('.stage-session input') ? { id: focused.value, pool: focused.dataset.pool } : null;
     for (const [id, selected] of [['service-companion', this.state.activePool], ['memory-pool-view', this.state.activePool],
       ['manual-session-pool', document.getElementById('manual-session-pool').value || this.state.activePool]]) {
       const select = document.getElementById(id);
-      select.replaceChildren(...this.state.pools.map(name => new Option(name, name, false, name === selected)));
+      const pools = id === 'manual-session-pool' && this.managedDsh ? [this.managedDsh.pool] : this.state.pools;
+      select.replaceChildren(...pools.map(name => new Option(name, name, false, name === selected)));
     }
-    const groups = this.state.pools.map(pool => {
-      const group = document.createElement('details');
-      group.className = 'memory-pool-group';
-      group.open = this.expandedPools.get(pool) ?? (pool === this.state.activePool);
-      group.addEventListener('toggle', () => { if (group.isConnected) this.expandedPools.set(pool, group.open); });
-      const heading = document.createElement('summary');
-      const name = document.createElement('span');
-      name.textContent = pool;
-      const count = document.createElement('span');
-      count.className = 'memory-pool-count';
-      count.textContent = `${this.state.sessions.filter(record => record.pool === pool && record.selected && this.canBind(record.sessionId, pool)).length} 个会话`;
-      if (this.livePoolsKnown && !this.livePools.has(pool)) count.textContent += ' · 待创建';
-      heading.append(name, count);
-      const options = document.createElement('fieldset');
-      options.setAttribute('aria-label', pool + ' 的会话绑定');
-      const records = [...this.localSessions];
-      for (const record of this.state.sessions) {
-        if (record.pool === pool && !records.some(item => item.sessionId === record.sessionId)) records.push(record);
-      }
-      records.sort(compareSessions);
-      const titles = new Map();
-      for (const record of records) titles.set(record.title, (titles.get(record.title) ?? 0) + 1);
-      options.append(...records.map(record => this.row(record, pool, titles.get(record.title) > 1)));
-      if (!records.length) {
-        const empty = document.createElement('p');
-        empty.className = 'session-picker-status status';
-        empty.textContent = '读取本机会话，或在下方输入会话 ID 绑定。';
-        options.append(empty);
-      }
-      group.append(heading, options);
-      return group;
-    });
-    document.getElementById('stage-sessions-list').replaceChildren(...groups);
-    if (selectedRow) {
-      const restored = [...document.querySelectorAll('.stage-session input')]
-        .find(input => input.value === selectedRow.id && input.dataset.pool === selectedRow.pool);
-      restored?.focus({ preventScroll: true });
-    }
+    this.renderSessions();
+  }
+
+  renderSessions() {
+    const list = document.getElementById('stage-sessions-list');
+    const focusId = list.contains(document.activeElement) && document.activeElement.dataset.sessionId;
+    const bindings = new Map(this.state.sessions.map(row => [row.sessionId, row]));
+    const records = [...this.localSessions];
+    const seen = new Set(records.map(row => row.sessionId));
+    for (const row of bindings.values()) if (!seen.has(row.sessionId)) records.push(row);
+    records.sort(compareSessions);
+    const search = document.getElementById('session-search');
+    const query = search.value.trim().toLowerCase();
+    document.getElementById('session-search-row').hidden = records.length < 8 && !query;
+    const titles = new Map();
+    for (const row of records) titles.set(row.title, (titles.get(row.title) || 0) + 1);
+    const matches = records.filter(row => !query || [row.title, sessionMetadata(row).agentName, row.sessionId]
+      .some(text => text?.toLowerCase().includes(query)));
+    list.replaceChildren(...matches.map(row => this.row(row, bindings.get(row.sessionId), titles.get(row.title) > 1, this.localRead && !seen.has(row.sessionId))));
+    if (focusId) [...list.querySelectorAll('select')].find(s => s.dataset.sessionId === focusId)?.focus({ preventScroll: true });
     const selected = this.sessionIds().length;
-    const anyRecord = this.localSessions.length || this.state.sessions.length;
-    let text = this.localRead ? `已读取 ${this.localSessions.length} 个本机会话，已选择 ${selected} 个会话。`
-      : `已选择 ${selected} 个会话。每个会话绑定一个记忆池，改选时自动调整归属。`;
-    if (!anyRecord) text = this.localRead ? '暂无已接入 Agent 的本机会话。' : '按记忆池选择允许使用记忆的会话。';
-    else if (!this.localSessions.some(record => record.sessionId) && !this.state.sessions.length) {
-      text = '请先在 Agent 里发送一条消息，建立会话后再读取。';
-    }
+    let text = this.localRead ? `已读取 ${this.localSessions.length} 个本机会话 · 已绑定 ${selected} 个`
+      : `已记录 ${selected} 个绑定。点击「读取本机会话」更新列表。`;
+    if (query) text += ` · 筛选结果 ${matches.length} 个`;
+    else if (this.localRead && !records.length) text = '当前服务暂无已接入 Agent 的会话。请先在 Agent 中打开会话后重新读取。';
     this.report('stage-sessions-status', text);
   }
 }

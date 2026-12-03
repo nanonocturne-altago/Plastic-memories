@@ -142,6 +142,29 @@ import Foundation
             _ = try await start(updated)
             let restored = try deployment.savedSettings(in: directory)
             try require(restored["FISH_MEMORY_EMBED_MODEL"] == (live ? "test/first" : nil), "后续保存应能正常替换重建配置")
+            let newToken = "isolated-new-deployment-regression-token"
+            let rotated = updated.replacingOccurrences(of: token, with: newToken)
+            func rotate(_ expected: String) async throws -> [String: Any] {
+                try await deployment.start(in: directory, mode: "node", config: rotated, port: port, expectedToken: expected,
+                    progress: { _ in }, save: { data, file in try data.write(to: file, options: .atomic) })
+            }
+            do {
+                _ = try await rotate(token)
+                throw DeploymentFailure(message: "不应覆盖运行中的令牌")
+            } catch let error as DeploymentFailure { try require(error.message.contains("请先关闭"), "运行时应提示先关闭服务") }
+            _ = try await deployment.stop(in: directory)
+            do {
+                _ = try await rotate("stale-token")
+                throw DeploymentFailure(message: "不能用过期的配置更换令牌")
+            } catch let error as DeploymentFailure { try require(error.message.contains("已变化"), "并发修改后需重新载入") }
+            let rotationResult = try await rotate(token)
+            try require((rotationResult["token"] as? String) == newToken, "应使用新的本机令牌启动")
+            for (credential, statusCode) in [(token,401),(newToken,200)] {
+                var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/status")!)
+                request.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization")
+                let (_, response) = try await session.data(for: request)
+                try require((response as? HTTPURLResponse)?.statusCode == statusCode, "令牌生效结果错误")
+            }
             _ = try await deployment.stop(in: directory)
         } catch {
             _ = try? await deployment.stop(in: directory)

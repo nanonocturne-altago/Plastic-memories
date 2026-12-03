@@ -23,7 +23,7 @@ function routes(config, store, scope) {
       });
   };
   http('整理 API', config.pageUrl, config.pageModel, config.pageKey);
-  if (config.rerankProtocol === 'chat')
+  if (config.rerankProtocol === 'chat' && config.rerankAuth !== 'host')
     http('对话判别 API', config.rerankUrl, config.rerankModel, config.rerankKey);
   for (const [instance, w] of runtime(store).workers) {
     if (Date.now() - w.at > 30000) {

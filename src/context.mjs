@@ -2,12 +2,14 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { clip, limits } from './config.mjs';
 import { localDate } from './date.mjs';
-import { planKeywordQuery, recallTerms, similarMemory } from './text.mjs';
+import { expandQuery } from './query-lexicon.mjs';
+import { planKeywordQuery, recallTerms, similarMemory, terms } from './text.mjs';
 import { rerank } from './rerank.mjs';
-import { compatibleTitle, candidateSignals, conservativeCandidates, decisionView, historyWitness, normalizeDecisionQuery, previousDecisionWitness, questionTopics, retrievalProfile, topicWitnesses, wantsPreviousValue } from './retrieval.mjs';
+import { otherObject, compatibleTitle, candidateSignals, conservativeCandidates, decisionView, historyWitness, normalizeDecisionQuery, previousDecisionWitness, questionTopics, retrievalProfile, topicWitnesses, wantsPreviousValue } from './retrieval.mjs';
 import { matchStatement, sourceStatements } from '../dsh/source-statements.mjs';
 import { normalizeScope, realScope, scopePrompt } from '../dsh/scope.mjs';
 import { labelSpeaker, manualRevisionLabel, sourceBasisOf, sourceLabel, unsupportedPrecision } from '../dsh/memory-contract.mjs';
+import { currentDecisionTarget, checkCurrentDecision } from './decision-history.mjs';
 
 const count = text => Array.from(text).length;
 const isOpenThread = row => row.kind === 'open_thread' && row.metadata?.status !== 'completed';
@@ -31,7 +33,17 @@ function selectRows(rows, charLimit, itemLimit, diagnostics, reason = 'selected'
   return selected;
 }
 
-export async function buildContext(query, config, store, index, reportRerank, scope = realScope, archiveHistory, allowHistoryEvidence = false, refreshArchive = archiveHistory?.refresh) {
+export function buildContext(query, config, store, index, reportRerank, scope = realScope, archiveHistory, allowHistoryEvidence = false, refreshArchive = archiveHistory?.refresh, decisionOnlyFor, allowSemantic = true) {
+  return recallContext(query, config, store, index, { reportRerank, scope, archiveHistory, allowHistoryEvidence,
+    refreshArchive, decisionOnlyFor, allowSemantic });
+}
+
+export function previewContext(query, config, store, index, scope) {
+  return recallContext(query, config, store, index, { scope, persistTrace: false });
+}
+
+async function recallContext(query, config, store, index, { reportRerank, scope, archiveHistory, allowHistoryEvidence = false,
+  refreshArchive, decisionOnlyFor, allowSemantic = true, persistTrace = true }) {
   scope = normalizeScope(scope, { allowLegacy: true });
   if (scope.mode === 'legacy') return { scope, context: '旧记忆尚未归类，不自动注入对话。', mode: 'legacy', reranked: false, memories: [], openThreads: [] };
   const started = performance.now();
@@ -43,15 +55,32 @@ export async function buildContext(query, config, store, index, reportRerank, sc
     ? join(config.dataDir ?? dirname(config.identityPath), 'identities', scope.worldId, `${scope.timelineId}.md`)
     : config.identityPath;
   const searchOptions = { limit: profile.limit, minScore: profile.minScore };
-  const includeArchive = archiveHistory && scope.mode === 'real' && !incompleteNegation && recallTerms(query).length > 0;
+  const decisionTarget = allowHistoryEvidence && currentDecisionTarget(decisionOnlyFor ?? query);
+  // A tool may rephrase a fact lookup. Only the original user question can
+  // authorize a targeted check. It cannot widen into a missing-topic search.
+  if (decisionOnlyFor !== undefined) { allowHistoryEvidence = false; archiveHistory = undefined; }
+  const includeArchive = archiveHistory && !decisionTarget && scope.mode === 'real' && !incompleteNegation && recallTerms(query).length > 0;
   const [identity, vectorSearch] = await Promise.all([
     identityPath ? readFile(identityPath, 'utf8').catch(err => { if (err.code === 'ENOENT') return ''; throw err; }) : '',
     includeArchive ? index.searchWithArchive(query, scope, searchOptions)
       : queryTerms.length ? index.search(query, scope, searchOptions) : null,
   ]);
   const vectorResults = includeArchive ? vectorSearch.warm : vectorSearch;
-  const lexical = singleWord ? store.uniqueWord(singleWord, scope) : store.keywords(queryTerms, scope, profile.limit);
-  const { candidates, staleVectorCount } = candidateSignals(query, lexical, vectorResults, store, scope, config, singleWord);
+  // A tool-generated follow-up may use different words. Match only the user's question.
+  const original = decisionOnlyFor ?? query;
+  const shortOriginal = config.queryLexicon && planKeywordQuery(original, true);
+  const expandable = !singleWord && !incompleteNegation && !shortOriginal?.singleWord && !shortOriginal?.incompleteNegation
+    && !/^\s*\p{Script=Han}[？?！!。\s]*$/u.test(original);
+  const expansion = expandQuery(config.queryLexicon, original, queryTerms, expandable);
+  const addedTerms = expansion?.addedTerms ?? [];
+  // When the question explicitly names an owner, a shared attribute alone is insufficient.
+  const askedOwner = addedTerms.length ? currentDecisionTarget(original)?.owner.replace(/^(?:这次|本次|此次)(?=.{2})/u, '') : null;
+  function keywordSignals(limit, points, exactWord) {
+    const lexical = exactWord ? store.uniqueWord(exactWord, scope) : store.keywords(queryTerms, scope, limit);
+    const expanded = addedTerms.length ? store.keywords([...new Set(addedTerms.flatMap(terms))], scope, limit) : [];
+    return candidateSignals(query, lexical, points, store, scope, config, exactWord, addedTerms, expanded);
+  }
+  const { candidates, staleVectorCount } = keywordSignals(profile.limit, vectorResults, singleWord);
   // Recheck traceable agent writes from older adapters as well. Manual console
   // revisions retain their own authority; this check reads only fact evidence.
   const evidenceDecisions = new Map();
@@ -65,10 +94,11 @@ export async function buildContext(query, config, store, index, reportRerank, sc
     }
     return evidenceDecisions.get(row.id);
   };
-  const topics = questionTopics(normalizeDecisionQuery(query));
+  const publishingCompat = config.publishingCompat !== false;
+  const topics = questionTopics(normalizeDecisionQuery(query, publishingCompat), publishingCompat);
   const { witnesses, decisions } = topicWitnesses(topics, store, scope, config, query);
   for (const [topic, entry] of witnesses) if (!supported(entry)) { witnesses.delete(topic); decisions.delete(topic); }
-  const previous = [...decisions.values()].some(decision => wantsPreviousValue(query, decision.subject));
+  const previous = [...decisions.values()].some(decision => wantsPreviousValue(query, decision.subject, publishingCompat));
   const prioritize = entries => {
     const result = new Map();
     for (const entry of [...witnesses.values(), ...entries.filter(supported)]) if (!result.has(entry.key)) result.set(entry.key, entry);
@@ -91,8 +121,7 @@ export async function buildContext(query, config, store, index, reportRerank, sc
     // pool and its signals without another embedding request on the timeout path.
     const fallbackProfile = retrievalProfile(config, false);
     const fallbackPoints = vectorResults?.filter(point => point.score >= fallbackProfile.minScore).slice(0, fallbackProfile.limit) ?? null;
-    const fallbackLexical = store.keywords(queryTerms, scope, fallbackProfile.limit);
-    const fallback = candidateSignals(query, fallbackLexical, fallbackPoints, store, scope, config);
+    const fallback = keywordSignals(fallbackProfile.limit, fallbackPoints, singleWord);
     const accepted = conservativeCandidates(fallback.candidates, config);
     for (const entry of diagnostics.values()) entry.reason = 'fallback_excluded';
     for (const entry of fallback.candidates) diagnostics.set(entry.key, entry);
@@ -102,7 +131,7 @@ export async function buildContext(query, config, store, index, reportRerank, sc
   const current = [];
   const decisionRows = new Map(), witnessKeys = new Set([...witnesses.values()].map(entry => entry.key));
   for (const [topic, decision] of decisions) {
-    const view = decisionView(decision, wantsPreviousValue(query, decision.subject), store, scope);
+    const view = decisionView(decision, wantsPreviousValue(query, decision.subject, publishingCompat), store, scope);
     const otherTopics = [...witnesses].filter(([other, entry]) => other !== topic && !decisions.has(other) && entry.key === decision.entry.key);
     for (const [other] of otherTopics) {
       const clauses = decision.entry.row.text.split(/[。；;]/u).filter(part =>
@@ -119,8 +148,12 @@ export async function buildContext(query, config, store, index, reportRerank, sc
     entry.rerankScore = reranked.scores?.[row.key] ?? null;
     if (entry.rerankScore !== null && entry.rerankScore < rerankMin) entry.reason = 'rerank_low';
     else if (store.currentById(row.id, scope)?.revision !== row.revision) entry.reason = 'stale';
+    else if (askedOwner && entry.lexiconRank >= 0 && !witnessKeys.has(row.key)
+        && !row.text.includes(askedOwner + '的') && !(askedOwner.startsWith('《') && row.text.includes(askedOwner))) {
+      entry.reason = 'no_topic_evidence';
+    } else if (entry.lexiconOnly && !witnessKeys.has(row.key) && !entry.matchedTerms.length) entry.reason = 'no_topic_evidence';
     else if (!witnessKeys.has(row.key) && (!compatibleTitle(query, row.text)
-        || (directedLookup && /《|另一本|其他刊物/u.test(query)))) entry.reason = 'no_topic_evidence';
+        || (directedLookup && (query.includes('《') || otherObject(query))))) entry.reason = 'no_topic_evidence';
     else if (decisionRows.has(row.key)) current.push({ ...row, text: decisionRows.get(row.key).text });
     else if (!witnessKeys.has(row.key) && [...decisions.values()].some(d => row.text.includes(d.subject))) {
       entry.reason = 'superseded_for_topic';
@@ -195,15 +228,33 @@ export async function buildContext(query, config, store, index, reportRerank, sc
       }
     }
   }
+  const decisionCheck = decisionTarget && await checkCurrentDecision(decisionTarget, [...memories, ...openThreads], diagnostics, store, scope, config, index, allowSemantic);
+  if (decisionCheck?.retry) return recallContext(query, config, store, index, { reportRerank, scope, archiveHistory,
+    allowHistoryEvidence: true, refreshArchive, decisionOnlyFor, allowSemantic: false, persistTrace });
+  const newer = decisionCheck?.evidence;
+  const unresolved = ['ambiguous', 'unverified'].includes(decisionCheck?.receipt?.outcome);
+  if (decisionCheck) {
+    for (const rows of [memories, openThreads]) {
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i], matched = decisionCheck.keys.includes(row.key);
+        if (matched && !newer && !unresolved) continue;
+        Object.assign(diagnostics.get(row.key), {
+          reason: !matched ? 'outside_requested_decision' : unresolved ? 'source_not_verified' : 'later_user_decision', selected: false,
+        });
+        rows.splice(i, 1);
+      }
+    }
+    if (newer || unresolved) timelineGuidance = undefined;
+  }
   const selectedKeys = new Set([...memories, ...openThreads].map(row => row.key));
-  const missingTopics = topics.filter(topic => !selectedKeys.has(witnesses.get(topic)?.key));
-  const historyEvidence = allowHistoryEvidence ? missingTopics.filter(topic => !decisions.has(topic)).map(topic => historyWitness(topic, store, scope, wantsPreviousValue(query, topic))).filter(Boolean) : [];
-  const currentAnswerComplete = decisions.size > 0 && !previous && !missingTopics.length
+  const missingTopics = decisionCheck ? [] : topics.filter(topic => !selectedKeys.has(witnesses.get(topic)?.key));
+  const historyEvidence = newer ? [newer] : allowHistoryEvidence ? missingTopics.filter(topic => !decisions.has(topic)).map(topic => historyWitness(topic, store, scope, wantsPreviousValue(query, topic, publishingCompat), publishingCompat)).filter(Boolean) : [];
+  const currentAnswerComplete = !unresolved && !newer && decisions.size > 0 && !previous && !missingTopics.length
     && topics.length > 0 && !/原文|原话|原句|逐字|历史|旧记录|当时怎么说/u.test(query);
   // Bind short status and past-value answers to a single selected decision.
   // Never let a shortened follow-up tool query silently drop the named work.
   let decisionAnswer;
-  if (topics.length === 1 && decisions.size === 1 && !missingTopics.length &&
+  if (!unresolved && !newer && topics.length === 1 && decisions.size === 1 && !missingTopics.length &&
       !/原文|原话|原句|逐字|版本|修订/u.test(query)) {
     const decision = decisions.get(topics[0]);
     if (decision && !decision.text) {
@@ -215,13 +266,15 @@ export async function buildContext(query, config, store, index, reportRerank, sc
         ...(previous ? { past: view.past ?? raw?.quote ?? null } : {}) };
     }
   }
-  const decisionGuidance = currentAnswerComplete ? '本轮所问各项已有当前有效修订的依据。请直接逐项回答，待定就是当前答案，无需再查旧值。' : decisions.size ? (previous
+  const decisionGuidance = unresolved ? '这件事有较晚的来源，本轮无法核实现行值。回答用户目前无法确定。'
+    : newer ? '同一事项有更晚的用户原句。只依据下列原句回答当前状态。该引文用于本轮核对，长期记忆尚未据此更新。'
+    : currentAnswerComplete ? '本轮所问各项已有当前有效修订的依据。请直接逐项回答，待定就是当前答案，无需再查旧值。' : decisions.size ? (previous
     ? '用户询问先前的决定。引用旧值时同时说明该值已被后续修订取代，并说明当前状态。'
     : '用户询问当前决定。只回答所问属性现行的值或待定状态，无需复述此前选过的值。') : '';
   // Directed lookup above can still supply another requested attribute.
   // An unscoped whole-query archive hit must not reintroduce a superseded value.
-  const historical = includeArchive && !decisions.size ? (await archiveHistory.recallArchive(query, vectorSearch.archive))
-    .filter(hit=>compatibleTitle(query,hit.excerpt) && !/另一本|其他刊物/u.test(query)) : [];
+  const historical = includeArchive && !newer && !decisions.size ? (await archiveHistory.recallArchive(query, vectorSearch.archive))
+    .filter(hit=>compatibleTitle(query,hit.excerpt) && !otherObject(query)) : [];
   const allTopicsMissing = directedLookup && !selectedKeys.size && topics.length === missingTopics.length
     && !historyEvidence.length && !historical.length;
   let lookupStatus;
@@ -233,7 +286,7 @@ export async function buildContext(query, config, store, index, reportRerank, sc
   }
   const partialService = Boolean(config.embedUrl && vectorResults === null)
     || Boolean(allowHistoryEvidence && archiveHistory?.coverageAvailable?.() === false);
-  const topicCoverage = topics.map(topic => ({ topic, status: !missingTopics.includes(topic) || historyEvidence.some(hit => hit.topic === topic)
+  const topicCoverage = unresolved ? [{ topic: decisionTarget.topic, status: 'unavailable' }] : topics.map(topic => ({ topic, status: !missingTopics.includes(topic) || historyEvidence.some(hit => hit.topic === topic)
     ? 'supported' : partialService ? 'unavailable' : allowHistoryEvidence ? 'not_found' : 'history_disabled' }));
   if (lookupStatus && partialService) lookupStatus = 'unavailable';
   const hot = clip(identity.trim(), limits.identity), lines = [scopePrompt(scope)];
@@ -270,11 +323,20 @@ export async function buildContext(query, config, store, index, reportRerank, sc
   if (historyEvidence.length) lines.push('【定向查得的用户历史原句，仅作引文】\n' + historyEvidence.map(hit =>
     JSON.stringify({ topic: hit.topic, quote: hit.quote, date: localDate(hit.eventAt), ...(hit.status ? { status: '旧值，后续已有修订' } : {}) })).join('\n'));
   const mode = queryTerms.length || singleWord ? (vectorResults ? 'hybrid' : 'keyword') : 'hot';
-  const trace = store.recordRecall({ query, scope, mode, strategy, reranked: reranked.reranked, rerankDiagnostic: reranked.diagnostic, decisionProtocol: config.rerankProtocol ?? 'rerank',
+  const diagnosticsTrace = { query, scope, mode, strategy, reranked: reranked.reranked, rerankDiagnostic: reranked.diagnostic, decisionProtocol: config.rerankProtocol ?? 'rerank',
     vectorMinScore: vectorMin, vectorCandidateMinScore: profile.minScore, rerankMinScore: rerankMin, staleVectorCount,
+    ...(expansion ? { lexicon: expansion } : {}),
+    ...(decisionCheck ? { sourcePointerCheck: decisionCheck.receipt } : {}),
     durationMs: Math.round((performance.now() - started) * 100) / 100,
-    candidates: [...diagnostics.values()].map(({ row, ...entry }) => entry) });
-  const projectPages = store.pages?.recall(scope,query) ?? [];
+    candidates: [...diagnostics.values()].map(({ row, ...entry }) => {
+      if (entry.lexiconRank >= 0 && !entry.selected && entry.reason === 'candidate') {
+        entry.reason = supported({ row }) ? 'candidate_limit' : 'insufficient_evidence';
+      }
+      return entry;
+    }) };
+  const trace = persistTrace ? store.recordRecall(diagnosticsTrace) : diagnosticsTrace;
+  const projectPages = newer || unresolved ? [] : store.pages?.recall(scope,query) ?? [];
   return { scope, ...(timelineGuidance ? { timelineGuidance } : {}), ...(decisionAnswer ? { decisionAnswer } : {}), ...(projectPages.length ? { projectPages } : {}), topicCoverage, ...(lookupStatus ? { lookupStatus } : {}), ...(currentAnswerComplete ? { currentAnswerKeys: [...witnessKeys] } : {}), ...(decisionGuidance ? { decisionGuidance } : {}), ...(missingTopics.length ? { missingTopics } : {}), ...(historyEvidence.length ? { historyEvidence } : {}), context: lines.join('\n\n'), mode, strategy, reranked: reranked.reranked, memories, openThreads, trace,
-    ...(archiveHistory ? { historical } : {}) };
+    ...(decisionCheck ? { historyReadMode: 'current_decision_only',
+      ...(unresolved ? { lookupStatus: 'decision_unverified' } : { currentAnswerKeys: decisionCheck.keys }) } : {}), ...(archiveHistory ? { historical } : {}) };
 }

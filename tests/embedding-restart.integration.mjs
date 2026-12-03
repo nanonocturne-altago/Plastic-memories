@@ -88,7 +88,9 @@ test('便携控制台真实按钮重启服务，在两个池中重建记忆及�
   await page.goto(ui);
   await page.click('.nav-item[data-go=dsh]');
   await page.waitForFunction(url => document.getElementById('dsh-service-url').value === url, {}, other.base);
-  await page.click('#new-token');
+  await page.click('#edit-agent-connection');
+  await page.click('#memory-token', { clickCount: 3 });
+  await page.type('#memory-token', 'stale-isolated-chat-session-token');
   await page.click('.nav-item[data-go=models]');
   assert((await page.$eval('#embed-rebuild-help', el => el.textContent)).includes(base));
   await page.waitForFunction(() => document.querySelector('[name=embedModel]').value === 'first');

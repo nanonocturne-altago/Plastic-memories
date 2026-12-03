@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { scopeKey } from '../dsh/scope.mjs';
+import { sourceMentions } from './decision-language.mjs';
+import { requestedPageTitle } from '../dsh/page-language.mjs';
 import { namedDecisions, workTitles } from '../dsh/memory-contract.mjs';
 
 const slots = ['overview', 'decisions', 'followup'];
@@ -18,7 +20,7 @@ export function pageTitle(value) {
       value.trim().length > 0 &&
       value.trim().length <= 80 &&
       !/[《》\p{Cc}]/u.test(value),
-    '请输入不带书名号的刊物名称。'
+    '请输入不带书名号的主题名称。'
   );
   return value.trim();
 }
@@ -37,7 +39,7 @@ export function openProjectPages(db, transaction) {
   const version = db.prepare('SELECT * FROM project_page_versions WHERE scope=? AND title=? AND rev=?');
   const list = db.prepare('SELECT * FROM project_pages WHERE scope=? ORDER BY title');
   const facts = db.prepare(
-    "SELECT logical_key AS key,revision,text FROM recallable_memories WHERE scope_key=? AND COALESCE(json_extract(metadata_json,'$.status'),'confirmed')<>'proposed' AND instr(text,?)>0 ORDER BY event_at DESC,updated_at DESC,key DESC"
+    "SELECT logical_key AS key,revision,text FROM recallable_memories WHERE scope_key=? AND COALESCE(json_extract(metadata_json,'$.status'),'confirmed')<>'proposed' AND (instr(text,?)>0 OR instr(text,?)>0) ORDER BY event_at DESC,updated_at DESC,key DESC"
   );
   function row(scope, title) {
     return (
@@ -57,9 +59,28 @@ export function openProjectPages(db, transaction) {
   function availableFacts(scope, title) {
     const latest = new Map(),
       active = new Map();
-    for (const fact of facts.iterate(scopeKey(scope), '《' + title + '》')) {
-      if (workTitles(fact.text).length !== 1) continue;
-      const entries = namedDecisions(fact.text, title);
+    const prefix = title + '的', wrapped = '《' + title + '》';
+    const states = new Map();
+    for (const fact of facts.iterate(scopeKey(scope), wrapped, prefix)) {
+      const titles = workTitles(fact.text);
+      const bare = !titles.length;
+      if (bare) {
+        // A bare mention qualifies only as the sole owner of a simple assertion.
+        // Never associate a page by an arbitrary substring in a fact's value.
+        if (fact.text.slice(fact.text.indexOf(prefix) + prefix.length).includes('的')) continue;
+        if (/[，,。！？!?；;\n].+/u.test(fact.text.trim()) || /以及|同时|并且|[、]/u.test(fact.text)) continue;
+      } else if (titles.length !== 1 || titles[0] !== title) continue;
+      const entries = bare ? new Map() : namedDecisions(fact.text, title);
+      const mentions = sourceMentions(fact.text, scope);
+      if (bare && (mentions.length !== 1 || mentions[0].owner !== title || !mentions[0].state)) continue;
+      let replaced = false;
+      for (const mention of mentions) {
+        if (!mention.state || mention.owner !== (bare ? title : wrapped)) continue;
+        const latest = states.get(mention.attribute);
+        if (latest && (bare || latest.bare) && latest.state !== mention.state) replaced = true;
+        if (!latest) states.set(mention.attribute, { state: mention.state, bare });
+      }
+      if (replaced) continue;
       const superseded = [...entries].some(([name, value]) => latest.has(name) && latest.get(name) !== value);
       if (!superseded) active.set(fact.key, fact);
       for (const [name, value] of entries) if (!latest.has(name)) latest.set(name, value);
@@ -107,13 +128,18 @@ export function openProjectPages(db, transaction) {
       r.title
     );
   }
-  function edited(text, title) {
+  function edited(text, title, scope) {
     requirePage(typeof text === 'string' && text.length <= 1400, '每段最多 1400 字。');
     requirePage(
       workTitles(text).every((t) => t === title),
-      '段落包含另一刊物，请单独整理。',
+      '段落包含其他主题，请单独整理。',
       422
     );
+    for (const { owner } of sourceMentions(text, scope)) {
+      if (owner && owner !== title && !owner.includes('《') && availableFacts(scope, owner).size) {
+        throw new PageError(422, '段落包含其他主题，请单独整理。');
+      }
+    }
     return text.trim();
   }
   function view(scope, title) {
@@ -234,7 +260,7 @@ export function openProjectPages(db, transaction) {
           const target = current.find((s) => s.id === item.id);
           requirePage(target && !seen.has(item.id), '段落重复或无效。');
           seen.add(item.id);
-          const text = edited(item.text, title);
+          const text = edited(item.text, title, scope);
           if (draft) {
             const suggested = draft.sections.find((s) => s.id === item.id);
             requirePage(
@@ -286,7 +312,7 @@ export function openProjectPages(db, transaction) {
         );
         requirePage(!r.job, '这页已有起草任务。', 409);
         const src = sources(scope, title);
-        requirePage(src.length, '当前刊物没有可引用的有效事实。', 422);
+        requirePage(src.length, '当前主题没有可引用的有效事实。', 422);
         const sections = inspect(body(r), scope, title).filter((s) => !s.locked);
         requirePage(sections.length, '所有段落均已锁定。', 409);
         const job = {
@@ -346,7 +372,7 @@ export function openProjectPages(db, transaction) {
             422
           );
           seen.add(s.id);
-          const text = edited(s.text, job.title);
+          const text = edited(s.text, job.title, job.scope);
           requirePage(Array.isArray(s.sources) && s.sources.length <= 24, '模型段落的依据无效。', 422);
           if (!text || !s.sources.length) {
             omitted++;
@@ -378,7 +404,9 @@ export function openProjectPages(db, transaction) {
     },
     recall(scope, query) {
       if (!/整理|回顾|总结|串联|梳理|项目页|认识页|来龙去脉|进展|后来|改过|变化/u.test(query)) return [];
-      return workTitles(query)
+      const titles = workTitles(query);
+      const bare = titles.length ? undefined : requestedPageTitle(query);
+      return (bare ? [bare] : titles)
         .slice(0, 3)
         .flatMap((title) => {
           const r = row(scope, title);

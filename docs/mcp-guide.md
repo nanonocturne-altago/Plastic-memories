@@ -1,0 +1,29 @@
+# 从 MCP 客户端连接 Plastic memories
+
+1. **启动记忆服务。** macOS 将 DMG 中的 App 和「Plastic memories 服务」分别复制到本机，在控制台「服务与存储」选择服务目录并启动。Windows 解压便携包，双击 `Start Plastic memories.cmd` 并保持窗口打开。复制「服务与存储 → 部署」里的令牌，记下实际的记忆服务端口（默认 8787）。
+2. **配置 stdio 服务。** Claude Desktop 或 Cursor 可将 `config/mcp-client.example.json` 中的条目合并到客户端的 `mcpServers`。Cherry Studio 可添加 STDIO 类型的 MCP 服务器，在命令、参数和环境变量栏填入相同内容。把令牌占位符替换为实际令牌，并按下表填写两个绝对路径。路径含空格时仍作为一个参数。
+3. **重载客户端并验证。** 让客户端调用 `memory_status` 查看当前池，再用 `memory_recall` 查询一条已知记忆。控制台「记忆库 → 召回记录」可核对这次查询命中了什么。客户端会自行启动 MCP 子进程。
+
+| 安装方式 | command | args 中唯一的脚本路径示例 |
+| --- | --- | --- |
+| macOS 随包 Node | `/Applications/Plastic memories.app/Contents/MacOS/node` | `/Users/你的用户名/Plastic memories 服务/src/mcp-server.mjs` |
+| 源码与系统 Node 24+ | `command -v node` 输出的绝对路径 | 项目目录下 `src/mcp-server.mjs` 的绝对路径 |
+| Windows 便携包 | `C:/Plastic memories/runtime/node.exe` | `C:/Plastic memories/app/src/mcp-server.mjs` |
+
+Windows 示例假设解压后的程序目录是 `C:/Plastic memories`。配置示例位于便携包的 `app/config` 或 Mac 服务目录的 `config`。在源码目录手工测试 stdio 时，可先设置环境变量再运行 `npm run --silent mcp`。
+
+**Codex** 使用 `~/.codex/config.toml`。例如在 macOS 上加入下列配置，再替换路径、端口和令牌。
+
+```toml
+[mcp_servers.plastic-memories]
+command = "/Applications/Plastic memories.app/Contents/MacOS/node"
+args = ["/Users/你的用户名/Plastic memories 服务/src/mcp-server.mjs"]
+
+[mcp_servers.plastic-memories.env]
+FISH_MEMORY_URL = "http://127.0.0.1:8787"
+FISH_MEMORY_TOKEN = "替换为本机记忆服务令牌"
+```
+
+**池和范围。** `FISH_MEMORY_POOL` 指定默认池，每次调用可用 `pool` 选择其他已创建的池。省略两者时使用服务默认池，原默认池已删除时需显式选池。`scope` 默认为 `{"mode":"real"}`，剧情示例为 `{"mode":"roleplay","worldId":"garden","timelineId":"main"}`，可另加 `characterId`。服务按选定的池和范围读写。
+
+**读写与原文。** 默认允许写入和遗忘，设置 `FISH_MEMORY_ALLOW_WRITE=0` 可切为只读。遗忘须提供详情中的当前 `expectedRevision`。需要安全重试的写操作，请预先指定并复用相同的 `requestId`。普通召回读取长期记忆及其附带证据；单独搜索历史原文需显式设置 `FISH_MEMORY_ALLOW_HISTORY_READ=1`。认识页工具只返回当前生效段落。修改这些环境变量后重启客户端的 MCP 服务。

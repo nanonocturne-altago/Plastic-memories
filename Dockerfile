@@ -5,5 +5,6 @@ COPY --chown=node:node package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
 COPY --chown=node:node src ./src
 COPY --chown=node:node dsh ./dsh
+COPY --chown=node:node config/mcp-client.example.json ./config/
 USER node
 CMD ["node", "src/server.mjs"]

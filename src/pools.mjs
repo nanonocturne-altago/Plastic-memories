@@ -10,12 +10,15 @@ import { openStore } from './store.mjs';
 import { createIdentitySampler } from './embedding-identity.mjs';
 import { createVectorIndex } from './vector.mjs';
 
-export const validPoolName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name);
+import { validPoolName } from './config.mjs';
+
+export { validPoolName };
 export const validPoolRegistry = value => value?.version === 1 && Array.isArray(value.pools) && value.pools.length > 0
   && value.pools.every(validPoolName) && new Set(value.pools).size === value.pools.length;
 
 export async function openMemoryPools(config) {
   const recall = { embeddingEndpointId: config.embedUrl ? createHash('sha256').update(config.embedUrl).digest('hex') : null,
+    chatApi: config.chatApi ?? null, rerankAuth: config.rerankAuth ?? 'custom',
     reranker: config.rerankUrl ? { model: config.rerankModel, protocol: config.rerankProtocol } : null };
   const registry = join(config.dataDir, 'memory-pools.json');
   let records, rootPool, pendingRemoval;
@@ -54,6 +57,8 @@ export async function openMemoryPools(config) {
       archiveDir: primary ? config.archiveDir : join(dataDir, 'archive') };
     await mkdir(poolConfig.archiveDir, { recursive: true });
     const store = openStore(join(dataDir, 'fish-memory.sqlite'), { archiveDir: poolConfig.archiveDir, titles });
+    try { await store.lexicons.initialize(poolConfig); }
+    catch (error) { store.close(); throw error; }
     try { store.volumes.flush(); } catch { console.warn('[fish-memory] 会话归档待重试'); }
     const history = createHistoryService(poolConfig, store);
     const index = createVectorIndex(poolConfig, store, history, sampleEmbedding);

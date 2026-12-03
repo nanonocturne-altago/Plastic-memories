@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { startMemory, tempDir, token } from './helpers.mjs';
+
+const script = fileURLToPath(new URL('../src/mcp-server.mjs', import.meta.url));
+const init = version => ({ protocolVersion: version, clientInfo: { name: 'test', version: '1' }, capabilities: {} });
+const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+const baseNames = ['memory_status', 'memory_recall', 'memory_list', 'memory_detail', 'memory_page_read', 'memory_remember', 'memory_forget'];
+
+function pipe(t, base, env = {}) {
+  const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH,
+    FISH_MEMORY_TOKEN: token, FISH_MEMORY_URL: base, ...env } });
+  const closed = once(child, 'close');
+  const stdout = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let stderr = '', sequence = 0;
+  child.stderr.on('data', part => { stderr += part; });
+  function send(value) { child.stdin.write((typeof value === 'string' ? value : JSON.stringify(value)) + '\n'); }
+  async function read() {
+    const { value, done } = await stdout.next();
+    assert.equal(done, false, stderr);
+    const reply = JSON.parse(value);
+    for (const item of Array.isArray(reply) ? reply : [reply]) assert.equal(item.jsonrpc, '2.0');
+    return reply;
+  }
+  async function request(method, params) {
+    send(rpc(++sequence, method, params));
+    const reply = await read();
+    assert.equal(reply.id, sequence);
+    return reply;
+  }
+  const call = (name, args = {}) => request('tools/call', { name, arguments: args });
+  async function ok(name, args) {
+    const reply = await call(name, args);
+    assert.equal(reply.result?.isError, false, JSON.stringify(reply));
+    return JSON.parse(reply.result.content[0].text);
+  }
+  async function denied(name, args) {
+    const reply = await call(name, args);
+    assert.equal(reply.result?.isError, true, JSON.stringify(reply));
+    return reply.result.content[0].text;
+  }
+  t.after(async () => {
+    child.stdin.end();
+    assert.deepEqual(await closed, [0, null], stderr);
+    assert((await stdout.next()).done, 'stdout 出现多余消息');
+    assert(!stderr.includes(env.FISH_MEMORY_TOKEN || token));
+  });
+  return { request, call, ok, denied, read, send };
+}
+
+test('stdio 握手、通知静默、批次、解析失败和协议版本协商', { timeout: 15000 }, async t => {
+  const mcp = pipe(t, 'http://127.0.0.1:1');
+  const { result } = await mcp.request('initialize', init('2025-03-26'));
+  assert.deepEqual(result, { protocolVersion: '2025-03-26', capabilities: { tools: {} },
+    serverInfo: { name: 'plastic-memories', version: '0.5.0' } });
+  mcp.send(rpc(undefined, 'notifications/initialized'));
+  assert.deepEqual((await mcp.request('ping')).result, {});
+  const { tools } = (await mcp.request('tools/list')).result;
+  assert.deepEqual(tools.map(x => x.name), baseNames);
+  assert(tools.every(x => x.inputSchema.properties.scope && x.inputSchema.properties.pool));
+  mcp.send('{'); assert.equal((await mcp.read()).error.code, -32700);
+  mcp.send('null'); assert.equal((await mcp.read()).error.code, -32600);
+  mcp.send([]); assert.equal((await mcp.read()).error.code, -32600);
+  assert.equal((await mcp.request('unknown')).error.code, -32601);
+  mcp.send([rpc(undefined, 'notifications/initialized')]);
+  mcp.send([rpc('x', 'ping'), rpc(undefined, 'notifications/cancelled'), rpc(0, 'unknown'), rpc(7, 'initialize', init('2025-03-26'))]);
+  const replies = await mcp.read();
+  assert.deepEqual(replies.map(x => x.id), ['x', 0, 7]);
+  assert.deepEqual(replies.map(x => x.error?.code), [undefined, -32601, -32600]);
+  for (const [version, expected] of [['2024-11-05', '2024-11-05'], ['2099-01-01', '2025-03-26']]) {
+    const other = pipe(t, 'http://localhost:1');
+    assert.equal((await other.request('initialize', init(version))).result.protocolVersion, expected);
+    assert.deepEqual((await other.request('ping')).result, {});
+  }
+});
+
+test('真实服务中的池、剧情、按池词表、修订和带版本遗忘', { timeout: 25000 }, async t => {
+  const service = await startMemory(t, await tempDir(), { FISH_MEMORY_POOLS: 'fish,other' });
+  const mcp = pipe(t, service.base, { FISH_MEMORY_POOL: 'fish' });
+  const query = '岚溪春游，最后落脚的地儿叫什么？';
+  const key = 'inn', text = '岚溪春游的住宿地点已改订苔纹旅舍。';
+  const args = { key, text, kind: 'fact', expectedRevision: 0, requestId: 'seed' };
+  const scope = { mode: 'roleplay', worldId: 'garden', timelineId: 'one', characterId: 'fox' };
+  const status = await mcp.ok('memory_status');
+  assert.equal(status.pool, 'fish'); assert.deepEqual(status.pools, ['fish', 'other']);
+  const created = await mcp.ok('memory_remember', args);
+  assert.equal(created.revision, 1); assert.deepEqual(await mcp.ok('memory_remember', args), created);
+  await mcp.ok('memory_remember', { key: 'meet', text: '岚溪春游的集合地点现已撤回。', kind: 'fact' });
+  const other = await mcp.ok('memory_remember', { ...args, pool: 'other', text: '西岸池的住宿地点是木屋。' });
+  assert(other.changed);
+  const story = await mcp.ok('memory_remember', { ...args, scope, text: '剧情住宿地点是石塔。' });
+  assert(story.changed);
+  assert.equal((await mcp.ok('memory_detail', { key, pool: 'other' })).current.text, '西岸池的住宿地点是木屋。');
+  assert.equal((await mcp.ok('memory_detail', { key, scope })).current.text, '剧情住宿地点是石塔。');
+  assert.equal((await mcp.ok('memory_list', { scope: { ...scope, characterId: 'owl' } })).total, 0);
+  const before = await mcp.ok('memory_recall', { query });
+  const headers = { 'x-fish-memory-pool': 'fish' };
+  const lex = body => service.call('/v1/query-lexicon', body, { headers });
+  assert.equal((await lex({ action: 'stage', expectedConfigRev: 0,
+    text: await readFile(new URL('../config/travel.example.json', import.meta.url), 'utf8') })).status, 200);
+  assert.equal((await lex({ action: 'activate', expectedConfigRev: 1 })).status, 200);
+  const hit = await mcp.ok('memory_recall', { query });
+  assert.equal(before.trace.lexicon, undefined);
+  assert.deepEqual(hit.trace.lexicon.addedTerms, ['住宿地点']);
+  assert.deepEqual(hit.memories.map(m => m.key), [key]); assert.match(hit.context, /苔纹旅舍/u);
+  assert.deepEqual((await service.call('/v1/recalls')).body.traces[0].lexicon, hit.trace.lexicon);
+  const otherHit = await mcp.ok('memory_recall', { pool: 'other', query });
+  assert.equal(otherHit.trace.lexicon, undefined); assert(!JSON.stringify(otherHit).includes('苔纹旅舍'));
+  const storyHit = await mcp.ok('memory_recall', { scope, query: '剧情住宿地点' });
+  assert(!JSON.stringify(storyHit).includes('苔纹旅舍'));
+  assert.equal((await mcp.ok('memory_list', { query: '苔纹', kind: 'fact', status: 'active', offset: 0, limit: 1 })).items[0].key, key);
+  const update = await mcp.ok('memory_remember', { key, kind: 'fact', text: '住宿地点改为山间小屋。', expectedRevision: 1 });
+  assert.equal(update.revision, 2); assert(update.requestId);
+  const detail = await mcp.ok('memory_detail', { key });
+  assert.equal(detail.versions.length, 2); assert.deepEqual(detail.versions[0].evidence, []);
+  assert.equal((await mcp.call('memory_forget', { key })).error.code, -32602);
+  assert.match(await mcp.denied('memory_forget', { key, expectedRevision: 1 }), /409/);
+  const forget = { key, expectedRevision: 2, requestId: 'forget-inn' };
+  const receipt = await mcp.ok('memory_forget', forget);
+  assert(receipt.changed); assert.deepEqual(await mcp.ok('memory_forget', forget), receipt);
+  assert.equal((await mcp.ok('memory_list', { query: key })).total, 0);
+  assert.equal((await mcp.ok('memory_list', { query: key, status: 'deleted' })).total, 1);
+  assert.equal((await mcp.ok('memory_detail', { key, pool: 'other' })).current.deleted, false);
+});
+
+test('引文仅来自同范围的已保存回合，历史查询需显式启用', { timeout: 15000 }, async t => {
+  const service = await startMemory(t, await tempDir());
+  const mcp = pipe(t, service.base);
+  const scope = { mode: 'roleplay', worldId: 'north', timelineId: 'main' };
+  const text = '我最喜欢绿色信封。', sessionId = 's', turnId = 't', marker = '回合独有的九色风筝';
+  assert.equal((await service.call('/v1/turns', { sessionId, turnId, user: text, assistant: marker })).status, 200);
+  const args = { sessionId, turnId, key: 'envelope', text, kind: 'preference', evidence: [{ speaker: 'user', quote: text }] };
+  assert.match(await mcp.denied('memory_remember', { ...args, scope }), /400/);
+  assert.match(await mcp.denied('memory_remember', { ...args, turnId: 'absent' }), /400/);
+  assert.match(await mcp.denied('memory_remember', { ...args, evidence: [{ speaker: 'assistant', quote: text }] }), /400/);
+  assert.equal((await mcp.call('memory_remember', { ...args, sessionId: undefined })).error.code, -32602);
+  await mcp.ok('memory_remember', args);
+  const detail = await mcp.ok('memory_detail', { key: args.key });
+  assert.deepEqual(detail.versions[0].evidence.map(e => [e.speaker, e.quote, e.status]), [['user', text, 'verified']]);
+  const recall = await mcp.ok('memory_recall', { query: marker });
+  assert(!recall.context.includes(marker));
+  assert.equal(recall.historyEvidence, undefined); assert.equal(recall.historical, undefined);
+  assert.match(await mcp.denied('memory_history_search', { query: marker }), /禁用/u);
+  const history = pipe(t, service.base, { FISH_MEMORY_ALLOW_HISTORY_READ: '1' });
+  assert((await history.request('tools/list')).result.tools.some(x => x.name === 'memory_history_search'));
+  assert((await history.ok('memory_history_search', { query: marker })).hits.some(hit => hit.excerpt.includes(marker)));
+  assert.deepEqual((await history.ok('memory_history_search', { query: marker, scope })).hits, []);
+});
+
+test('认识页仅返回生效段落，草稿、失效引用、撤权和其他池均不可见', { timeout: 15000 }, async t => {
+  const service = await startMemory(t, await tempDir(), { FISH_MEMORY_POOLS: 'fish,other' });
+  const mcp = pipe(t, service.base), title = '青屿', key = 'author';
+  await mcp.ok('memory_remember', { key, text: '《青屿》的署名是青栀。', kind: 'fact' });
+  const page = async (action, args = {}) => {
+    const response = await service.call('/v1/project-page', { title, action, ...args });
+    assert.equal(response.status, 200, JSON.stringify(response.body)); return response.body;
+  };
+  const heartbeat = async () => (await service.call('/v1/dsh-status', { instanceId: 'worker',
+    sessions: [{ id: 's', binding: 'ready', extraction: 'off' }],
+    pageRoutes: [{ provider: 'local', model: 'draft-model', scope: { mode: 'real' } }] })).body;
+  await heartbeat();
+  const route = (await page('view')).routes[0].id;
+  let current = await page('authorize', { policy: 'review', route, revision: 0, epoch: 0 });
+  const stamp = () => ({ revision: current.revision, epoch: current.epoch });
+  await page('generate', { ...stamp(), route });
+  const task = (await heartbeat()).pageTask;
+  await page('workerResult', { instanceId: 'worker', jobId: task.id,
+    output: { sections: [{ id: 'overview', text: '未批准的草稿', sources: [key] }] } });
+  assert.equal((await page('view')).draft.sections[0].text, '未批准的草稿');
+  const list = () => mcp.ok('memory_page_read', { action: 'list' });
+  const get = { action: 'get', title };
+  assert.deepEqual(await list(), { pages: [] }); await mcp.denied('memory_page_read', get);
+  current = await page('save', { ...stamp(), sections: [{ id: 'decisions', text: '已确认署名。', locked: false, refs: [{ key, revision: 1 }] }] });
+  assert.deepEqual(await list(), { pages: [{ title, revision: 1 }] });
+  assert.deepEqual(await mcp.ok('memory_page_read', get), { title, revision: 1, sections: [
+    { id: 'decisions', text: '已确认署名。', refs: [{ key, revision: 1 }] }] });
+  await mcp.denied('memory_page_read', { ...get, pool: 'other' });
+  await mcp.denied('memory_page_read', { ...get, scope: { mode: 'roleplay' } });
+  await mcp.ok('memory_forget', { key, expectedRevision: 1 });
+  assert.deepEqual(await list(), { pages: [] }); await mcp.denied('memory_page_read', get);
+  current = await page('save', { ...stamp(), sections: [{ id: 'decisions', text: '另行确认。', locked: false, refs: [] }] });
+  await page('authorize', { ...stamp(), policy: 'off' });
+  await mcp.denied('memory_page_read', get); assert.deepEqual(await list(), { pages: [] });
+});
+
+test('只读权限、参数白名单、回环限定、鉴权和网络错误', { timeout: 25000 }, async t => {
+  const service = await startMemory(t, await tempDir());
+  const mcp = pipe(t, service.base, { FISH_MEMORY_ALLOW_WRITE: '0', FISH_MEMORY_ALLOW_HISTORY_READ: 'true' });
+  assert.deepEqual((await mcp.request('tools/list')).result.tools.map(x => x.name), baseNames.slice(0, 5));
+  for (const name of ['memory_remember', 'memory_forget', 'memory_history_search']) assert.match(await mcp.denied(name), /禁用/);
+  for (const name of ['memory_backup', 'memory_query_lexicon', 'memory_page_approve', 'memory_env', 'memory_history_expand']) {
+    assert.equal((await mcp.call(name)).error.code, -32602);
+  }
+  for (const args of [{ action: 'accept' }, { action: 'get' }, { action: 'list', pool: '../fish' },
+    { action: 'list', scope: { mode: 'legacy' } }, { action: 'list', scope: { mode: 'real', characterId: 'fox' } }]) {
+    assert.equal((await mcp.call('memory_page_read', args)).error.code, -32602);
+  }
+  assert.equal((await mcp.call('memory_detail', { key: '非法 空格' })).error.code, -32602);
+  for (const extras of [{ allowHistoryEvidence: true }, { includeArchive: true }, { path: '/v1/backup' }]) {
+    assert.equal((await mcp.call('memory_recall', { query: '风筝', ...extras })).error.code, -32602);
+  }
+  for (const url of ['https://example.invalid', 'http://127.0.0.1@localhost', service.base + '?q=1', service.base + '#f']) {
+    const invalid = pipe(t, url);
+    assert.match(await invalid.denied('memory_status'), /回环/u);
+  }
+  const wrong = 'wrong-test-token-for-memory-service';
+  const bad = pipe(t, service.base, { FISH_MEMORY_TOKEN: wrong });
+  const error = await bad.denied('memory_status');
+  assert.match(error, /鉴权/u); assert(!error.includes(wrong)); assert(!error.includes(token));
+  const missing = pipe(t, service.base, { FISH_MEMORY_TOKEN: '' });
+  assert.match(await missing.denied('memory_status'), /FISH_MEMORY_TOKEN/u);
+  const badPool = pipe(t, service.base, { FISH_MEMORY_POOL: 'Bad' });
+  assert.match(await badPool.denied('memory_status'), /FISH_MEMORY_POOL/u);
+  const offline = pipe(t, 'http://[::1]:1');
+  assert.match(await offline.denied('memory_list'), /响应/u);
+  assert.deepEqual((await offline.request('ping')).result, {});
+});
+
+test('本机服务的重定向不会被跟随，回显令牌的响应被隐藏', { timeout: 15000 }, async t => {
+  let redirects = 0;
+  const server = createServer((req, res) => {
+    if (req.url.startsWith('/v1/memories')) return res.writeHead(307, { location: '/redirected' }).end();
+    if (req.url === '/redirected') redirects++;
+    if (req.url === '/v1/context') return res.end(JSON.stringify({ text: token }));
+    res.writeHead(400).end(JSON.stringify({ error: token }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const mcp = pipe(t, 'http://127.0.0.1:' + server.address().port);
+  assert.match(await mcp.denied('memory_list'), /重定向/u); assert.equal(redirects, 0);
+  for (const [name, args] of [['memory_recall', { query: 'a' }], ['memory_detail', { key: 'a' }]]) {
+    const text = await mcp.denied(name, args); assert(!text.includes(token)); assert.match(text, /隐藏/u);
+  }
+  assert.deepEqual((await mcp.request('ping')).result, {});
+});

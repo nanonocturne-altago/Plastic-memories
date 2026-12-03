@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { backup as copySqlite, DatabaseSync } from 'node:sqlite';
 import { localDate, systemTimeZone } from './date.mjs';
 import { createHistoryStore, historyId, turnDocument } from './history-store.mjs';
+import { openQueryLexicons } from './query-lexicon-store.mjs';
 import { openProjectPages } from './project-pages.mjs';
 import { factSlot, migrateStore } from './migrations.mjs';
 import { ftsQuery, literalLike, terms } from './text.mjs';
@@ -31,14 +32,17 @@ const publicConflict = row => ({ id: row.id, key: row.logical_key, baseRevision:
   evidenceStatus: row.evidence_status, status: row.status });
 
 import { openSessionVolumes } from './session-volumes.mjs';
+import { openSourcePointers } from './source-pointers.mjs';
 
 export function openStore(path, archiveConfig) {
   const db = new DatabaseSync(path);
   let migration;
   try { migration = migrateStore(db, path); } catch (err) { db.close(); throw err; }
   const history = createHistoryStore(db);
+  let pointers;
+  try { pointers = openSourcePointers(db); } catch (error) { db.close(); throw error; }
   const evidenceView = row => {
-    const value = publicEvidence(row), document = value.documentId && history.get(value.documentId);
+    const value = publicEvidence(row), document = value.documentId && history.metadata(value.documentId);
     return { ...value, documentId: document ? value.documentId : null,
       sourceScope: document ? JSON.parse(document.context_json) : null };
   };
@@ -246,6 +250,7 @@ export function openStore(path, archiveConfig) {
   syncHistoryCalendar();
   return {
     volumes, syncHistoryCalendar,
+    lexicons: openQueryLexicons(db, transaction),
     pages: openProjectPages(db, transaction),
     objectReviews(scope) {
       return db.prepare('SELECT id,base,candidate FROM object_reviews WHERE scope=? ORDER BY rowid DESC LIMIT 100').all(scopeKey(scope)).map(({id,base,candidate}) => {
@@ -280,7 +285,7 @@ export function openStore(path, archiveConfig) {
         return result;
       });
     },
-    id: setting.get('store_id').value, migration, history,
+    id: setting.get('store_id').value, migration, history, pointers,
     get purpose() { return setting.get('pool_purpose')?.value ?? ''; },
     setPurpose(value) { setSetting.run('pool_purpose', value); },
     removalCounts() {
@@ -558,7 +563,10 @@ export function openStore(path, archiveConfig) {
         const saved = readTurn.get(sessionId, turnId);
         if (!result.changes && (saved.user_text !== user || saved.assistant_text !== assistant || saved.scope_key !== scopeKey(scope))) return { conflict: true };
         volumes?.add(saved, archive);
-        history.put(turnDocument(saved)); return { created: Boolean(result.changes) };
+        const document = turnDocument(saved);
+        history.put(document);
+        pointers.capture(document.id, saved);
+        return { created: Boolean(result.changes) };
       });
     },
     getTurn(sessionId, turnId, scope) { const row = readTurn.get(sessionId, turnId);
@@ -573,12 +581,12 @@ export function openStore(path, archiveConfig) {
       }
       return [];
     },
-    supersededQuote(sessionId, turnId, quote, scope) {
+    supersededQuote(sessionId, turnId, quote, scope, includeDeleted = false) {
       return Boolean(db.prepare(`SELECT 1 FROM memory_evidence e JOIN memories m ON m.key=e.memory_key
         WHERE e.session_id=? AND e.turn_id=? AND e.speaker='user' AND e.status='verified'
-          AND m.scope_key=? AND e.revision<m.revision AND (m.deleted=0 OR EXISTS
+          AND m.scope_key=? AND e.revision<m.revision AND (? OR m.deleted=0 OR EXISTS
             (SELECT 1 FROM memory_revisions r WHERE r.memory_key=m.key AND r.revision=m.revision AND r.action='slot_superseded'))
-          AND (instr(e.quote,?)>0 OR instr(?,e.quote)>0) LIMIT 1`).get(sessionId, turnId, scopeKey(scope), quote, quote));
+          AND (instr(e.quote,?)>0 OR instr(?,e.quote)>0) LIMIT 1`).get(sessionId, turnId, scopeKey(scope), Number(includeDeleted), quote, quote));
     },
     namedReferences(value, scope) {
       return db.prepare(`SELECT * FROM recallable_memories WHERE scope_key=? AND instr(text,'《')>0

@@ -2,6 +2,7 @@
 // headers or an arbitrary HTTP method to the local bridge.
 import { normalizeScope } from '../dsh/scope.mjs';
 const operations = {
+  queryLexicon: ['POST', '/v1/query-lexicon', ['action', 'text', 'query', 'expectedConfigRev', 'id', 'version', 'entryId', 'enabled', 'target']],
   project: ['POST','/v1/project-page',['action','title','epoch','revision','policy','route','sections','draftId','sectionId','restoreRevision']],
   objectReview: ['POST','/v1/object-review',['id','text','discard']],
   checkEmbedding: ['POST', '/v1/embedding-check', []],
@@ -39,7 +40,7 @@ export async function requestViewer(config, operation, args, endpoint) {
   }
   const route = viewerRoute(operation, args);
   const response = await fetch(endpoint(config, route.path), {
-    method: route.method, redirect: 'error', signal: AbortSignal.timeout(10000),
+    method: route.method, redirect: 'error', signal: AbortSignal.timeout(operation === 'queryLexicon' && args.action === 'preview' ? 30000 : 10000),
     headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json',
       ...(config.pool ? { 'x-fish-memory-pool': config.pool } : {}), 'x-fish-memory-context': JSON.stringify(scope) },
     body: route.body ? JSON.stringify(route.body) : undefined,

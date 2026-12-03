@@ -101,3 +101,22 @@
 能可靠报告压缩边界的宿主在 `archive.seqs` 中提交构成这轮副本的用户消息和最终助手消息的日志序号。仅在摘要替换成功后调用 `POST /v1/session-compactions`，提交同一池及会话的 `sessionId, compactionId, eventAt, shadowedSeqs`。日期使用带时区的 ISO 时间。服务在每个现实或剧情范围独立核对完整前缀。模型摘要、工具裁剪和中断均不构成一次封卷。
 
 没有精确边界时省略 `seqs`，服务每满 100 个已保存回合封卷。第 101 轮到达后才创建下一份 Markdown。按压缩封卷后的下一卷沿用压缩日期。迁移只根据已保存、有范围的回合形成会话卷，原有按日、分页冷档继续可查。通用适配器对应方法为 `saveTurn` 和 `recordCompaction`。聊天能否查原文继续由原文读取权限决定。
+
+## 外部重排的对话 API 授权
+
+由宿主在启动记忆服务进程时明确注入同一条开发者 API 路线。控制台在「记忆重排 → 外部 API」选择「直接读取对话服务令牌」，保存并应用部署配置后生效。此选项只用于候选记忆判别，问题和候选文本会发送给所选服务商。宿主在每次启动时提供凭据，轮换或撤销后重启记忆服务。恢复到新机器时需重新授权。
+
+| 启动变量 | 值 |
+| --- | --- |
+| `PLASTIC_MEMORIES_CHAT_PROVIDER` | `deepseek`、`qwen`、`gemini` 或 `openai` |
+| `PLASTIC_MEMORIES_CHAT_MODEL` | 当前对话使用且支持 Chat Completions 和 JSON 输出的模型 ID |
+| `PLASTIC_MEMORIES_CHAT_API_KEY` | 由宿主从其已配置的开发者 API 路线传入，仅对本服务进程设置 |
+| `PLASTIC_MEMORIES_CHAT_API_BASE` | 可选，使用该服务商的官方兼容端点。千问跨地域部署应明确传入对应地域的百炼地址 |
+
+例如 DSH 通过 `DEEPSEEK_API_KEY` 与 `DEEPSEEK_MODEL` 调用官方服务时，启动器可向记忆服务传入 `deepseek`、同一模型和同一 API Key。DSH 使用的记忆配对令牌（`FISH_MEMORY_TOKEN`）只负责记忆服务鉴权。选择「输入自定义」时，由用户同时指定协议、服务地址和相应密钥。避免将开发者密钥放入日志、命令行参数或发布包。
+
+- **千问**使用对应地域的阿里云百炼 API Key。[官方兼容接口](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope)
+- **DeepSeek**使用开放平台 API Key，每位用户自行授权。[API 文档](https://api-docs.deepseek.com/) · [开放平台协议](https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html)
+- **Gemini App** 的用户可以另行配置 Google AI Studio 的 Gemini API Key。[官方兼容接口](https://ai.google.dev/gemini-api/docs/openai)
+- **Antigravity** 的 OAuth、订阅权益和将官方运行时当作外部推理代理均不属于该接口可使用的授权。Google 列出了官方运行时允许的集成方式。独立判别可使用 Gemini API Key。[官方 FAQ](https://antigravity.google/docs/faq)
+- **ChatGPT** 的独立判别使用 OpenAI API 项目密钥，费用和权限由 API 项目管理。[账户与计费](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform) · [API 文档](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)

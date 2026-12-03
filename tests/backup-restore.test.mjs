@@ -118,3 +118,22 @@ test('分类 ZIP 和全量 ZIP 均可恢复，原版清单兼容，损坏 ZIP �
   assert.deepEqual((await readdir(parent)).sort(), before);
   assert.deepEqual(poolIds(await source.call('/v1/pools')), sourcePools);
 });
+
+test('对话宿主的 API Key 不进入分类和全量备份', async t => {
+  const root = await tempDir(), data = join(root, 'data'), config = join(root, 'config');
+  await mkdir(config);
+  const secret = 'host-only-secret-fixture', source = join(config, 'deployed.env');
+  await writeFile(source, `FISH_MEMORY_TOKEN=${token}\nFISH_MEMORY_DATA_DIR=${data}\nFISH_MEMORY_CONFIG_DIR=${config}\nFISH_MEMORY_RERANK_AUTH=host\nPLASTIC_MEMORIES_CHAT_PROVIDER=deepseek\nPLASTIC_MEMORIES_CHAT_MODEL=test-model\nexport PLASTIC_MEMORIES_CHAT_API_KEY="${secret}"\n`);
+  const mem = await startMemory(t, null, {}, { envFile: source });
+  for (const category of ['service', 'all']) {
+    const archive = join(root, category + '.zip');
+    await download(mem, category, undefined, archive);
+    const z = await yauzl.openPromise(archive);
+    for await (const e of z.eachEntry()) {
+      if (e.fileName.endsWith('/')) continue;
+      const chunks = [];
+      for await (const chunk of await z.openReadStreamPromise(e)) chunks.push(chunk);
+      assert(!Buffer.concat(chunks).includes(secret), e.fileName);
+    }
+  }
+});

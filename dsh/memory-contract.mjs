@@ -1,3 +1,4 @@
+import { attributes } from './publishing-language.mjs';
 export const memoryKinds = ['fact', 'preference', 'event', 'open_thread', 'relationship'];
 
 export function manualRevisionLabel(row) {
@@ -129,6 +130,7 @@ export function unsupportedDenial(text, evidence, assertions) {
 
 export const workTitles = text => [...new Set([...String(text ?? '').matchAll(/《([^《》\n]{1,80})》/gu)].map(m => m[1]))];
 
+// legacy-fact-slot-compat: preserve the exact title/attribute pair and property order for existing tombstones.
 // Identify single-valued properties of one named work. Qualifiers (edition,
 // contributor, cover side) are significant: unknown shapes keep their own key.
 export function projectProperty(text) {
@@ -153,11 +155,6 @@ export function projectProperty(text) {
   return { title, attribute };
 }
 
-const namedAttribute = /(?:封面)?(?:署名|落款)|(?:展场)?地点|封签词|暗号|盒名|盒子(?:的)?名(?:字|称)?|笔名|编号|开幕时间|封面颜色/gu;
-const attributes = line => [...line.matchAll(namedAttribute)].map(m => ({
-  name: m[0].replace(/^封面(?=署名|落款)|^展场/u, '').replace(/落款/u, '署名').replace(/^盒子.*$/u, '盒名'),
-  tail: line.slice(m.index + m[0].length).split(/[，,；;。]/u)[0],
-}));
 function valueOf(tail) {
   const quoted = tail.match(/[「“『"]([^」”』"]+)[」”』"]/u);
   if (quoted) return quoted[1].trim();

@@ -86,7 +86,7 @@ final class ServiceDeployment {
     private func tokenLine(_ token: String) throws -> String {
         if !token.contains("'") { return "FISH_MEMORY_TOKEN='\(token)'" }
         if !token.contains(where: { "\"$\\".contains($0) }) { return "FISH_MEMORY_TOKEN=\"\(token)\"" }
-        throw DeploymentFailure(message: "现有令牌无法安全写入配置文件，请在 DSH 会话中核对。")
+        throw DeploymentFailure(message: "现有令牌无法安全写入配置文件，请在「服务与存储 → 部署」核对。")
     }
 
     func latestLog() -> URL? {
@@ -315,11 +315,11 @@ final class ServiceDeployment {
         try await wait(process, seconds: 35, error: "无法关闭 Docker Compose 记忆服务，请查看日志。")
     }
 
-    func start(in directory: URL, mode: String, config: String, port: Int,
+    func start(in directory: URL, mode: String, config: String, port: Int, expectedToken: String? = nil,
                progress: @MainActor (String) -> Void, save: (Data, URL) throws -> Void) async throws -> [String: Any] {
         let lock = try deploymentLock(in: directory)
         defer { Darwin.close(lock) }
-        return try await startLocked(in: directory, mode: mode, config: config, port: port, progress: progress, save: save)
+        return try await startLocked(in: directory, mode: mode, config: config, port: port, expectedToken: expectedToken, progress: progress, save: save)
     }
 
     func restartEmbedding(in directory: URL, mode: String, embedding: [String: Any], serviceUrl: String, token: String,
@@ -410,7 +410,7 @@ final class ServiceDeployment {
         }
     }
 
-    private func startLocked(in directory: URL, mode: String, config: String, port: Int, replacement: String? = nil,
+    private func startLocked(in directory: URL, mode: String, config: String, port: Int, replacement: String? = nil, expectedToken: String? = nil,
                              progress: @MainActor (String) -> Void, save: (Data, URL) throws -> Void) async throws -> [String: Any] {
         let destination = directory.appendingPathComponent("fish-memory.env")
         let existing = try readConfig(destination)
@@ -420,9 +420,19 @@ final class ServiceDeployment {
             throw DeploymentFailure(message: "Mac 测试版通过本机 Node.js 和已配对的测试端口启动。")
         }
         let existingToken = setting("FISH_MEMORY_TOKEN", in: base)
-        guard let token = (existingToken?.isEmpty == false ? existingToken : setting("FISH_MEMORY_TOKEN", in: config)),
+        let suppliedToken = setting("FISH_MEMORY_TOKEN", in: config)
+        let rotating = expectedToken != nil && !managed
+        if rotating {
+            guard expectedToken == existingToken else {
+                throw DeploymentFailure(message: "本机令牌已变化，请重新打开控制台后再更换。")
+            }
+            if let previousPort = Int(setting("FISH_MEMORY_PORT", in: base) ?? "8787"), !portAvailable(previousPort) {
+                throw DeploymentFailure(message: "请先关闭本机记忆服务，再保存并启动以更换令牌。")
+            }
+        }
+        guard let token = rotating ? suppliedToken : (existingToken?.isEmpty == false ? existingToken : suppliedToken),
               (24...256).contains(token.utf8.count), token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
-            throw DeploymentFailure(message: "记忆服务令牌无效，请在 DSH 会话中核对。")
+            throw DeploymentFailure(message: "记忆服务令牌无效，请在「服务与存储 → 部署」核对。")
         }
         let marker = "\n# Plastic memories 控制台保存的设置\n"
         let endMarker = "\n# Plastic memories 控制台设置结束\n"

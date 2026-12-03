@@ -1,5 +1,8 @@
 import { resolve } from 'node:path';
 
+export const poolNamePattern = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
+export const validPoolName = name => typeof name === 'string' && poolNamePattern.test(name);
+
 export const limits = Object.freeze({
   identity: 1400,
   recallCount: 6,
@@ -33,18 +36,36 @@ function timeout(value, fallback, name) {
   return ms;
 }
 
+// The host explicitly supplies one developer API route to this service process.
+function hostChatApi(env) {
+  const routes = {
+    deepseek: 'https://api.deepseek.com', openai: 'https://api.openai.com/v1',
+    gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    qwen: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  };
+  const provider = env.PLASTIC_MEMORIES_CHAT_PROVIDER;
+  const key = env.PLASTIC_MEMORIES_CHAT_API_KEY?.trim();
+  const model = env.PLASTIC_MEMORIES_CHAT_MODEL?.trim();
+  if (!Object.hasOwn(routes, provider) || !key || !/^[!-~]{1,512}$/.test(key) || !model || model.length > 200) return null;
+  const base = (env.PLASTIC_MEMORIES_CHAT_API_BASE || routes[provider]).replace(/\/+$/, '');
+  const qwenRegion = /^https:\/\/(?:(?:dashscope(?:-intl|-us)?|cn-hongkong\.dashscope)\.aliyuncs\.com|[a-z0-9-]+\.(?:cn-beijing|cn-hongkong|ap-southeast-1|ap-northeast-1|us-east-1)\.maas\.aliyuncs\.com)\/compatible-mode\/v1$/;
+  if (base !== routes[provider] && !(provider === 'qwen' && qwenRegion.test(base)) &&
+      !(provider === 'deepseek' && base === routes.deepseek + '/v1')) return null;
+  return { provider, key, model, base };
+}
+
 export function loadConfig(env = process.env) {
   const token = env.FISH_MEMORY_TOKEN;
   if (!token || !/^[\x21-\x7e]{24,256}$/.test(token)) {
     throw new Error('请设置 FISH_MEMORY_TOKEN，使用 24–256 个 ASCII 非空白字符');
   }
   const companion = env.FISH_MEMORY_COMPANION || 'fish';
-  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(companion)) {
+  if (!validPoolName(companion)) {
     throw new Error('FISH_MEMORY_COMPANION 仅支持 1–32 个小写字母、数字、下划线或连字符');
   }
   const dataDir = resolve(env.FISH_MEMORY_DATA_DIR || './data');
   const pools = [...new Set([companion, ...(env.FISH_MEMORY_POOLS || '').split(',').filter(Boolean)])];
-  if (!pools.every(name => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name))) {
+  if (!pools.every(validPoolName)) {
     throw new Error('FISH_MEMORY_POOLS 需要用逗号分隔的有效记忆池名称');
   }
   const archiveDir = resolve(dataDir, env.FISH_MEMORY_ARCHIVE_DIR || 'archive');
@@ -54,9 +75,13 @@ export function loadConfig(env = process.env) {
   const embedModel = env.FISH_MEMORY_EMBED_MODEL?.trim();
   const embedGgufSha256 = env.FISH_MEMORY_EMBED_GGUF_SHA256 || '';
   if (embedGgufSha256 && !/^[a-f0-9]{64}$/.test(embedGgufSha256)) throw Error('无效的嵌入 GGUF SHA-256。');
-  const rerankUrl = url('FISH_MEMORY_RERANK_URL', env.FISH_MEMORY_RERANK_URL);
-  const rerankModel = env.FISH_MEMORY_RERANK_MODEL?.trim();
-  const rerankProtocol = env.FISH_MEMORY_RERANK_PROTOCOL || 'rerank';
+  const chatApi = hostChatApi(env);
+  const rerankAuth = env.FISH_MEMORY_RERANK_AUTH || 'custom';
+  if (!['custom', 'host'].includes(rerankAuth)) throw Error('未知的外部重排凭据来源。');
+  const shared = rerankAuth === 'host';
+  const rerankUrl = shared ? chatApi?.base || '' : url('FISH_MEMORY_RERANK_URL', env.FISH_MEMORY_RERANK_URL);
+  const rerankModel = shared ? chatApi?.model : env.FISH_MEMORY_RERANK_MODEL?.trim();
+  const rerankProtocol = shared ? 'chat' : env.FISH_MEMORY_RERANK_PROTOCOL || 'rerank';
   if (!['rerank', 'chat'].includes(rerankProtocol)) throw new Error('FISH_MEMORY_RERANK_PROTOCOL 需要是 rerank 或 chat');
   const dimensions = Number(env.FISH_MEMORY_EMBED_DIM || 4096);
   if (!Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 65536) {
@@ -82,6 +107,7 @@ export function loadConfig(env = process.env) {
   return {
     token, companion, pools, dataDir, archiveDir, qdrantUrl, embedUrl, embedModel, embedGgufSha256, dimensions, port,
     embedRebuildId: env.FISH_MEMORY_EMBED_REBUILD_ID || '',
+    publishingCompat: env.FISH_MEMORY_PUBLISHING_COMPAT !== '0',
     experimentalShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1',
     configDir: resolve(env.FISH_MEMORY_CONFIG_DIR || './config'),
     rerankUrl, rerankModel, rerankProtocol, vectorMinScore, vectorCandidateMinScore, lexicalMinCoverage, recallScoreMargin, rerankMinScore,
@@ -93,6 +119,7 @@ export function loadConfig(env = process.env) {
     embedKey: env.FISH_MEMORY_EMBED_KEY || '',
     pageUrl: url('FISH_MEMORY_PAGE_MODEL_URL',env.FISH_MEMORY_PAGE_MODEL_URL),
     pageModel: env.FISH_MEMORY_PAGE_MODEL?.trim(), pageKey: env.FISH_MEMORY_PAGE_MODEL_KEY || '',
-    rerankKey: env.FISH_MEMORY_RERANK_KEY || '',
+    rerankAuth, chatApi: chatApi ? { provider: chatApi.provider, model: chatApi.model } : null,
+    rerankKey: shared ? chatApi?.key || '' : env.FISH_MEMORY_RERANK_KEY || '',
   };
 }

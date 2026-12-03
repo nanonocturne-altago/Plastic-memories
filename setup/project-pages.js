@@ -57,7 +57,7 @@ window.createProjectPanel = function (panel, openDialog, revisionText) {
           node('span', meta.join(' · ') || (p.policy === 'off' ? '已收回授权' : '暂无生效内容'), 'memory-row-meta'));
         listing.append(row);
       }
-      if (!visible.length) listing.append(node('p', term ? '没有匹配刊名的认识页。' :
+      if (!visible.length) listing.append(node('p', term ? '没有匹配主题名称的认识页。' :
         '当前范围没有' + (labels[filter] || '认识页') + '。', 'memory-empty'));
       return matches;
     }
@@ -78,7 +78,7 @@ window.createProjectPanel = function (panel, openDialog, revisionText) {
       const body = node('div', undefined, 'library-dialog-body');
       const title = node('input');
       title.type = 'text'; title.maxLength = 80;
-      const label = node('label', '刊物名称');
+      const label = node('label', '主题名称');
       label.append(title);
       body.append(label, node('p', '新页默认仅手动编辑。可在整理授权中启用模型起草。', 'status'));
       openDialog({ title: '新建认识页', body, initial: title, confirm: '创建',
@@ -87,7 +87,7 @@ window.createProjectPanel = function (panel, openDialog, revisionText) {
           if (!valid()) throw new Error('范围已变化，请重新打开认识页。');
           const name = title.value.trim();
           const existing = await request('project', { action: 'view', title: name });
-          if (existing.policy) throw new Error('此刊名已有认识页，请从列表打开。');
+          if (existing.policy) throw new Error('此主题已有认识页，请从列表打开。');
           if (!valid()) throw new Error('范围已变化，请重新打开认识页。');
           const page = await request('project', { action: 'authorize', title: name, revision: existing.revision,
             epoch: existing.epoch, policy: 'manual', route: null });

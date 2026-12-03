@@ -29,6 +29,12 @@
 2. 点击「读取模型」，选择提供商的**文本嵌入模型**。如果向量维度未知，点击「测试」，确认显示维度后点右下角「保存」。
 3. 按所用平台的部署方式应用服务配置并重启记忆服务。「记忆重排」可独立选用 DeepSeek 等对话 API。[模型配置与生效方式](docs/technical-reference.md#2-选择嵌入和重排模型)
 
+### 外部重排如何使用对话服务的 API Key
+
+在「模型与召回 → 记忆重排 → 外部 API」选择「直接读取对话服务令牌」，可以沿用对话宿主明确提供的开发者 API Key 和模型。记忆服务把本次问题和候选记忆直接发送给该提供商，费用计入该 API 账户。界面显示服务商、模型和生效状态。使用其他地址、独立 Key 或专用重排模型时，选择「输入自定义」。已有自定义配置按原方式打开。
+
+「直接读取」需要宿主或本机部署者在启动记忆服务时提供凭据。只登录聊天 App 的用户可以选用本地重排，或在「输入自定义」填写自己的开发者 API Key。接入变量和各平台说明见[宿主接入规范](dsh/HOST-COMPATIBILITY.md#外部重排的对话-api-授权)。
+
 ### macOS 桌面版
 
 下载同一版本的 DMG 和同名的 `.sha256` 文件，放在同一目录。可用下面的命令核对下载内容。
@@ -78,8 +84,8 @@ docker compose --env-file fish-memory.env up -d --build
 
 ## 第一次连接
 
-1. **复制服务令牌。** 打开「Agent 会话 → 记忆服务连接」。把服务地址填入聊天宿主的记忆服务地址栏，用令牌旁的复制图标填写宿主的 API Key 栏。模型提供商的 API Key 在「模型与召回」单独配置。
-2. **选择要共享记忆的会话。** 在「服务与存储」创建或选用记忆池。在「Agent 会话」点「读取本机会话」，按 `[DSH]`、`[Hermes]` 等前缀辨认宿主，勾选会话、指定池并保存。目录按最近更新时间排列。首次连接 DSH 时，如果目录尚未出现，可先在列表底部输入完整的会话 ID 进行绑定。Hermes 可先用适配脚本登记会话。[Hermes 会话目录脚本](scripts/publish-hermes-sessions.mjs)
+1. **连接记忆服务。** 在「服务与存储 → 部署」复制本机服务令牌，将本机服务地址和令牌填入聊天宿主。「Agent 会话」默认跟随本机部署。要使用另一套服务，在「更改连接」选择「连接其他服务」，填写对应地址和令牌并保存。模型提供商的 API Key 在「模型与召回」单独配置。
+2. **选择要共享记忆的会话。** 在「服务与存储」创建或选用记忆池。在「Agent 会话」点「读取本机会话」，按 `[DSH]`、`[Hermes]` 等前缀辨认宿主，在会话右侧选择要绑定的池。目录按最近更新时间排列。首次连接 DSH 时，如果目录尚未出现，可先在列表底部输入完整的会话 ID 进行绑定。Hermes 可先用适配脚本登记会话。[Hermes 会话目录脚本](scripts/publish-hermes-sessions.mjs)
 3. **让宿主加载配置。** DSH 用户在「导出与备份」导出 `fish-buddy-memory.json`，放进对应的 `DSH_HOME`。在同一宿主 profile 安装插件后重开聊天。配置文件名和插件包名沿用已有接口。其他宿主也可以直接调用 HTTP 接口或加载 Node.js 通用适配器。[插件与适配器说明](dsh/README.md)
 4. **试存一条记忆。** 在绑定会话说「请记住，我喜欢桂花乌龙，茶汤淡一点」。保存后在「记忆库」中切到该池的现实范围，搜索「桂花乌龙」。再从同池的另一条绑定会话问「我喜欢喝什么茶」，到「召回记录」核对命中项。
 
@@ -135,14 +141,15 @@ node --test tests/chinese-short-queries.test.mjs  # 单独复现默认与实验�
 npm run test:compose      # 需要 Docker，使用独立 Compose 项目和临时卷
 npm run build:macos       # 需要 Mac 和 Xcode 命令行工具
 python3 scripts/build-macos-test-dmg.py 0.5.0  # 按指定版本构建并校验 Mac 测试镜像
-python3 scripts/build-windows-portable.py  # 构建自带 x64 运行时的 Windows ZIP
+python3 scripts/build-windows-portable.py --edition web       # 默认浏览器 GUI，Windows x64
+python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 窗口，Windows x64
 ```
 
 0.4.1 的验收覆盖 Apple 芯片 Mac、Windows 11 ARM64 和 Ubuntu 26.04 ARM64。开发者可查阅服务接口表、记忆范围字段、召回参数、旧库迁移以及更多集成测试入口。[技术参考](docs/technical-reference.md) · [通用适配器](dsh/README.md) · [示例 DSH 配置](config/fish-buddy-memory.example.json)
 
 ## 引用与鸣谢
 
-在论文、评测或衍生作品中引用此软件时，请注明版本。有复现实验需求时，再记录提交号、嵌入模型和判别模型。推荐引用为 **nanonocturne-altago. Plastic memories (Version 0.5.0) [Software].** 仓库提供可供 GitHub 识别的引用文件。[CITATION.cff](CITATION.cff)
+引用本次核对的 Mac 试用版可写为 **nanonocturne-altago. Plastic memories (Version 0.5.0, macOS arm64 build 80) [Software]. 2026.** 引用其他构建时请填写实际构建号。复现实验还应记录宿主、模型和原文读取设置。完整致谢列有构建指纹、随包组件、模型接口、设计参考和兼容性联测项目。[CITATION.cff](CITATION.cff) · [第三方来源与鸣谢](ACKNOWLEDGMENTS.md)
 
 <details>
 <summary>复制 BibTeX 引用</summary>
@@ -152,6 +159,7 @@ python3 scripts/build-windows-portable.py  # 构建自带 x64 运行时的 Windo
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
   version = {0.5.0},
+  note    = {macOS arm64 build 80},
   year    = {2026},
   url     = {https://github.com/nanonocturne-altago/Plastic-memories}
 }
@@ -161,4 +169,4 @@ python3 scripts/build-windows-portable.py  # 构建自带 x64 运行时的 Windo
 
 感谢 SQLite、Qdrant、Node.js 和 ZIP 工具的维护者为数据存储与恢复提供基础。感谢 DeepSeek Harness、Hermes Agent、FULASKA 与 Yuuyuko-uu 的宿主和记忆项目，以及 SillyTavern 和角色卡规范的贡献者。混合检索使用了 Cormack、Clarke 与 Buettcher 提出的倒数排名融合方法。[RRF 原论文](https://doi.org/10.1145/1571941.1572114)
 
-0.5.0 的修订差异参考了 memoirs，按日浏览参考了星汐，可复制的诊断摘要参考了 memory-eternal。中文短查询实验也沿用了与「鱼的记忆」同题对照的结果。各项目的固定版本、L3 设计参考、随包运行时及模型来源见[第三方来源与鸣谢](ACKNOWLEDGMENTS.md)。
+0.5.0 的修订差异参考了 memoirs，按日浏览参考了星汐，可复制的诊断摘要参考了 memory-eternal。中文短查询实验沿用了与「鱼的记忆」同题对照的结果。12 月的联测致谢补录了 CREMATOR、full-life-memory、Mars 的分层记忆及其日记引擎来源 feiyu-memory，以及用于错误记忆实验的 SurfCore。[各项目的版本与具体用途](ACKNOWLEDGMENTS.md#同类项目实测与实现参考)
