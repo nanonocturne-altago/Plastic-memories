@@ -10,7 +10,9 @@ Build 90 提供 Apple 芯片 Mac 的 DMG，以及 Windows x64 的 Electron 桌�
 
 *截图来自 Build 90 实际控制台，列表使用合成示例数据。*
 
-Windows 桌面版解压后双击 `Plastic memories.exe`，网页版双击 `Start Plastic memories.cmd`。macOS 用户请将 DMG 中的 App 和「Plastic memories 服务」复制到本机。接入 MCP 客户端时，在「Agent 会话 → MCP 客户端接入」选择 JSON 或 TOML 并复制配置。[Build 90 完整使用说明](https://github.com/nanonocturne-altago/Plastic-memories/blob/v0.5.0-build90/README.md) · [MCP 配置卡片截图与步骤](https://github.com/nanonocturne-altago/Plastic-memories/blob/v0.5.0-build90/README.md#mcp-客户端接入)
+Windows 桌面版解压后双击 `Plastic memories.exe`，网页版双击 `Start Plastic memories.cmd`。macOS 用户请将 DMG 中的 App 和「Plastic memories 服务」复制到本机。接入 MCP 客户端时，在「Agent 会话 → MCP 客户端接入」选择 JSON 或 TOML 并复制配置。[Build 90 完整使用说明](https://github.com/nanonocturne-altago/Plastic-memories/blob/35f4a914178a729297f68bdb7a93af42ceb50119/README.md) · [MCP 配置卡片截图与步骤](https://github.com/nanonocturne-altago/Plastic-memories/blob/35f4a914178a729297f68bdb7a93af42ceb50119/README.md#mcp-客户端接入)
+
+**模型怎么选？** 记忆嵌入和重排都可以在本机运行，也可以分别接在线服务。两种模型同时在本机运行会占用更多内存和算力。如果机器资源有限、需要语义检索且接受在线处理，推荐用在线 embedding API 加专用 Qdrant，并用宿主已授权的会话 API 做重排。只需按词查找时，可选「仅关键词」并关闭重排。你也可以请本地 Agent 查看日常聊天时的硬件余量，再按隐私需求和预算推荐配置。[本地 Agent 评估提示](https://github.com/nanonocturne-altago/Plastic-memories/blob/35f4a914178a729297f68bdb7a93af42ceb50119/docs/mcp-guide.md#让本地-agent-评估运行机器)
 
 以下为 `main` 分支 0.4.1 源码的使用说明。[安装](#安装) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
