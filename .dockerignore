@@ -1,5 +1,6 @@
 *
 !Dockerfile
+!LICENSE
 !package.json
 !package-lock.json
 !config/
@@ -10,6 +11,7 @@ config/*
 !dsh/
 !dsh/*.mjs
 !dsh/package.json
+!dsh/LICENSE
 !dsh/cordis.patch.yml
 !dsh/HOST-COMPATIBILITY.md
 !dsh/ANSWERING.md

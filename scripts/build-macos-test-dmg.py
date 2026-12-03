@@ -20,7 +20,7 @@ def run(*args, **kwargs):
 
 def stage_service(destination, plugins, manifest):
     destination.mkdir()
-    for name in ['Dockerfile', '.dockerignore', 'compose.yaml', 'package.json', 'package-lock.json', 'ACKNOWLEDGMENTS.md', 'CITATION.cff']:
+    for name in ['Dockerfile', '.dockerignore', 'compose.yaml', 'package.json', 'package-lock.json', 'LICENSE', 'ACKNOWLEDGMENTS.md', 'CITATION.cff']:
         shutil.copyfile(root / name, destination / name)
     for folder, patterns in [('src', ['*.mjs']), ('setup', ['*.js', '*.html', '*.css']),
                              ('scripts', ['restore-backup.mjs']), ('config', ['*.example.*'])]:

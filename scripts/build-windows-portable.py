@@ -75,11 +75,11 @@ def build(runtime_zip, output_dir, edition=None, electron_zip=None):
 
         app = bundle / "app"
         paths = [
-            "package.json", "package-lock.json", "ACKNOWLEDGMENTS.md", "CITATION.cff",
+            "package.json", "package-lock.json", "LICENSE", "ACKNOWLEDGMENTS.md", "CITATION.cff",
             "config/mcp-client.example.json", "docs/mcp-guide.md",
             "windows/portable.mjs", "scripts/pack-dsh.mjs",
             "config/travel.example.json", "config/identity.example.md", "config/fish-buddy-memory.example.json",
-            "dsh/package.json", "dsh/cordis.patch.yml", "dsh/README.md", "dsh/HOST-COMPATIBILITY.md", "dsh/ANSWERING.md",
+            "dsh/package.json", "dsh/LICENSE", "dsh/cordis.patch.yml", "dsh/README.md", "dsh/HOST-COMPATIBILITY.md", "dsh/ANSWERING.md",
         ]
         for pattern in ("src/*.mjs", "setup/*.js", "setup/*.css", "setup/*.html", "dsh/*.mjs"):
             paths.extend(str(file.relative_to(ROOT)) for file in ROOT.glob(pattern))

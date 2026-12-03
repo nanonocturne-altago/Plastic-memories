@@ -9,6 +9,10 @@
 
 本机启动脚本另指定服务目录。核对时，该目录中的配置、重排请求和认识页起草代码与 build 80 工作树有差异。下表的四家对话接口按本次服务源码和适配测试记载；复现时还需记录实际启动的服务版本。[服务配置](src/config.mjs) · [重排适配测试](tests/recall.test.mjs)
 
+## Build 90 的 Windows Electron 桌面版
+
+独立窗口使用 Electron 45.6.0。解压后，根目录的 `LICENSE` 是 Electron 的 MIT 许可，`LICENSES.chromium.html` 列出 Chromium 及其组件的许可，`runtime/LICENSE` 随 Node.js 分发。网页版也附有 Node.js 许可。[Electron 45.6.0](https://github.com/electron/electron/releases/tag/v45.6.0) · [Plastic memories 原创代码许可](LICENSE)
+
 ## 测试包随附的第三方组件
 
 - **Mac 本机试用 App** 内含 Node.js 24.22.3、`Node-LICENSE` 及 llama.cpp b12556 的官方 arm64 归档。归档带 MIT 许可，安装前按 SHA-256 校验。本地嵌入和重排所用的 GGUF 权重由用户另选。启动脚本连接单独的试用服务目录。[Node.js 官方发行目录](https://nodejs.org/dist/v24.22.3/) · [llama.cpp b12556](https://github.com/ggml-org/llama.cpp/releases/tag/b12556) · [运行时打包](scripts/prepare-mac-model-runtime.py)

@@ -171,19 +171,20 @@ python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 
 
 ## 引用与鸣谢
 
-引用本次核对的 Mac 试用版可写为 **nanonocturne-altago. Plastic memories (Version 0.5.0, macOS arm64 build 90) [Software]. 2026.** 引用其他构建时请填写实际构建号。复现实验还应记录宿主、模型和原文读取设置。完整致谢列有构建指纹、随包组件、模型接口、设计参考和兼容性联测项目。[CITATION.cff](CITATION.cff) · [第三方来源与鸣谢](ACKNOWLEDGMENTS.md)
+项目原创代码采用 [MIT 许可证](LICENSE)。如果你在自己的项目、文章或视频里用到了 Plastic memories，欢迎提一句项目名，并附上[项目链接](https://github.com/nanonocturne-altago/Plastic-memories)。随包组件各自的许可和来源见[第三方来源与鸣谢](ACKNOWLEDGMENTS.md)。
+
+引用 Build 90 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 90) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 90 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90)
 
 <details>
 <summary>复制 BibTeX 引用</summary>
 
 ```bibtex
-@software{plastic_memories_050,
+@software{plastic_memories_build90,
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
-  version = {0.5.0},
-  note    = {macOS arm64 build 90},
+  version = {0.5.0-build90},
   year    = {2026},
-  url     = {https://github.com/nanonocturne-altago/Plastic-memories}
+  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90}
 }
 ```
 
