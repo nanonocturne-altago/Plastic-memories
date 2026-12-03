@@ -2,17 +2,19 @@
 
 **一个方便所有用户查看、整理和备份聊天记忆的控制台。** 当助手把一件事记反了，或把故事里的约定带进现实，你可以找到它记下的那一条，核对双方原话，修正内容，再查看下次对话召回了什么。
 
-## 当前预发布版 · 0.5.0 Build 90
+项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。为兼容已有安装，DSH 插件包名和配对文件名仍沿用旧名。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
 
-Build 90 提供 Apple 芯片 Mac 的 DMG，以及 Windows x64 的 Electron 桌面版和默认浏览器版。校验清单与三个安装包在同一下载页。[下载 Build 90](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90)
+## 当前预发布版 · 0.5.0 Build 91
+
+Build 91 提供 Apple 芯片 Mac 的 DMG，以及 Windows x64 的 Electron 桌面版和默认浏览器版。校验清单与三个安装包在同一下载页。[下载 Build 91](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build91)
 
 ![Build 90 网页控制台的记忆库，显示浏览范围、长期记忆、历史原文、认识页和召回记录](docs/images/memories.png)
 
 *截图来自 Build 90 实际控制台，列表使用合成示例数据。*
 
-Windows 桌面版解压后双击 `Plastic memories.exe`，网页版双击 `Start Plastic memories.cmd`。macOS 用户请将 DMG 中的 App 和「Plastic memories 服务」复制到本机。接入 MCP 客户端时，在「Agent 会话 → MCP 客户端接入」选择 JSON 或 TOML 并复制配置。[Build 90 完整使用说明](https://github.com/nanonocturne-altago/Plastic-memories/blob/9cdf3716d560e78d02b436cd1b477f1080ea44ab/README.md) · [MCP 配置卡片截图与步骤](https://github.com/nanonocturne-altago/Plastic-memories/blob/9cdf3716d560e78d02b436cd1b477f1080ea44ab/README.md#mcp-客户端接入)
+Windows 桌面版解压后双击 `Plastic memories.exe`，网页版双击 `Start Plastic memories.cmd`。macOS 用户请将 DMG 中的 App 和「Plastic memories 服务」复制到本机。接入 MCP 客户端时，在「Agent 会话 → MCP 客户端接入」选择 JSON 或 TOML 并复制配置。[Build 91 完整使用说明](https://github.com/nanonocturne-altago/Plastic-memories/blob/v0.5.0-build91/README.md) · [MCP 配置卡片截图与步骤](https://github.com/nanonocturne-altago/Plastic-memories/blob/v0.5.0-build91/README.md#mcp-客户端接入)
 
-**模型怎么选？** 记忆嵌入和重排都可以在本机运行，也可以分别接在线服务。两种模型同时在本机运行会占用更多内存和算力。如果机器资源有限、需要语义检索且接受在线处理，推荐用在线 embedding API 加专用 Qdrant，并用宿主已授权的会话 API 做重排。只需按词查找时，可选「仅关键词」并关闭重排。你也可以请本地 Agent 查看日常聊天时的硬件余量，再按隐私需求和预算推荐配置。[本地 Agent 评估提示](https://github.com/nanonocturne-altago/Plastic-memories/blob/4c99b50d95122ea1460f4f383829221988d37327/docs/mcp-guide.md#让本地-agent-评估运行机器)
+**模型怎么选？** 记忆嵌入和重排都可以在本机运行，也可以分别接在线服务。两种模型同时在本机运行会占用更多内存和算力。如果机器资源有限、需要语义检索且接受在线处理，推荐用在线 embedding API 加专用 Qdrant，并用宿主已授权的会话 API 做重排。只需按词查找时，可选「仅关键词」并关闭重排。你也可以请本地 Agent 查看日常聊天时的硬件余量，再按隐私需求和预算推荐配置。[本地 Agent 评估提示](https://github.com/nanonocturne-altago/Plastic-memories/blob/v0.5.0-build91/docs/mcp-guide.md#让本地-agent-评估运行机器)
 
 以下为 `main` 分支 0.4.1 源码的使用说明。[安装](#安装) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
@@ -108,7 +110,7 @@ npm run build:macos       # 需要 Mac 和 Xcode 命令行工具
 
 项目原创代码采用 [MIT 许可证](LICENSE)。如果你在自己的项目、文章或视频里用到了 Plastic memories，欢迎提一句项目名，并附上[项目链接](https://github.com/nanonocturne-altago/Plastic-memories)。随包组件各自的许可和来源见[第三方来源与鸣谢](ACKNOWLEDGMENTS.md)。
 
-引用 Build 90 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 90) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 90 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90)
+引用 Build 91 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 91) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 91 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build91)
 
 如果使用本分支的 0.4.1 源码，请引用实际版本及提交。[0.4.1 引用文件](https://github.com/nanonocturne-altago/Plastic-memories/blob/463805256c7e3a3c3ff7b06e9fe71eda72a50f5e/CITATION.cff)
 
@@ -116,12 +118,12 @@ npm run build:macos       # 需要 Mac 和 Xcode 命令行工具
 <summary>复制 BibTeX 引用</summary>
 
 ```bibtex
-@software{plastic_memories_build90,
+@software{plastic_memories_build91,
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
-  version = {0.5.0-build90},
+  version = {0.5.0-build91},
   year    = {2026},
-  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90}
+  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build91}
 }
 ```
 
