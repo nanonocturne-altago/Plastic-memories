@@ -6,7 +6,7 @@
 | 兼容版 Live2D Stage | 在该宿主的 ACP profile 安装插件，并绑定需要接入的 DSH 会话。角色扮演控件由宿主提供。 |
 | 默认桌宠及自有聊天程序 | 由宿主选择是否注入通用适配器，或直接调用 Plastic memories HTTP 接口。默认桌宠当前使用本地 Markdown。 |
 
-Node.js 宿主可导入 `dsh-fish-buddy-memory/provider` 的 `createFishMemoryProvider`。使用 Plastic memories 0.4.1 或更新的服务。令牌由宿主保管。传入 `getBinding(source, { signal })`，由宿主根据自己的会话权限决定返回 `{ pool, scope }` 或 `null`。范围是 `{ mode: 'real' }`，或包含 `worldId`、`timelineId` 及可选 `characterId` 的 `roleplay`。工作区聊天也由宿主单独授权绑定。
+Node.js 宿主可通过通用适配器连接 Plastic memories 0.4.1 或更新版本。插件保留原有的 npm 导入路径，宿主从 `dsh-fish-buddy-memory/provider` 导入 `createFishMemoryProvider`。令牌由宿主保管。传入 `getBinding(source, { signal })`，由宿主根据自己的会话权限决定返回 `{ pool, scope }` 或 `null`。范围是 `{ mode: 'real' }`，或包含 `worldId`、`timelineId` 及可选 `characterId` 的 `roleplay`。工作区聊天也由宿主单独授权绑定。
 
 - `recall({ source, query, includeArchive }, { signal })` 返回 `{ facts, history }`。未绑定时不发网络请求。历史引文只有在现实范围并显式允许时才查询。
 - `resolveScope(source, { signal })` 返回现实会话的向量归档目的地 `{ id, label }`。保存时传入同一个 `scopeId`，服务会逐页确认池、范围和内容校验和。

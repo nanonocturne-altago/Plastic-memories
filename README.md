@@ -10,7 +10,7 @@ Build 90 提供 Apple 芯片 Mac 的 DMG，以及 Windows x64 的 Electron 桌�
 
 *截图来自 Build 90 实际控制台，列表使用合成示例数据。*
 
-Windows 桌面版解压后双击 `Plastic memories.exe`，网页版双击 `Start Plastic memories.cmd`。macOS 用户请将 DMG 中的 App 和「Plastic memories 服务」复制到本机。接入 MCP 客户端时，在「Agent 会话 → MCP 客户端接入」选择 JSON 或 TOML 并复制配置。[Build 90 完整使用说明](https://github.com/nanonocturne-altago/Plastic-memories/blob/4c99b50d95122ea1460f4f383829221988d37327/README.md) · [MCP 配置卡片截图与步骤](https://github.com/nanonocturne-altago/Plastic-memories/blob/4c99b50d95122ea1460f4f383829221988d37327/README.md#mcp-客户端接入)
+Windows 桌面版解压后双击 `Plastic memories.exe`，网页版双击 `Start Plastic memories.cmd`。macOS 用户请将 DMG 中的 App 和「Plastic memories 服务」复制到本机。接入 MCP 客户端时，在「Agent 会话 → MCP 客户端接入」选择 JSON 或 TOML 并复制配置。[Build 90 完整使用说明](https://github.com/nanonocturne-altago/Plastic-memories/blob/9cdf3716d560e78d02b436cd1b477f1080ea44ab/README.md) · [MCP 配置卡片截图与步骤](https://github.com/nanonocturne-altago/Plastic-memories/blob/9cdf3716d560e78d02b436cd1b477f1080ea44ab/README.md#mcp-客户端接入)
 
 **模型怎么选？** 记忆嵌入和重排都可以在本机运行，也可以分别接在线服务。两种模型同时在本机运行会占用更多内存和算力。如果机器资源有限、需要语义检索且接受在线处理，推荐用在线 embedding API 加专用 Qdrant，并用宿主已授权的会话 API 做重排。只需按词查找时，可选「仅关键词」并关闭重排。你也可以请本地 Agent 查看日常聊天时的硬件余量，再按隐私需求和预算推荐配置。[本地 Agent 评估提示](https://github.com/nanonocturne-altago/Plastic-memories/blob/4c99b50d95122ea1460f4f383829221988d37327/docs/mcp-guide.md#让本地-agent-评估运行机器)
 
@@ -63,14 +63,13 @@ docker compose --env-file fish-memory.env up -d --build
 
 1. **复制服务令牌。** 打开「Agent 会话 → 记忆服务连接」。把服务地址填入聊天宿主的记忆服务地址栏，用令牌旁的复制图标填写宿主的 API Key 栏。模型提供商的 API Key 在「模型与召回」单独配置。
 2. **选择要共享记忆的会话。** 在「记忆服务」创建或选用记忆池。在「Agent 会话」点「读取本机会话」，按 `[DSH]`、`[Hermes]` 等前缀辨认宿主，勾选会话、指定池并保存。目录按最近更新时间排列。首次连接 DSH 时，如果目录尚未出现，可先在列表底部输入完整的会话 ID 进行绑定。Hermes 可先用适配脚本登记会话。[Hermes 会话目录脚本](scripts/publish-hermes-sessions.mjs)
-3. **让宿主加载配置。** DSH 用户在「导出与备份」导出 `fish-buddy-memory.json`，放进对应的 `DSH_HOME`。在同一宿主 profile 安装插件后重开聊天。配置文件名和插件包名沿用已有接口。其他宿主也可以直接调用 HTTP 接口或加载 Node.js 通用适配器。[插件与适配器说明](dsh/README.md)
+3. **让宿主加载配置。** 在 Plastic memories 的「导出与备份」中导出「DSH 配置」，将文件按原名保存到宿主的 `DSH_HOME` 目录。在该宿主实际使用的 profile 安装插件后，重新打开聊天。其他宿主也可以直接调用 HTTP 接口或加载 Node.js 通用适配器。[插件与适配器说明](dsh/README.md)
 4. **试存一条记忆。** 在绑定会话说「请记住，我喜欢桂花乌龙，茶汤淡一点」。保存后在「记忆」中切到该池的现实范围，搜索「桂花乌龙」。再从同池的另一条绑定会话问「我喜欢喝什么茶」，到「召回记录」核对命中项。
 
-以 DSH 的 `acp` profile 为例，在项目目录打包并安装。请把 `acp` 换成聊天宿主实际使用的 profile。
+在 Plastic memories 源码根目录运行以下命令，将插件装入聊天宿主使用的 DSH profile。把示例中的 `acp` 换成实际的 profile 名。此命令适用于 macOS、Linux 和 Windows PowerShell。
 
 ```sh
-npm run build:dsh
-dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.4.1.tgz
+dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 ```
 
 ## 管理记忆
@@ -103,7 +102,7 @@ npm run test:compose      # 需要 Docker，使用独立 Compose 项目和临时
 npm run build:macos       # 需要 Mac 和 Xcode 命令行工具
 ```
 
-0.4.1 的验收覆盖 Apple 芯片 Mac、Windows 11 ARM64 和 Ubuntu 26.04 ARM64。开发者可查阅服务接口表、记忆范围字段、召回参数、旧库迁移以及更多集成测试入口。[技术参考](docs/technical-reference.md) · [通用适配器](dsh/README.md) · [示例 DSH 配置](config/fish-buddy-memory.example.json)
+0.4.1 的验收覆盖 Apple 芯片 Mac、Windows 11 ARM64 和 Ubuntu 26.04 ARM64。开发者可查阅服务接口表、记忆范围字段、召回参数、旧库迁移以及更多集成测试入口。[技术参考](docs/technical-reference.md) · [通用适配器](dsh/README.md) · [DSH 配对步骤与配置示例](docs/technical-reference.md#记忆池与会话归属)
 
 ## 引用与鸣谢
 
