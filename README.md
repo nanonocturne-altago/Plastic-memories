@@ -2,7 +2,9 @@
 
 **一个方便所有用户查看、整理和备份聊天记忆的控制台。** 当助手把一件事记反了，或把故事里的约定带进现实，你可以找到它记下的那一条，核对双方原话，修正内容，再查看下次对话召回了什么。
 
-[下载 Build 90 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
+项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。为兼容已有安装，DSH 插件包名和配对文件名仍沿用旧名。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
+
+[下载 Build 91 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build91) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
 ![Build 90 网页控制台的记忆库，显示当前浏览范围、四个标签页、候选和长期记忆列表](docs/images/memories.png)
 
@@ -10,7 +12,7 @@
 
 ## 安装
 
-在 Build 90 的 Release 附件中选择适合本机的安装包，并下载同页的 `SHA256SUMS.txt`。[Build 90 下载页](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90)
+在 Build 91 的 Release 附件中选择适合本机的安装包，并下载同页的 `SHA256SUMS.txt`。[Build 91 下载页](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build91)
 
 | 使用环境 | 下载或准备 | 启动方式 |
 | --- | --- | --- |
@@ -49,7 +51,7 @@
 下载后可在终端计算 DMG 的 SHA-256，与 `SHA256SUMS.txt` 中同名文件的一行比对。
 
 ```sh
-shasum -a 256 Plastic-memories-0.5.0-build90-macos-arm64-test.dmg
+shasum -a 256 Plastic-memories-0.5.0-build91-macos-arm64-test.dmg
 ```
 
 双击 DMG，把「Plastic memories」拖入「应用程序」，再从那里打开。本预发布版使用临时签名，尚未经过 Apple 公证。如果首次打开被拦截，请确认文件来源与校验值，关闭提醒，再到「系统设置 → 隐私与安全性」找到 Plastic memories，点「仍要打开」并确认。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
@@ -172,18 +174,18 @@ python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 
 
 项目原创代码采用 [MIT 许可证](LICENSE)。如果你在自己的项目、文章或视频里用到了 Plastic memories，欢迎提一句项目名，并附上[项目链接](https://github.com/nanonocturne-altago/Plastic-memories)。随包组件各自的许可和来源见[第三方来源与鸣谢](ACKNOWLEDGMENTS.md)。
 
-引用 Build 90 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 90) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 90 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90)
+引用 Build 91 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 91) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 91 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build91)
 
 <details>
 <summary>复制 BibTeX 引用</summary>
 
 ```bibtex
-@software{plastic_memories_build90,
+@software{plastic_memories_build91,
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
-  version = {0.5.0-build90},
+  version = {0.5.0-build91},
   year    = {2026},
-  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90}
+  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build91}
 }
 ```
 

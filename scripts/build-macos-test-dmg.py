@@ -62,6 +62,7 @@ def build(expected):
         run('ditto', '--noqtn', app, stage / app.name)
         (stage / 'Applications').symlink_to('/Applications', target_is_directory=True)
         stage_service(stage / 'Plastic memories 服务', plugins, manifest)
+        shutil.copyfile(root / 'docs/安装包说明.md', stage / 'README.md')
         shutil.copyfile(root / 'docs/mcp-guide.md', stage / 'MCP 接入指南.md')
         guide = (root / 'docs/Mac测试说明.txt').read_text()
         (stage / 'Mac测试说明.txt').write_text(f'Plastic memories · Mac 测试版 {version}（构建 {build_id}）\n' + guide)

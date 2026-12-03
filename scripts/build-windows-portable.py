@@ -97,6 +97,7 @@ def build(runtime_zip, output_dir, edition=None, electron_zip=None):
         plugins.mkdir()
         (app / "build" / "dsh" / f"dsh-fish-buddy-memory-{version}.tgz").rename(plugins / f"dsh-fish-buddy-memory-{version}.tgz")
         shutil.rmtree(app / "build")
+        shutil.copyfile(ROOT / "docs/安装包说明.md", bundle / "README.md")
         guides = [("使用说明.txt", "使用说明.txt", "utf-8-sig")]
         if edition == "electron":
             add_electron(bundle, electron_zip, stage, version)

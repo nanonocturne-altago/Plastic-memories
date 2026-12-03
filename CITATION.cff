@@ -1,14 +1,17 @@
 cff-version: 1.2.0
-message: "欢迎在作品、视频或评测中注明 Plastic memories 并附上项目链接。以下引用对应 Build 90。复现实验时请另记实际使用的构建、宿主、模型与原文读取设置。"
+message: "欢迎在作品、视频或评测中注明 Plastic memories 并附上项目链接。以下引用对应 Build 91。复现实验时请另记实际使用的构建、宿主、模型与原文读取设置。"
 type: software
 title: "Plastic memories"
 authors:
   - name: "nanonocturne-altago"
     website: "https://github.com/nanonocturne-altago"
-version: "0.5.0-build90"
-date-released: 2026-12-03
+version: "0.5.0-build91"
+date-released: 2026-12-04
 license: MIT
 repository-code: "https://github.com/nanonocturne-altago/Plastic-memories"
-commit: "e177d9756fd206b2e6a79b6f0fbf4b231e8b8cfa"
-url: "https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90"
+identifiers:
+  - type: url
+    value: "https://github.com/nanonocturne-altago/Plastic-memories/tree/v0.5.0-build91"
+    description: "Build 91 的源码标签"
+url: "https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build91"
 abstract: "面向所有用户的记忆控制台，用于查看、整理、召回和备份聊天记忆。"
