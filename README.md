@@ -2,11 +2,17 @@
 
 **一个方便所有用户查看、整理和备份聊天记忆的控制台。** 当助手把一件事记反了，或把故事里的约定带进现实，你可以找到它记下的那一条，核对双方原话，修正内容，再查看下次对话召回了什么。
 
-[安装](#安装) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
+## 当前预发布版 · 0.5.0 Build 90
 
-![Plastic memories 的记忆页面，展示现实范围中的读书约定、共同经历和饮茶偏好](docs/images/memories.png)
+Build 90 提供 Apple 芯片 Mac 的 DMG，以及 Windows x64 的 Electron 桌面版和默认浏览器版。校验清单与三个安装包在同一下载页。[下载 Build 90](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build90)
 
-*图中是合成示例。在控制台选择记忆池和范围，可以查看当前事实、历史原文和最近的召回记录。*
+![Build 90 网页控制台的记忆库，显示浏览范围、长期记忆、历史原文、认识页和召回记录](docs/images/memories.png)
+
+*截图来自 Build 90 实际控制台，列表使用合成示例数据。*
+
+Windows 桌面版解压后双击 `Plastic memories.exe`，网页版双击 `Start Plastic memories.cmd`。macOS 用户请将 DMG 中的 App 和「Plastic memories 服务」复制到本机。接入 MCP 客户端时，在「Agent 会话 → MCP 客户端接入」选择 JSON 或 TOML 并复制配置。[Build 90 完整使用说明](https://github.com/nanonocturne-altago/Plastic-memories/blob/v0.5.0-build90/README.md) · [MCP 配置卡片截图与步骤](https://github.com/nanonocturne-altago/Plastic-memories/blob/v0.5.0-build90/README.md#mcp-客户端接入)
+
+以下为 `main` 分支 0.4.1 源码的使用说明。[安装](#安装) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
 ## 安装
 
