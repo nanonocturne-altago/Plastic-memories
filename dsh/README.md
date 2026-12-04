@@ -1,6 +1,6 @@
 # Plastic memories DSH 插件与通用适配器
 
-**个人非商业使用免费，商业用途须另行取得授权。** 本插件随 Build 92 发布，采用 PolyForm Noncommercial 1.0.0。[申请商业授权](https://github.com/nanonocturne-altago/Plastic-memories/issues/new?title=Commercial%20license%20inquiry) · [许可全文](LICENSE)
+**本项目采用 MIT 许可证，个人与商业用途均可免费使用。** 本插件随 Build 92 发布，原创代码按 [MIT](LICENSE) 授权。
 
 遇到其他记忆插件、自编适配器或角色卡注入冲突时，可把随包指南交给维护当前 profile 的 Agent。[宿主插件兼容指南](HOST-COMPATIBILITY.md)
 
