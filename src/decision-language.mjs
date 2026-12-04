@@ -48,7 +48,7 @@ export function decisionInTurn(turn, target, scope) {
       if ([target.topic, target.topic + '安排', target.topic + '决定'].includes(subject)) {
         if (parts.length === 1) return { quote, value: '已撤回' };
         const status = parts[1];
-        // The second clause may abbreviate the attribute ("封面署名" → "署名").
+        // The second clause may use a shorter form of the same attribute.
         // Its predicate must still belong to the same grammatical subject.
         const predicate = status.match(pendingEnd);
         const subject = predicate && status.slice(0, predicate.index);

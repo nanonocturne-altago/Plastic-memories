@@ -1,3 +1,4 @@
+import { publishingPack } from '../dsh/domain-packs.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { backup as copySqlite, DatabaseSync } from 'node:sqlite';
 import { localDate, systemTimeZone } from './date.mjs';
@@ -34,10 +35,11 @@ const publicConflict = row => ({ id: row.id, key: row.logical_key, baseRevision:
 import { openSessionVolumes } from './session-volumes.mjs';
 import { openSourcePointers } from './source-pointers.mjs';
 
-export function openStore(path, archiveConfig) {
+export function openStore(path, options = {}) {
+  const pack = publishingPack(options.publishingCompat);
   const db = new DatabaseSync(path);
   let migration;
-  try { migration = migrateStore(db, path); } catch (err) { db.close(); throw err; }
+  try { migration = migrateStore(db, path, pack); } catch (err) { db.close(); throw err; }
   const history = createHistoryStore(db);
   let pointers;
   try { pointers = openSourcePointers(db); } catch (error) { db.close(); throw error; }
@@ -58,7 +60,8 @@ export function openStore(path, archiveConfig) {
   // An old forgotten row may have an empty body. The hashed slot remains a
   // tombstone so changing the model's key cannot bring that fact back.
   function decisionTarget(input, scope, direct) {
-    const slot = factSlot(input.text, input.kind);
+    if (!pack) return { row: direct };
+    const slot = factSlot(input.text, input.kind, pack);
     if (!slot) return direct?.fact_slot && input.origin === 'dsh-extracted'
       ? { error: { ambiguousDecision: true } } : { row: direct };
     if (direct && direct.fact_slot && direct.fact_slot !== slot) return { error: { objectMismatch: true } };
@@ -143,7 +146,8 @@ export function openStore(path, archiveConfig) {
     const now = new Date().toISOString(), revision = (previous?.revision || 0) + 1;
     replaceMemory.run(physical, previous?.id || randomUUID(), text, kind, importance, origin,
       eventAt || now, now, sessionId, turnId, revision, sk, context, key, metadata);
-    db.prepare('UPDATE memories SET fact_slot=? WHERE key=?').run(factSlot(text, kind), physical);
+    if (pack) db.prepare('UPDATE memories SET fact_slot=? WHERE key=?').run(factSlot(text, kind, pack), physical);
+    else db.exec("DELETE FROM settings WHERE name='publishing_slot_index' AND value='ready'");
     insertRevision.run(physical, revision, text, kind, importance, origin, eventAt || now, now,
       sessionId, turnId, 0, action, restoredFrom, sk, context, key, metadata);
     if (evidence?.length) for (const source of evidence) evidenceFor({ evidence: source,
@@ -184,8 +188,11 @@ export function openStore(path, archiveConfig) {
 
   // Retain originals and evidence. A new revision invalidates existing vector hits
   // immediately, and the regular index worker removes their points.
-  if (!readSetting('review-real-extractions-v2') || !readSetting('review-real-extractions-v3')) transaction(() => {
-    if (readSetting('review-real-extractions-v2') && readSetting('review-real-extractions-v3')) return;
+  const reviewVersion = pack ? 'review-real-extractions-v3' : 'review-real-extractions-core-v3';
+  const reviewComplete = () => readSetting('review-real-extractions-v2')
+    && (readSetting('review-real-extractions-v3') || readSetting(reviewVersion));
+  if (!reviewComplete()) transaction(() => {
+    if (reviewComplete()) return;
     const rows = db.prepare("SELECT rowid AS cursor,* FROM memories WHERE rowid>? AND scope_key='real' AND origin='dsh-extracted' AND deleted=0 ORDER BY rowid LIMIT 200");
     function* oldRows() {
       let cursor = 0;
@@ -211,7 +218,7 @@ export function openStore(path, archiveConfig) {
       const otherDecision = assertions.some(line => pendingDecisions(line).length)
         && proof.some(item => item.speaker === 'assistant' && pendingDecisions(item.quote).length)
         && conflictingDecisionEvidence(row.text, assertions);
-      const wrongWork = workTitles(row.text).length && reviewNamedClaim(row.text, proof, turn.user_text) === 'mismatch';
+      const wrongWork = workTitles(row.text).length && reviewNamedClaim(row.text, proof, turn.user_text, '', pack) === 'mismatch';
       if (!wrongWork && (!/[？?]|什么|是否|还记得/u.test(turn.user_text) || (!unsupported && !otherDecision))) continue;
       const now = new Date().toISOString(), revision = row.revision + 1;
       retire.run(revision, now, row.key);
@@ -220,12 +227,12 @@ export function openStore(path, archiveConfig) {
       removeKeywords.run(row.key);
       db.prepare("UPDATE memory_conflicts SET status='stale',resolved_at=? WHERE memory_key=? AND status='pending'").run(now, row.key);
     }
-    writeSetting('review-real-extractions-v3', true);
+    writeSetting(reviewVersion, true);
     writeSetting('review-real-extractions-v2', true);
   });
 
   db.exec('CREATE TABLE IF NOT EXISTS object_reviews(id TEXT PRIMARY KEY, scope TEXT NOT NULL, base INTEGER NOT NULL, candidate TEXT NOT NULL)');
-  const volumes = archiveConfig && openSessionVolumes(db, transaction, archiveConfig);
+  const volumes = options.archiveDir && openSessionVolumes(db, transaction, options);
   let calendarZone;
   db.function('history_local_date', localDate);
   function syncHistoryCalendar() {
@@ -251,7 +258,7 @@ export function openStore(path, archiveConfig) {
   return {
     volumes, syncHistoryCalendar,
     lexicons: openQueryLexicons(db, transaction),
-    pages: openProjectPages(db, transaction),
+    pages: openProjectPages(db, transaction, pack),
     objectReviews(scope) {
       return db.prepare('SELECT id,base,candidate FROM object_reviews WHERE scope=? ORDER BY rowid DESC LIMIT 100').all(scopeKey(scope)).map(({id,base,candidate}) => {
         const { key,text,evidence } = JSON.parse(candidate);
@@ -372,7 +379,7 @@ export function openStore(path, archiveConfig) {
         if (origin === 'dsh-extracted' || (input.evidence && input.sessionId)) {
           const sources = Array.isArray(input.evidence) ? input.evidence : input.evidence ? [{ ...input.evidence, speaker: 'user' }] : [];
           const utterance = readTurn.get(input.sessionId ?? null, input.turnId ?? null)?.user_text ?? input.reviewSource ?? sources.filter(s => s.speaker === 'user').map(s => s.quote).join('。');
-          const review = reviewNamedClaim(text, sources, utterance, previous?.text);
+          const review = reviewNamedClaim(text, sources, utterance, previous?.text, pack);
           if (review === 'mismatch') return { objectMismatch: true };
           if (review === 'review') {
             const id = randomUUID();
@@ -484,7 +491,7 @@ export function openStore(path, archiveConfig) {
         if (input.resolution === 'accept') {
           const sources = JSON.parse(candidate.evidence_json);
           const original = readTurn.get(candidate.session_id, candidate.turn_id)?.user_text ?? sources.filter(e => e.speaker === 'user').map(e => e.quote).join('。');
-          if (reviewNamedClaim(candidate.text, sources, original, current.text) !== 'ok') return { objectMismatch: true };
+          if (reviewNamedClaim(candidate.text, sources, original, current.text, pack) !== 'ok') return { objectMismatch: true };
           result = commitMemory({ key: current.key, text: candidate.text, kind: candidate.kind,
             importance: candidate.importance, origin: 'explicit', eventAt: candidate.event_at,
             sessionId: candidate.session_id, turnId: candidate.turn_id, scope, metadata: JSON.parse(candidate.metadata_json),
@@ -610,7 +617,7 @@ export function openStore(path, archiveConfig) {
         AND json_extract(metadata_json,'$.relation')='story.progress'
         ORDER BY event_at DESC, updated_at DESC, key LIMIT 1`).get(sk);
       if (progress) return hydrate(progress);
-      if (db.prepare("SELECT 1 FROM memories WHERE scope_key=? AND json_extract(metadata_json,'$.relation')='story.progress' LIMIT 1").get(sk)) return;
+      if (!pack || db.prepare("SELECT 1 FROM memories WHERE scope_key=? AND json_extract(metadata_json,'$.relation')='story.progress' LIMIT 1").get(sk)) return;
 
       // Build 59 had only event rows. Require a verified user witness to an
       // action, and exclude plans and mixed location/checkpoint summaries.
@@ -619,8 +626,7 @@ export function openStore(path, archiveConfig) {
         AND e.speaker='user' AND e.status='verified' AND json_extract(m.metadata_json,'$.relation') IS NULL
         ORDER BY m.event_at DESC,m.updated_at DESC,m.key,e.id`).iterate(sk);
       for (const row of events) {
-        if (!row.witness || /(?:也许|或许|假如|如果|可能|计划|打算|改约|集合点|集合地点|原约|[？?])/u.test(row.witness)
-          || !/(?:已经|已将|已把|了|完毕|一遍|一声|停在|写到)/u.test(row.witness)) continue;
+        if (!pack.progressWitness(row.witness)) continue;
         return { ...hydrate(row), text: row.witness };
       }
     },

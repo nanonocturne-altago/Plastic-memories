@@ -107,7 +107,7 @@ export function loadConfig(env = process.env) {
   return {
     token, companion, pools, dataDir, archiveDir, qdrantUrl, embedUrl, embedModel, embedGgufSha256, dimensions, port,
     embedRebuildId: env.FISH_MEMORY_EMBED_REBUILD_ID || '',
-    publishingCompat: env.FISH_MEMORY_PUBLISHING_COMPAT !== '0',
+    publishingCompat: env.FISH_MEMORY_PUBLISHING_COMPAT === '1',
     experimentalShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1',
     configDir: resolve(env.FISH_MEMORY_CONFIG_DIR || './config'),
     rerankUrl, rerankModel, rerankProtocol, vectorMinScore, vectorCandidateMinScore, lexicalMinCoverage, recallScoreMargin, rerankMinScore,

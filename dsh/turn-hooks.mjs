@@ -1,11 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { sourceRule } from './source-statements.mjs';
 import { draftPageTitle } from './page-language.mjs';
-import { legacyShortAnswer } from './publishing-language.mjs';
 import { roleplayMessages } from './roleplay.mjs';
 import { normalizeScope, realScope, scopeCommand, scopeKey, storyRecallRule } from './scope.mjs';
 import { revisionAccessNote, isManualCorrection, startComparison, collectFacts, collectChat, comparisonReceipt, comparisonStream, verifyDecisionStream } from './revision-comparison.mjs';
-import { asksAboutRevision, asksForPage, standaloneMemoryQuestion, readTools, LOOKUP_COMPLETE_PROMPT, lookupToolClosed, memoryUnavailable } from './query-intent.mjs';
+import { asksAboutRevision, asksForPage, asksForShortDecision, standaloneMemoryQuestion, readTools, LOOKUP_COMPLETE_PROMPT, lookupToolClosed, memoryUnavailable } from './query-intent.mjs';
 import { clip, userText, realMemoryContext, archiveContext, historyReceipt, endPreviousScope, archiveLegacyMemoryPrompts,
   appendRevisionNote, revisionGuidance, revisionFooterInstruction, revisionStyleInstruction } from './context-formatter.mjs';
 
@@ -126,7 +125,7 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
               ? '这是该作品本轮已核实的过去依据：' + JSON.stringify(answer.past) + '。用户问过去的方案，说明以前的值及现状。仅在依据明确记载撤回时说已撤回。现行记录：' + answer.current
               : '当前状态为' + answer.current + '。请用自己的话说明本轮无法核实以前的值。';
             if (!answer.past) state.turn.decisionToVerify = answer;
-          } else if (/(?:只答|只说|只写)(?:(?:当前|现行|确定)(?:的)?)?(?:答案|结果)(?=[。，,？?！!\s]|$)/u.test(query) || legacyShortAnswer(query)) {
+          } else if (asksForShortDecision(query)) {
             state.turn.lookupStatus = 'facts_complete';
             state.turn.decisionToVerify = answer;
             state.turn.decisionReceipt = '已核实的现行状态为「' + answer.current + '」。请按用户要求简短回答，沿用当前对话的语气。';

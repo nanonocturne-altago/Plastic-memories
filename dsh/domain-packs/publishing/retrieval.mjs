@@ -1,5 +1,6 @@
 // Build 81 retrieval semantics. These helpers never run on user lexicon data.
-import { projectProperty, userAssertions, workTitles } from '../dsh/memory-contract.mjs';
+import { userAssertions, workTitles } from '../../evidence-language.mjs';
+import { projectProperty } from './language.mjs';
 
 export function rewritePublishingQuery(query) {
   return query.replace(/封面(?:上)?(?:该|要|应该)?(?:写|印|用)(?:谁的名字|哪个名字)/gu, '封面署名是什么')

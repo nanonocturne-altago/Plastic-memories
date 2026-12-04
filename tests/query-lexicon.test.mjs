@@ -72,7 +72,6 @@ test('只匹配原问句一次，按声明顺序追加字面词并保留查询�
   assert.deepEqual(expand('查'.repeat(513) + ' C++').addedTerms, []);
   assert.deepEqual(expandQuery(pack, 'C++', Array.from({ length: 32 }, (_, i) => 'w' + i)).addedTerms, []);
   assert.equal(normalizeDecisionQuery('封面落款确定了吗', false), '封面落款是什么');
-  assert.equal(normalizeDecisionQuery('封面落款确定了吗'), '封面署名是什么');
   assert.deepEqual(questionTopics('寄送《微光》的样书之前，先要完成哪道工序？', false), ['《微光》寄送样书前一道工序']);
 });
 

@@ -56,7 +56,7 @@ export async function openMemoryPools(config) {
     const poolConfig = { ...config, companion: name, dataDir,
       archiveDir: primary ? config.archiveDir : join(dataDir, 'archive') };
     await mkdir(poolConfig.archiveDir, { recursive: true });
-    const store = openStore(join(dataDir, 'fish-memory.sqlite'), { archiveDir: poolConfig.archiveDir, titles });
+    const store = openStore(join(dataDir, 'fish-memory.sqlite'), { archiveDir: poolConfig.archiveDir, titles, publishingCompat: poolConfig.publishingCompat });
     try { await store.lexicons.initialize(poolConfig); }
     catch (error) { store.close(); throw error; }
     try { store.volumes.flush(); } catch { console.warn('[fish-memory] 会话归档待重试'); }

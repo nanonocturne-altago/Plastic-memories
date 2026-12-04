@@ -22,6 +22,16 @@ export function waitForProcessCleanup(child) {
     await closed;
   };
 }
+export function setPublishingCompat(t, value) {
+  const previous = process.env.FISH_MEMORY_PUBLISHING_COMPAT;
+  const set = setting => {
+    if (setting === undefined) delete process.env.FISH_MEMORY_PUBLISHING_COMPAT;
+    else process.env.FISH_MEMORY_PUBLISHING_COMPAT = setting;
+  };
+  set(value);
+  t.after(() => set(previous));
+}
+
 export async function tempDir() {
   const dir = await mkdtemp(join(tmpdir(), 'fish-memory-phase-one-'));
   temporaryDirectories.push(dir);

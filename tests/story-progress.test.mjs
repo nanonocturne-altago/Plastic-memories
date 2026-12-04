@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { reviewWrites } from '../dsh/write-review.mjs';
 import { unsupportedPrecision } from '../dsh/memory-contract.mjs';
-import { startMemory, tempDir } from './helpers.mjs';
+import { setPublishingCompat, startMemory, tempDir } from './helpers.mjs';
 
 const story = { mode: 'roleplay', worldId: 'harbor', timelineId: 'main' };
 const headers = { 'x-fish-memory-context': JSON.stringify(story) };
@@ -120,13 +120,15 @@ test('剧情正文排除助手关于存库的附注，独立地点按事件顺�
   assert.match(got.body.timelineGuidance, /最近.{0,20}松台.*较早.{0,12}白池/u);
 });
 
-test('写作安排不能占用进度类型；复核漏选动作时保留用户实际叙述的镜头', async () => {
+for (const setting of [undefined, '1']) test('写作安排不能占用进度类型，旧镜头词仅在开启兼容时补选 · ' +
+  (setting ?? '未设置'), async t => {
+  setPublishingCompat(t, setting);
   const signal = new AbortController().signal;
   const user = '树枝掉进了池水。传言仍无人证实。今天不写归还。';
   const input = [{ key: 'wrong', text: '今天不写归还。', kind: 'event', metadata: { relation: 'story.progress' }, evidence: proof('今天不写归还。') }];
   const pick = reviewer(({ storySources }) => ({ approved: [0], progress: storySources.find(s => s.quote === '今天不写归还。').id }));
   const rows = await reviewWrites(pick, {}, story, { user, assistant: '' }, input, signal, true);
-  assert.deepEqual(rows.map(r => r.text), ['树枝掉进了池水。']);
+  assert.deepEqual(rows.map(r => r.text), setting === '1' ? ['树枝掉进了池水。'] : []);
 });
 
 test('背景提取遗漏邀请时，仍复核动作主体和直接相邻的未发状态', async () => {

@@ -28,7 +28,7 @@ const stamp = () => new Date().toISOString();
 const empty = () => slots.map((id) => ({ id, text: '', refs: [], locked: false, author: 'user' }));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-export function openProjectPages(db, transaction) {
+export function openProjectPages(db, transaction, pack) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS project_pages(scope TEXT NOT NULL,title TEXT NOT NULL,policy TEXT,route TEXT,epoch INTEGER NOT NULL DEFAULT 0,rev INTEGER NOT NULL DEFAULT 0,draft TEXT,job TEXT,error TEXT,PRIMARY KEY(scope,title));' +
       'CREATE TABLE IF NOT EXISTS project_page_versions(scope TEXT NOT NULL,title TEXT NOT NULL,rev INTEGER NOT NULL,body TEXT NOT NULL,author TEXT NOT NULL,at TEXT NOT NULL,action TEXT NOT NULL,PRIMARY KEY(scope,title,rev));'
@@ -70,14 +70,14 @@ export function openProjectPages(db, transaction) {
         if (fact.text.slice(fact.text.indexOf(prefix) + prefix.length).includes('的')) continue;
         if (/[，,。！？!?；;\n].+/u.test(fact.text.trim()) || /以及|同时|并且|[、]/u.test(fact.text)) continue;
       } else if (titles.length !== 1 || titles[0] !== title) continue;
-      const entries = bare ? new Map() : namedDecisions(fact.text, title);
+      const entries = bare ? new Map() : namedDecisions(fact.text, title, pack);
       const mentions = sourceMentions(fact.text, scope);
       if (bare && (mentions.length !== 1 || mentions[0].owner !== title || !mentions[0].state)) continue;
       let replaced = false;
       for (const mention of mentions) {
         if (!mention.state || mention.owner !== (bare ? title : wrapped)) continue;
         const latest = states.get(mention.attribute);
-        if (latest && (bare || latest.bare) && latest.state !== mention.state) replaced = true;
+        if (latest && (!pack || bare || latest.bare) && latest.state !== mention.state) replaced = true;
         if (!latest) states.set(mention.attribute, { state: mention.state, bare });
       }
       if (replaced) continue;

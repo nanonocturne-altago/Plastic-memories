@@ -159,6 +159,8 @@ dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 
 ## 开发与测试
 
+旧版出版／评测规则已抽离为可选的 publishing domain pack，默认关闭，复现旧评测时请在记忆服务和 DSH 宿主的启动环境中设置 `FISH_MEMORY_PUBLISHING_COMPAT=1`。
+
 ```sh
 npm ci
 npm test                  # 服务、记忆范围、备份与恢复

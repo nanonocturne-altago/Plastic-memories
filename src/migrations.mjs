@@ -7,15 +7,15 @@ import { projectProperty, userAssertions } from '../dsh/memory-contract.mjs';
 
 export const schemaVersion = 4;
 
-export function factSlot(text, kind) {
-  const property = kind === 'fact' && projectProperty(text);
+export function factSlot(text, kind, pack) {
+  const property = kind === 'fact' && projectProperty(text, pack);
   return property ? createHash('sha256').update(JSON.stringify(property)).digest('hex') : null;
 }
 
 // legacy-fact-slot-compat: v3 migration uses the original withdrawal grammar.
 // Only retire an old automatic value when a later, grounded decision explicitly
 // withdraws that very value. Other collisions remain editable in the console.
-function retireSupersededAliases(db) {
+function retireSupersededAliases(db, pack) {
   const pairs = db.prepare(`SELECT scope_key,fact_slot FROM memories WHERE deleted=0 AND fact_slot IS NOT NULL
     GROUP BY scope_key,fact_slot HAVING count(*)=2`).all();
   const rows = db.prepare(`SELECT m.*,r.action FROM memories m JOIN memory_revisions r
@@ -28,7 +28,7 @@ function retireSupersededAliases(db) {
     if (row.action !== 'object_review') return { at: row.event_at, lines: userAssertions(verified.all(row.key,row.revision)) };
     // v3 review timestamps record the review, which could process a backlog in
     // reverse. Recover the source turn only with its original DSH write receipt.
-    const title = '《' + projectProperty(row.text).title + '》';
+    const title = '《' + projectProperty(row.text, pack).title + '》';
     const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
     let source;
     for (const turn of turns.iterate(row.scope_key,title)) {
@@ -53,18 +53,11 @@ function retireSupersededAliases(db) {
     const [{row:old,source:earlier},{row:current,source:later}] = decisions;
     if (earlier.at === later.at || (old.origin !== 'dsh-extracted' && old.action !== 'object_review')) continue;
     if (/撤回|作废|不再用|待定|未定|改为|改回|恢复/u.test(old.text)) continue;
-    const values = [...old.text.matchAll(/[「“]([^」”]+)[」”]|([零〇一二两三四五六七八九十百千万\d]+[册本])/gu)].map(m => m[1] || m[2]);
+    const values = pack.priorValues(old.text);
     if (values.length !== 1) continue;
-    const title = projectProperty(old.text).title;
+    const title = projectProperty(old.text, pack).title;
     const prior = values[0];
-    const withdrawn = line => line.split(/[，,。；;]/u).some(clause => {
-      const at = clause.indexOf(prior);
-      if (at < 0 || (at > 0 && /[零〇一二两三四五六七八九十百千万\d]/u.test(prior[0]) &&
-          /[零〇一二两三四五六七八九十百千万\d]/u.test(clause[at-1]))) return false;
-      if (/(?:没有|尚未|不再|并未|并非|未曾|不应|不要)(?:被|将)?撤回|重新启用|恢复使用|改回/u.test(line)) return false;
-      return /(?:撤回|弃用|取消)(?:了|原定|旧的?|的|封面|署名|落款|「|“)*$/u.test(clause.slice(0,at).replaceAll('《' + title + '》',''))
-        || /^[」”]?(?:已|已经)?(?:撤回|作废|取消|弃用)/u.test(clause.slice(at + prior.length));
-    });
+    const withdrawn = line => pack.withdrawsValue(line, title, prior);
     if (!earlier.lines.some(line => line.includes('《' + title + '》') && line.includes(prior)) ||
         !withdrawn(current.text) || !later.lines.some(line => line.includes('《' + title + '》') && withdrawn(line))) continue;
     const now = new Date().toISOString();
@@ -75,7 +68,7 @@ function retireSupersededAliases(db) {
   }
 }
 
-export function migrateStore(db, path) {
+export function migrateStore(db, path, pack) {
   const from = db.prepare('PRAGMA user_version').get().user_version;
   if (from > schemaVersion) throw new Error(`记忆库版本 ${from} 高于当前程序支持的 ${schemaVersion}，请使用新版程序。`);
   const existing = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").get());
@@ -182,13 +175,20 @@ export function migrateStore(db, path) {
     }
     add('memories', 'fact_slot', 'TEXT');
     db.exec('CREATE INDEX IF NOT EXISTS project_fact_slot ON memories(scope_key,fact_slot,deleted) WHERE fact_slot IS NOT NULL');
-    if (from < 4) {
+    // A v3 database may first be opened without the pack. Keep its one-time
+    // reconciliation pending until the owner opts in, even after the schema upgrade.
+    const slotIndex = 'publishing_slot_index';
+    const setIndex = db.prepare('INSERT OR REPLACE INTO settings(name,value) VALUES(?,?)');
+    if (existing && from < 4) setIndex.run(slotIndex, 'pending_v3');
+    const state = db.prepare('SELECT value FROM settings WHERE name=?').get(slotIndex)?.value;
+    if (pack && state !== 'ready') {
       const update = db.prepare('UPDATE memories SET fact_slot=? WHERE key=?');
-      for (const row of db.prepare("SELECT key,text FROM memories WHERE kind='fact' AND deleted=0").all()) {
-        const slot = factSlot(row.text, 'fact');
-        if (slot) update.run(slot, row.key);
+      for (const row of db.prepare("SELECT key,text,kind,fact_slot FROM memories WHERE deleted=0 AND (kind='fact' OR fact_slot IS NOT NULL)").all()) {
+        const slot = factSlot(row.text, row.kind, pack);
+        if (row.fact_slot !== slot) update.run(slot, row.key);
       }
-      retireSupersededAliases(db);
+      if (state === 'pending_v3') retireSupersededAliases(db, pack);
+      setIndex.run(slotIndex, 'ready');
     }
     db.exec(`CREATE VIEW IF NOT EXISTS recallable_memories AS SELECT m.* FROM memories m WHERE m.deleted=0 AND
       (m.fact_slot IS NULL OR NOT EXISTS (SELECT 1 FROM memories peer WHERE peer.scope_key=m.scope_key AND
@@ -197,6 +197,9 @@ export function migrateStore(db, path) {
           AND r.revision=m.revision AND r.action='remember') AND NOT EXISTS (SELECT 1 FROM memories peer
           WHERE peer.scope_key=m.scope_key AND peer.fact_slot=m.fact_slot AND peer.deleted=0 AND peer.key<>m.key
             AND peer.event_at>=m.event_at)))`);
+    // The persistent view keeps older installations readable. A disabled pack
+    // uses ordinary live rows on this connection, regardless of saved slot hashes.
+    if (!pack) db.exec('CREATE TEMP VIEW recallable_memories AS SELECT * FROM main.memories WHERE deleted=0');
     if (backup) db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('migration_backup', backup);
     if (from < schemaVersion) db.exec(`PRAGMA user_version=${schemaVersion}`);
     db.exec('COMMIT');

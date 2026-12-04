@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { extractFacts } from '../dsh/extract.mjs';
 import { openStore } from '../src/store.mjs';
 import { buildContext } from '../src/context.mjs';
-import { startMemory, tempDir } from './helpers.mjs';
+import { setPublishingCompat, startMemory, tempDir } from './helpers.mjs';
 
 const real = { mode: 'real' }, story = { mode: 'roleplay', worldId: 'book', timelineId: 'main' };
 const question = '封面署名和收样书盒子的名字分别是什么？';
@@ -172,7 +172,8 @@ test('未定状态必须有同一属性的用户陈述；其他属性、问句�
   assert.deepEqual(new Set(result.openThreads.map(m => m.key)), new Set(['venue', 'credit']));
 });
 
-test('撤回后优先使用当前修订，只有询问旧值才展示旧名及撤回结果，另一个属性仍可找回', async () => {
+test('撤回后优先使用当前修订，只有询问旧值才展示旧名及撤回结果，另一个属性仍可找回', async t => {
+  setPublishingCompat(t, '1');
   const root = await tempDir(), path = join(root, 'store.sqlite');
   let store = openStore(path);
   const add = (key, text, user, time) => {
@@ -214,7 +215,8 @@ test('撤回后优先使用当前修订，只有询问旧值才展示旧名及�
   } finally { store.close(); }
 });
 
-test('旧库指代只接受同范围唯一且经用户核实的书名，重复暗号不能跨书匹配', async () => {
+test('旧库指代只接受同范围唯一且经用户核实的书名，重复暗号不能跨书匹配', async t => {
+  setPublishingCompat(t, '1');
   const root = await tempDir(), store = openStore(join(root, 'store.sqlite'));
   const add = (key, text, line, scope = real, speaker = 'user') => store.remember({
     ...auto(key, text, [{ speaker, quote: line, status: 'verified' }], key), scope,
@@ -235,7 +237,8 @@ test('旧库指代只接受同范围唯一且经用户核实的书名，重复�
   } finally { store.close(); }
 });
 
-test('只存在旧原文的署名需要读取授权，忽略其他作品及当前决定之后的发言', async () => {
+test('只存在旧原文的署名需要读取授权，忽略其他作品及当前决定之后的发言', async t => {
+  setPublishingCompat(t, '1');
   const root = await tempDir(), store = openStore(join(root, 'store.sqlite'));
   const record = '《织叶册》的署名待定。';
   const raw = '《织叶册》的署名为「麦珠」。';

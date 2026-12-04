@@ -10,6 +10,8 @@ config/*
 !src/**
 !dsh/
 !dsh/*.mjs
+!dsh/domain-packs/
+!dsh/domain-packs/**
 !dsh/package.json
 !dsh/LICENSE
 !dsh/cordis.patch.yml

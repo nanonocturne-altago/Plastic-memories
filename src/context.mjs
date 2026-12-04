@@ -1,3 +1,4 @@
+import { publishingPack } from '../dsh/domain-packs.mjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { clip, limits } from './config.mjs';
@@ -94,7 +95,8 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     }
     return evidenceDecisions.get(row.id);
   };
-  const publishingCompat = config.publishingCompat !== false;
+  const { publishingCompat } = config;
+  const pack = publishingPack(publishingCompat);
   const topics = questionTopics(normalizeDecisionQuery(query, publishingCompat), publishingCompat);
   const { witnesses, decisions } = topicWitnesses(topics, store, scope, config, query);
   for (const [topic, entry] of witnesses) if (!supported(entry)) { witnesses.delete(topic); decisions.delete(topic); }
@@ -131,7 +133,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const current = [];
   const decisionRows = new Map(), witnessKeys = new Set([...witnesses.values()].map(entry => entry.key));
   for (const [topic, decision] of decisions) {
-    const view = decisionView(decision, wantsPreviousValue(query, decision.subject, publishingCompat), store, scope);
+    const view = decisionView(decision, wantsPreviousValue(query, decision.subject, publishingCompat), store, scope, pack);
     const otherTopics = [...witnesses].filter(([other, entry]) => other !== topic && !decisions.has(other) && entry.key === decision.entry.key);
     for (const [other] of otherTopics) {
       const clauses = decision.entry.row.text.split(/[。；;]/u).filter(part =>
@@ -153,14 +155,14 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
       entry.reason = 'no_topic_evidence';
     } else if (entry.lexiconOnly && !witnessKeys.has(row.key) && !entry.matchedTerms.length) entry.reason = 'no_topic_evidence';
     else if (!witnessKeys.has(row.key) && (!compatibleTitle(query, row.text)
-        || (directedLookup && (query.includes('《') || otherObject(query))))) entry.reason = 'no_topic_evidence';
+        || (directedLookup && (query.includes('《') || otherObject(query, pack))))) entry.reason = 'no_topic_evidence';
     else if (decisionRows.has(row.key)) current.push({ ...row, text: decisionRows.get(row.key).text });
     else if (!witnessKeys.has(row.key) && [...decisions.values()].some(d => row.text.includes(d.subject))) {
       entry.reason = 'superseded_for_topic';
     } else if (directedLookup && !witnesses.size && entry.rerankScore === null && !entry.matchedTerms.length
         && entry.vectorScore !== null && entry.vectorScore < vectorMin + (config.recallScoreMargin ?? 0.08)) {
       // With no requested attribute supported, a marginal whole-query neighbour
-      // is not evidence for any one attribute (e.g. a seal versus a signature).
+      // is not evidence for any one attribute on its own.
       entry.reason = 'no_topic_evidence';
     } else current.push(row);
   }
@@ -185,11 +187,10 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   if (asksMeeting) instructions.push(meetings.length
     ? '本线最近记下的地点约定：' + meetings[0].text + (meetings[1] ? ' 较早的约定：' + meetings[1].text : '')
       + ' 以同线用户改约的原句为据，仅答旧地点和当前地点。搭子的追问不能把该改约改为待定。单凭改约不可推得已经抵达。'
-    : '旧地点旁的场景只说明当时写到哪里，不可据此宣称全章仍停在那里。');
-  if (asksMeeting && !meetings.length && !lastAction) {
+    : '请按同一剧情线的用户原句核对地点约定。');
+  if (pack && asksMeeting && !meetings.length && !lastAction) {
     const legacyAction = store.latestStoryProgress(scope);
-    if (legacyAction) instructions.push('旧库有些地点摘要附有当时的停笔描述。另按来源回合，最近一次明确的动作是：'
-      + legacyAction.text + '。只问地点时只答地点，不将较早场景说成现在的停笔点。');
+    if (legacyAction) instructions.push(pack.meetingCheckpoint(legacyAction.text));
   }
   timelineGuidance = instructions.join('\n') || undefined;
   // Unendorsed assistant scenes remain searchable as the assistant's own
@@ -260,7 +261,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     if (decision && !decision.text) {
       const view = decisionRows.get(decision.entry.key);
       const raw = previous && !view.past && allowHistoryEvidence
-        ? previousDecisionWitness(topics[0], store, scope, decision.entry.row.event_at) : undefined;
+        ? previousDecisionWitness(topics[0], store, scope, decision.entry.row.event_at, pack) : undefined;
       if (raw) historyEvidence.push(raw);
       decisionAnswer = { current: decision.subject + '待定', asksPast: previous,
         ...(previous ? { past: view.past ?? raw?.quote ?? null } : {}) };
@@ -274,7 +275,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   // Directed lookup above can still supply another requested attribute.
   // An unscoped whole-query archive hit must not reintroduce a superseded value.
   const historical = includeArchive && !newer && !decisions.size ? (await archiveHistory.recallArchive(query, vectorSearch.archive))
-    .filter(hit=>compatibleTitle(query,hit.excerpt) && !otherObject(query)) : [];
+    .filter(hit=>compatibleTitle(query,hit.excerpt) && !otherObject(query, pack)) : [];
   const allTopicsMissing = directedLookup && !selectedKeys.size && topics.length === missingTopics.length
     && !historyEvidence.length && !historical.length;
   let lookupStatus;

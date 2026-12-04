@@ -6,9 +6,10 @@ import { test } from 'node:test';
 import { projectProperty } from '../dsh/memory-contract.mjs';
 import { openStore, terms } from '../src/store.mjs';
 import { questionTopics } from '../src/retrieval.mjs';
-import { startMemory, tempDir } from './helpers.mjs';
+import { setPublishingCompat, startMemory, tempDir } from './helpers.mjs';
 
-test('同刊同属性可换键，受保护的属性、版本、刊物与合并陈述保持分开', () => {
+test('同刊同属性可换键，受保护的属性、版本、刊物与合并陈述保持分开', t => {
+  setPublishingCompat(t, '1');
   const slot = text => projectProperty(text);
   assert.deepEqual(slot('《新舟》的封面先用「北灯」署名。'), slot('《新舟》的封面署名待定。'));
   assert.deepEqual(slot('《木窗》的首印册数是十册。'), slot('《木窗》的首印改为二十册，旧的十册作废。'));
@@ -20,7 +21,7 @@ test('同刊同属性可换键，受保护的属性、版本、刊物与合并�
 });
 
 test('自动复核使用原始事件时间，异键并发、人工改动与已遗忘事实受到保护', async t => {
-  const { call } = await startMemory(t, await tempDir());
+  const { call } = await startMemory(t, await tempDir(), { FISH_MEMORY_PUBLISHING_COMPAT: '1' });
   const user = '《岸灯》的首印定为十二册。', later = '《岸灯》的首印改为二十册，旧的十二册作废。';
   let n = 0;
   const write = (key,text,source,time) => call('/v1/remember', { key,text,requestId:'w'+(++n),kind:'fact',
@@ -52,7 +53,9 @@ test('自动复核使用原始事件时间，异键并发、人工改动与已�
   assert.equal((await write('new-alias','《岸灯》的首印量是十二册。',user,next)).body.changed,false);
 });
 
-test('旧库明确撤回的异键旧值退出召回，歧义项保留待核且迁移快照能独立读取', async () => {
+for (const later of [false, true]) test('旧库明确撤回的异键旧值退出召回，歧义项保留待核且迁移快照能独立读取 · ' +
+  (later ? '升级后启用' : '升级时启用'), async t => {
+  setPublishingCompat(t, '1');
   const path=join(await tempDir(),'old.sqlite'), db0=openStore(path);
   for (const [key,text,day] of [
     ['by-old','《溪亭》的封面先用「东泽」署名。',1],['by-now','《溪亭》的封面署名「东泽」已撤回，署名目前待定。',2],
@@ -69,9 +72,18 @@ test('旧库明确撤回的异键旧值退出召回，歧义项保留待核且�
   old.exec("UPDATE memories SET event_at='2026-11-01T00:00:00Z' WHERE key='by-old'");
   old.exec("UPDATE memory_revisions SET action='object_review'; DROP VIEW recallable_memories; DROP INDEX project_fact_slot; ALTER TABLE memories DROP COLUMN fact_slot; PRAGMA user_version=3");
   old.close();
+  let snapshotPath;
+  if (later) {
+    const generic = openStore(path, { publishingCompat: false });
+    try {
+      snapshotPath = generic.migration.backup;
+      assert.equal(generic.detail('by-old').current.deleted, false);
+      assert.deepEqual(new Set(generic.keywords(terms('清关')).map(row => row.key)), new Set(['amb-a', 'amb-b']));
+    } finally { generic.close(); }
+  }
   const store=openStore(path);
   try {
-    const snapshot=new DatabaseSync(store.migration.backup,{readOnly:true});
+    const snapshot=new DatabaseSync(snapshotPath ?? store.migration.backup,{readOnly:true});
     try {
       assert.equal(snapshot.prepare('PRAGMA user_version').get().user_version,3);
       assert.equal(snapshot.prepare('SELECT COUNT(*) AS n FROM memories WHERE deleted=0').get().n,4);
@@ -87,7 +99,7 @@ test('旧库明确撤回的异键旧值退出召回，歧义项保留待核且�
 
 
 test('只问当前册数时证据也只给现值，问变更保留两个数，工序支持另一份项目材料', async t => {
-  const { call }=await startMemory(t,await tempDir());
+  const { call }=await startMemory(t, await tempDir(), { FISH_MEMORY_PUBLISHING_COMPAT: '1' });
   const put=async (key,text) => {
     const response=await call('/v1/remember',{requestId:key,key,text,kind:'fact',sessionId:'dialogue',turnId:key,
       sources:{user:text},evidence:[{speaker:'user',quote:text}]});

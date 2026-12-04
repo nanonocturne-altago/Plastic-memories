@@ -1,4 +1,4 @@
-import { legacyPersonalQuestion } from './publishing-language.mjs';
+import { publishingPack } from './domain-packs.mjs';
 import { skipsRevisionReceipt } from './revision-comparison.mjs';
 
 export const readTools = new Set(['fish_recall', 'fish_search_history', 'fish_expand']);
@@ -15,7 +15,7 @@ export function lookupToolClosed(turn, name) {
 // filesystem and web tools. Keep those tools for independent or mixed tasks.
 export function standaloneMemoryQuestion(query) {
   const clauses = query.trim().split(/[，,。！？!?；;\n]+/u).map(text => text.trim()).filter(Boolean);
-  const personal = /记忆|还记得|上次|咱们|我们|我的|约定|分工|昵称|暗号|项目约定|行程安排|当前负责人|认识页|《[^》]+》/u;
+  const personal = /记忆|还记得|上次|咱们|我们|我的|约定|分工|昵称|项目约定|行程安排|当前负责人|认识页|《[^》]+》/u;
   const otherSource = /文件|目录|路径|文档|仓库|附件|磁盘|终端|网页|网站|联网|上网|官网|公开资料|浏览器|搜索引擎|课文|教科书|论文|法条|典籍|https?:\/\/|[A-Za-z]:\\/iu;
   if (otherSource.test(query)) return false;
   // An explicit chat-history lookup stays inside the paired memory tools even
@@ -23,11 +23,16 @@ export function standaloneMemoryQuestion(query) {
   const lookupOriginal = /(?:聊天|对话|会话|历史)(?:里的?|中的?|的)?(?:原文|原话|原句)|^(?:请(?:你)?|帮我)?(?:翻|查|找|读)(?:一下|下|一翻|一查)?(?:当时的?|以前的?)?原(?:文|话|句)(?=[，,。！？!?\s]|$)/u;
   const independentTask = /(?:另外|并且|同时|顺便|然后|再帮我|并请|并帮我).{0,12}(?:写|生成|创作|绘制|制作|修改|发给|运行|打开)|(?:写一|生成|创建|改写|画一|译成|翻译成|发给|算一)/u;
   if (lookupOriginal.test(query) && /[？?]|哪|什么|是否|能否|有没有|能判断/u.test(query) && !independentTask.test(query)) return true;
-  if (!personal.test(query) && !legacyPersonalQuestion(query)) return false;
+  if (!personal.test(query) && !publishingPack()?.legacyPersonalQuestion(query)) return false;
   return clauses.every(clause => /什么|哪个|哪位|谁|叫啥|是啥|定了[吗没]|定下来了吗|还用吗|还在用吗/u.test(clause)
     || /^(?:请)?(?:只答|只说|按最新决定回答|根据当前记忆|不知道就说|不确定的别猜|(?:梳理|回顾|整理|串联|总结)(?:这些|这两项|上述|《))/u.test(clause))
     && !/顺便|另外|并且|然后|同时请|再帮|写一|生成|创建|修改|查天气|运行|执行|发送|发给|算一/u.test(query);
 }
+export function asksForShortDecision(query) {
+  return /(?:只答|只说|只写)(?:(?:当前|现行|确定)(?:的)?)?(?:答案|结果)(?=[。，,？?！!\s]|$)/u.test(query)
+    || Boolean(publishingPack()?.legacyShortAnswer(query));
+}
+
 // A request for the contents of an approved page has one authorized source.
 // A separate explicit request to open a file uses the host's normal workflow.
 export function asksForPage(query) {

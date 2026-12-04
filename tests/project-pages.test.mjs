@@ -7,9 +7,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { draftPageTitle, requestedPageTitle } from '../dsh/page-language.mjs';
 import { reviewNamedClaim } from '../dsh/memory-contract.mjs';
-import { startMemory, tempDir } from './helpers.mjs';
+import { setPublishingCompat, startMemory, tempDir } from './helpers.mjs';
 
-test('同回合的陈述、提问及省略刊名的引文分别核对对象、属性、值和状态', () => {
+test('同回合的陈述、提问及省略刊名的引文分别核对对象、属性、值和状态', t => {
+  setPublishingCompat(t, '1');
   const original = '《青屿》的封面署名用青栀。《远灯》的封面署名是什么？';
   const verify = (claim, quote, user = original, extra = []) =>
     reviewNamedClaim(claim, [{ speaker: 'user', quote }, ...extra], user);
@@ -44,7 +45,7 @@ test('同回合的陈述、提问及省略刊名的引文分别核对对象、�
 
 test('写入回执、待核候选和正式事实分开，同一请求可重试', async (t) => {
   const dir = await tempDir(),
-    { call } = await startMemory(t, dir);
+    { call } = await startMemory(t, dir, { FISH_MEMORY_PUBLISHING_COMPAT: '1' });
   const user = '《青屿》的封面署名用青栀。《远灯》的署名是什么？',
     quote = '封面署名用青栀';
   const write = (key, text, evidence = { sourceText: user, evidence: quote }) =>
@@ -272,7 +273,6 @@ test('两个同名 DSH 连接不能互领任务，所选连接下线保留草稿
 });
 
 test('普通主题的起草、引用与召回按完整名称归属，来源修订后旧段退出', async t => {
-  assert.equal(draftPageTitle('帮我整理《北岸》的刊物认识页'), '北岸');
   assert.equal(draftPageTitle('请帮我起草北岸二期的认识页。'), '北岸二期');
   assert.equal(draftPageTitle('帮我整理《北岸》和《北岸二期》的认识页'), undefined);
   assert.equal(requestedPageTitle('查看北岸二期的认识页'), '北岸二期');

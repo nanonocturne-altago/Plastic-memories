@@ -302,6 +302,7 @@ try {
   const ctl = {
     PATH: process.env.PATH,
     FISH_MEMORY_PORT: port,
+    FISH_MEMORY_PUBLISHING_COMPAT: process.env.FISH_MEMORY_PUBLISHING_COMPAT ?? '0',
     FISH_MEMORY_TOKEN: token,
     FISH_MEMORY_COMPANION: 'a_studio',
     FISH_MEMORY_POOLS: 'a_garden,b_studio,b_garden,probe',

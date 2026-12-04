@@ -79,9 +79,11 @@ def build(runtime_zip, output_dir, edition=None, electron_zip=None):
             "config/mcp-client.example.json", "docs/mcp-guide.md",
             "windows/portable.mjs", "scripts/pack-dsh.mjs",
             "config/travel.example.json", "config/identity.example.md", "config/fish-buddy-memory.example.json",
-            "dsh/package.json", "dsh/LICENSE", "dsh/cordis.patch.yml", "dsh/README.md", "dsh/HOST-COMPATIBILITY.md", "dsh/ANSWERING.md",
+            "dsh/package.json", "dsh/README.md",
         ]
-        for pattern in ("src/*.mjs", "setup/*.js", "setup/*.css", "setup/*.html", "dsh/*.mjs"):
+        plugin = json.loads((ROOT / "dsh/package.json").read_text())
+        paths.extend("dsh/" + name for name in plugin["files"])
+        for pattern in ("src/*.mjs", "setup/*.js", "setup/*.css", "setup/*.html"):
             paths.extend(str(file.relative_to(ROOT)) for file in ROOT.glob(pattern))
         for file in paths:
             (app / file).parent.mkdir(parents=True, exist_ok=True)

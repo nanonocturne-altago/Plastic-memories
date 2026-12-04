@@ -1,3 +1,4 @@
+import { publishingPack } from './domain-packs.mjs';
 import { createHash } from 'node:crypto';
 import { matchStatement, narrativeStatement, sourceStatements } from './source-statements.mjs';
 import { evidenceInScope, groundedMetadata, labelSpeaker, unsupportedExtraction, unsupportedPrecision } from './memory-contract.mjs';
@@ -83,12 +84,17 @@ function sceneClause(quote) {
 }
 
 function confirmedAction(spans, sources, approved) {
+  const pack = publishingPack();
   const evidence = approved.filter(f => f.kind === 'event').flatMap(f => f.evidence ?? []).filter(e => e.speaker === 'user');
   const hasConfirmation = /(?:正文|写到|写进|落笔|已发生|已经发生|已写|已经写|写完|收场|收笔|结尾|这一幕)/u.test(sources.user);
+  const supportedAction = quote => {
+    const action = /了|一遍|一声|写到.{2,30}(?:一刻|瞬间)/u.test(quote) || pack?.sceneAction(quote);
+    return action && (hasConfirmation || pack?.independentScene(quote)
+      || evidence.some(e => e.quote.includes(quote.replace(/[。！？!?；;]$/u, ''))));
+  };
   const eligible = spans.filter(s => s.speaker === 'user' && sceneClause(s.quote) && !hypothetical.test(enclosingSentence(sources.user, s.quote))
     && !meetingTopic.test(s.quote) && !/^(?:这个|这件|该|上述|这段|人物们?|两人)(?:动作|细节|事件|场景|做完这个动作)|^(?:目前|现在)?只(?:确认|知道)|(?:关系照旧|没有互换)/u.test(s.quote)
-    && /了|一遍|一声|落在|落到|系上|扣在|收进|压进|放入|插入|放进|绣好|走到|合上|收起|打开|写到.{2,30}(?:一刻|瞬间)/u.test(s.quote)
-    && (hasConfirmation || /(?:落在|落到|掉进|钻进|嵌入|关上|推开|响了|停了|下起了|熄灭了)/u.test(s.quote) || evidence.some(e => e.quote.includes(s.quote.replace(/[。！？!?；;]$/u, '')))));
+    && supportedAction(s.quote));
   // Prefer the last full action clause, retaining the subject when the
   // shorter comma fragment would contain only an object or a modifier.
   const last = eligible.at(-1);

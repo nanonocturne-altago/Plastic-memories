@@ -1,4 +1,4 @@
-import { otherPublication, publishingStep, publishingAttribute, publishingTopics, printRunWitness, legacyProjectTitle } from './publishing-compat.mjs';
+import { publishingPack } from '../dsh/domain-packs.mjs';
 import { recallTerms, terms } from './text.mjs';
 import { normalizeDecisionQuery } from './query-rewrite.mjs';
 export { normalizeDecisionQuery };
@@ -6,21 +6,22 @@ import { evidenceInScope, namedDecisions, pendingDecisions, projectProperty, sam
 
 // Terms for separate requested attributes should not compete against each
 // other under the relative score threshold for the whole query.
-export function otherObject(text) {
-  return otherPublication(text) || /另一[本部个项份种]|其他(?:作品|项目|主题|对象|方案|材料)/u.test(text);
+export function otherObject(text, pack = publishingPack()) {
+  return Boolean(pack?.otherPublication(text)) || /另一[本部个项份种]|其他(?:作品|项目|主题|对象|方案|材料)/u.test(text);
 }
 
-export function questionTopics(query, publishingCompat = true) {
+export function questionTopics(query, publishingCompat) {
+  const pack = publishingPack(publishingCompat);
   // Keep the named operation when a comma separates it from “哪道工序”.
   const step = query.match(/^([^，。！？?]{2,80}?)(?:之|以)?(前|后)[，,]?[^，。！？?]{0,24}(?:工序|步骤|工步)(?:是什么|是哪.{0,4}|[？?])/u);
   if (step && !/[、；;]/u.test(query) && !/(?:分别|还要|以及)/u.test(query)) {
     const title = query.match(/《[^》]+》/u)?.[0] || '';
     const operation = step[1].replace(/《[^》]+》|^(?:在|要|请问)|的|(?:之前|之后)$/gu,'')
       .replace(/^(?:完成|进行)/u,'').trim();
-    const anchor = publishingCompat ? publishingStep(operation) : operation;
+    const anchor = pack?.publishingStep(operation) ?? operation;
     if (anchor.length >= 2 && anchor.length <= 12) return [title + anchor + step[2] + '一道工序'];
   }
-  const specialized = publishingCompat && publishingTopics(query);
+  const specialized = pack?.publishingTopics(query);
   if (specialized) return specialized;
   const topics = new Set();
   const questions = /([^。！？!?：:\n]{2,120}?)(?:究竟|到底|分别|各自|各)?(?:是|叫|有|为)(?:什么|哪[个些位]|谁)/gu;
@@ -31,7 +32,7 @@ export function questionTopics(query, publishingCompat = true) {
     for (const part of parts) {
       const named = part.match(/《[^》]+》/u)?.[0];
       if (named) inherited = named;
-      else if (otherObject(part)) inherited = '';
+      else if (otherObject(part, pack)) inherited = '';
       const topic = (inherited && !named ? inherited + '的' : '') + part.replace(/又$|(?:的)?(?:名字|名称)$/u, '').trim();
       if (topic.length >= 2 && topic.length <= 32 && recallTerms(topic).length) topics.add(topic);
     }
@@ -39,13 +40,13 @@ export function questionTopics(query, publishingCompat = true) {
   return [...topics].slice(0, 4);
 }
 
-function topicTerms(topic, publishingCompat) {
+function topicTerms(topic, pack) {
   const attribute=topic.replace(/《[^》]+》的?/gu,'');
-  return recallTerms(publishingCompat ? publishingAttribute(attribute) : attribute);
+  return recallTerms(pack?.publishingAttribute(attribute) ?? attribute);
 }
-function coversTopic(quote, wanted, publishingCompat) {
+function coversTopic(quote, wanted, pack) {
   if (!wanted.length) return false;
-  const tokens = new Set(topicTerms(quote, publishingCompat));
+  const tokens = new Set(topicTerms(quote, pack));
   const hits = wanted.filter(term => tokens.has(term)).length;
   return hits >= Math.min(2, wanted.length) && hits / wanted.length >= 0.4;
 }
@@ -62,16 +63,17 @@ function supportsStep(topic, quote) {
   });
 }
 
-export function historyWitness(topic, store, scope, previous = false, publishingCompat = true) {
-  const wanted = topicTerms(topic, publishingCompat);
-  if (otherObject(topic) && !/《[^》]+》/u.test(topic)) return;
+export function historyWitness(topic, store, scope, previous = false, publishingCompat) {
+  const pack = publishingPack(publishingCompat);
+  const wanted = topicTerms(topic, pack);
+  if (otherObject(topic, pack) && !/《[^》]+》/u.test(topic)) return;
   const hits = store.history.search(topic, { kind: 'turn', limit: 12, scope });
   const matches = [];
   for (const hit of hits) {
     const turn = store.getTurn(hit.session_id, hit.turn_id, scope);
     if (!turn) continue;
     const quote = userAssertions([{ speaker: 'user', quote: turn.user_text }])
-      .find(line => line.length <= 200 && evidenceInScope(scope, turn.user_text, line) && compatibleTitle(topic, line) && (supportsStep(topic, line) ?? coversTopic(line, wanted, publishingCompat)));
+      .find(line => line.length <= 200 && evidenceInScope(scope, turn.user_text, line) && compatibleTitle(topic, line) && (supportsStep(topic, line) ?? coversTopic(line, wanted, pack)));
     if (!quote) continue;
     const superseded = store.supersededQuote(hit.session_id, hit.turn_id, quote, scope);
     if (!superseded || previous) matches.push({ topic, quote, documentId: hit.id, eventAt: hit.event_at,
@@ -82,8 +84,8 @@ export function historyWitness(topic, store, scope, previous = false, publishing
 }
 
 // A past-value question may have only a current fact and a separately captured older turn.
-export function previousDecisionWitness(topic, store, scope, before) {
-  const property = projectProperty(topic);
+export function previousDecisionWitness(topic, store, scope, before, pack = publishingPack()) {
+  const property = projectProperty(topic, pack);
   if (!property) return;
   for (const hit of store.history.search(topic, { kind: 'turn', limit: 12, scope })
     .filter(hit => hit.event_at < before).sort((a, b) => b.event_at.localeCompare(a.event_at))) {
@@ -91,12 +93,12 @@ export function previousDecisionWitness(topic, store, scope, before) {
     if (!turn) continue;
     const quote = userAssertions([{ speaker: 'user', quote: turn.user_text }]).find(line =>
       compatibleTitle(topic, line) && evidenceInScope(scope, turn.user_text, line) &&
-      projectProperty(line)?.attribute === property.attribute && namedDecisions(line, property.title).get(property.attribute)?.startsWith('current '));
+      projectProperty(line, pack)?.attribute === property.attribute && namedDecisions(line, property.title, pack).get(property.attribute)?.startsWith('current '));
     if (quote) return { topic, quote, documentId: hit.id, eventAt: hit.event_at };
   }
 }
 
-export function wantsPreviousValue(query, subject, publishingCompat = true) {
+export function wantsPreviousValue(query, subject, publishingCompat) {
   const clauses = query.split(/[，,。；;！？!?\n]/u);
   const past = /撤回前|更改前|变更前|曾用|曾经|当初|最初|最早|一开始|原先|原来|当时|过去|以往|旧的|以前|之前/u;
   const explicitCurrent = /现在|当前|目前|最新|如今/u;
@@ -113,9 +115,9 @@ export function compatibleTitle(query, text) {
   return !asked.length || (named.length > 0 && named.every(title => asked.includes(title)));
 }
 
-function pendingWitness(topic, row, proof) {
-  const property = projectProperty(row.text);
-  const asked = projectProperty(topic);
+function pendingWitness(topic, row, proof, pack) {
+  const property = projectProperty(row.text, pack);
+  const asked = projectProperty(topic, pack);
   if (property && asked?.title === property.title && asked.attribute === property.attribute &&
       /待定|未定|尚未确定|还没定/u.test(row.text) && !/待定.{0,10}(?:改为|现在确定|现已确定)/u.test(row.text)) {
     const subject = '《' + property.title + '》的' + property.attribute;
@@ -124,7 +126,7 @@ function pendingWitness(topic, row, proof) {
       const original = userAssertions([item]).filter(line => compatibleTitle(topic, line));
       for (const line of original) {
         const clause = line.split(/[，,。；;]/u).find(part =>
-          /待定|未定|尚未确定|还没定/u.test(part) && projectProperty(line)?.attribute === property.attribute &&
+          /待定|未定|尚未确定|还没定/u.test(part) && projectProperty(line, pack)?.attribute === property.attribute &&
           !/撤回|作废|取消|原定|曾用|旧名|「|“/u.test(part) && !/以前|之前|原来|曾经|此前|当时/u.test(part));
         if (clause) return { subject, clause, source: item, entryText: row.text };
       }
@@ -144,10 +146,11 @@ function pendingWitness(topic, row, proof) {
 }
 
 export function topicWitnesses(topics, store, scope, config, query) {
-  const publishingCompat = config.publishingCompat !== false;
+  const { publishingCompat } = config;
+  const pack = publishingPack(publishingCompat);
   const witnesses = new Map(), decisions = new Map();
   for (const topic of topics.length ? topics : [normalizeDecisionQuery(query, publishingCompat)]) {
-    if (otherObject(topic) && !/《[^》]+》/u.test(topic)) continue;
+    if (otherObject(topic, pack) && !/《[^》]+》/u.test(topic)) continue;
     const tokens = terms(topic);
     const ordinary = store.keywords(tokens, scope, 24);
     const revised = store.keywords(tokens, scope, 24, true);
@@ -156,20 +159,20 @@ export function topicWitnesses(topics, store, scope, config, query) {
     // generated question label carry no information about the document.
     const search = topic.replace(/[前后]一道工序$/u, '');
     const { candidates } = candidateSignals(search, lexical, null, store, scope, config);
-    const wanted = topicTerms(topic, publishingCompat);
+    const wanted = topicTerms(topic, pack);
     const byKey = new Map();
     const supported = candidates.filter(({ row }) => {
       const directTitle = compatibleTitle(topic, row.text);
-      const property = directTitle ? null : projectProperty(topic);
-      if (!directTitle && (!publishingCompat || !property || legacyProjectTitle(row, store, scope) !== property.title)) return false;
+      const property = directTitle ? null : projectProperty(topic, pack);
+      if (!directTitle && (!property || pack?.legacyProjectTitle(row, store, scope) !== property.title)) return false;
       const proof = store.evidence({ key: row.key, revision: row.revision, scope });
-      const pending = ((!directTitle || compatibleTitle(query, row.text)) && pendingWitness(topic, row, proof))
-        || (publishingCompat && directTitle && topics.length && printRunWitness(topic, row, proof));
+      const pending = ((!directTitle || compatibleTitle(query, row.text)) && pendingWitness(topic, row, proof, pack))
+        || (directTitle && topics.length && pack?.printRunWitness(topic, row, proof));
       if (pending) { byKey.set(row.key, pending); return true; }
       if (!directTitle) return false;
       const quotes = userAssertions(proof.filter(e => e.status === 'verified'));
       if (!proof.some(e => e.quote) && row.origin === 'explicit') quotes.push(row.text);
-      return quotes.some(quote => supportsStep(topic, quote) ?? coversTopic(quote, wanted, publishingCompat));
+      return quotes.some(quote => supportsStep(topic, quote) ?? coversTopic(quote, wanted, pack));
     });
     // A current user decision about this attribute outranks an older direct
     // answer. A later grounded answer can in turn supersede the pending state.
@@ -189,15 +192,15 @@ export function topicWitnesses(topics, store, scope, config, query) {
 
 // Only the part answering the current question is rendered. Original rows,
 // evidence and revisions remain available for audit and explicit past queries.
-export function decisionView(decision, previous, store, scope) {
+export function decisionView(decision, previous, store, scope, pack = publishingPack()) {
   const { subject, clause, source, entry } = decision;
   const text = decision.text ?? (subject + '待定。');
   const evidence = [{ ...source, quote: clause }];
   if (!previous) return { text, evidence };
   if (decision.entryText) {
-    const property = projectProperty(decision.entryText);
+    const property = projectProperty(decision.entryText, pack);
     const old = property && userAssertions([source]).find(line =>
-      namedDecisions(line, property.title).get(property.attribute)?.startsWith('withdrawn '));
+      namedDecisions(line, property.title, pack).get(property.attribute)?.startsWith('withdrawn '));
     if (old) return { text: text + ' 此前用户说明：' + old, evidence: [source], past: old };
   }
   const previousRow = entry.row.revision > 1 ? store.detail(entry.key, { scope, limit: 2 })?.versions[1] : null;

@@ -1,4 +1,7 @@
-import { attributes } from './publishing-language.mjs';
+import { publishingPack } from './domain-packs.mjs';
+import { userAssertions, workTitles } from './evidence-language.mjs';
+
+export { userAssertions, workTitles };
 export const memoryKinds = ['fact', 'preference', 'event', 'open_thread', 'relationship'];
 
 export function manualRevisionLabel(row) {
@@ -64,23 +67,6 @@ export function memoryMetadata(kind, value = {}) {
   return { subject, participants: [...participants].sort(), status, ...(value.relation ? { relation: value.relation } : {}), ...(value.sourceBasis ? { sourceBasis: value.sourceBasis } : {}) };
 }
 
-// Check clauses in the original utterance so a shortened quotation cannot turn
-// a question into a declaration. A later question may follow a valid decision.
-export function userAssertions(sources, userText = '') {
-  const clauses = value => (value.match(/[^。！？!?；;\n]+[。！？!?；;]?/gu) ?? [])
-    .flatMap(line => line.split(/[，,]\s*(?=(?:[^，,。！？?]{0,6}怎么|你(?:还记得|能否|觉得)|请问))/u));
-  const lookup = /[？?]|(?:是|叫|有|选|用|为)(?:了)?(?:什么|哪[个位种些]|谁)|(?:多少|是否|是不是|有没有)|(?:列|整理|总结|回顾|复述).{0,12}(?:清单|一下|一遍)|(?:请查|帮我查|还记得|帮我回忆)|^(?:what|which|who|do you remember)\b/iu;
-  const request = /^(?:请(?:你)?|帮我|麻烦你)?(?:用.{0,8}(?:便签|清单|列表)|列出|整理一下|查一下|告诉我|不确定的别猜|只答确定的|帮我记一下)/u;
-  const sentences = clauses(userText);
-  return sources.filter(item => item.speaker === 'user' && item.quote).flatMap(({ quote }) =>
-    clauses(quote).filter(part => {
-      const words = part.replace(/[。！？!?；;]$/u, '').trim();
-      if (!words || lookup.test(part) || request.test(part.trim())) return false;
-      const enclosing = sentences.filter(line => line.includes(words));
-      return !enclosing.length || enclosing.some(line => !request.test(line.trim()) && !lookup.test(line));
-    }));
-}
-
 const uncertainty = /(?:从未|还未|尚未|并未|还没|没有|没)[有曾]?确认|未定|待定|尚未确定|还没定|没说过|并未约定|暂未敲定|不知道|不清楚|记不清|不记得|想不起来|没有记录|(?:never|not) (?:been )?confirmed|don't (?:know|remember)/iu;
 
 // Keep the predicate attached to its own noun phrase. A second clause, even
@@ -128,31 +114,18 @@ export function unsupportedDenial(text, evidence, assertions) {
   return !claims.length || claims.some(claim => !sources.some(source => sameDecisionSubject(source.subject, claim.subject)));
 }
 
-export const workTitles = text => [...new Set([...String(text ?? '').matchAll(/《([^《》\n]{1,80})》/gu)].map(m => m[1]))];
+// Only a pack with a known single-valued property can merge different logical keys.
+export function projectProperty(text, pack = publishingPack()) {
+  return pack?.projectProperty(text) ?? null;
+}
 
-// legacy-fact-slot-compat: preserve the exact title/attribute pair and property order for existing tombstones.
-// Identify single-valued properties of one named work. Qualifiers (edition,
-// contributor, cover side) are significant: unknown shapes keep their own key.
-export function projectProperty(text) {
-  const titles = workTitles(text);
-  if (titles.length !== 1) return null;
-  const title = titles[0];
-  const afterTitle = text.slice(text.indexOf('《' + title + '》') + title.length + 2)
-    .replace(/^(的?封面)(?:暂时|暂|先)?(?:用|采用)[「“『"][^」”』"。！？]{1,40}[」”』"](?:作|为|作为)?署名/u, '$1署名')
-    .replace(/^(?:这条)?剧情线中[，,]\s*(通行暗号)/u, '$1');
-  const match = /^(?:的|目前的|原定的?|定的|现在的|最终的|最新的|以前的|之前的|的原定|封面原定)*((?:封面)?(?:署名|落款)|首印(?:数量|册数|印量|数|量)?|展场地点|开幕时间|封面颜色|封签词|装订暗号|通行暗号)/u.exec(afterTitle);
-  if (!match || /(?:[主副]编|作者|译者|插画|绘者|摄影|联合|个人|设计师|简体|繁体|英文|中文版|电子版|精装|平装|初版|再版|第.{1,4}[卷辑版]|封底|扉页)/u.test(text.replaceAll('《' + title + '》',''))) return null;
-  const attribute = match[1].replace(/^(?:封面)?(?:署名|落款)$/u,'署名').replace(/^首印.*$/u,'首印量');
-  if (attribute === '首印量' && !/^的?(?:目前的|现在的|最后定的)?首印(?:数量|册数|印量|数|量|(?:改为|改成|从|定为|为|是|[零〇一二两三四五六七八九十百千万\d]))/u.test(afterTitle)) return null;
-  const attrs = [...text.replaceAll('《' + title + '》','').matchAll(/(?:封面)?(?:署名|落款)|首印|展场地点|开幕时间|封面颜色|封签词|装订暗号|通行暗号/gu)]
-    .map(m => m[0].replace(/^(?:封面)?(?:署名|落款)$/u,'署名').replace(/^首印$/u,'首印量'));
-  if (attrs.some(name => name !== attribute)) return null;
-  // A second assertion may be an independent property. Do not collapse a
-  // composite fact; continuations describing this property's old/new value are OK.
-  const clauses = afterTitle.split(/[。！？；;，,]/u).map(x=>x.trim()).filter(Boolean);
-  if (clauses.slice(1).some(c => /(?:装订|打样|寄样|发货|排练|定价|单价|进度|库存|交付|出版|发行)/u.test(c))) return null;
-  if (clauses.slice(1).some(c => !/^(?:《|(?:目前|现在|仍|暂|尚|还|旧|原|新|已|之前|此前|后|现|改|撤|作废|待定|未定|封面署名|署名|首印))/u.test(c))) return null;
-  return { title, attribute };
+// The standard fields keep their literal names. A pack can supply additional
+// spellings while the same object, value and source checks stay in force.
+function attributes(line, pack) {
+  return [...line.matchAll(pack?.namedAttributes ?? /地点|编号/gu)].map(match => ({
+    name: pack?.attributeName(match[0]) ?? match[0],
+    tail: line.slice(match.index + match[0].length).split(/[，,；;。]/u)[0],
+  }));
 }
 
 function valueOf(tail) {
@@ -186,11 +159,11 @@ function boundClauses(text) {
 }
 
 // A later decision can supersede an old logical key without updating that row.
-export function namedDecisions(text,title) {
+export function namedDecisions(text, title, pack = publishingPack()) {
   const decisions=new Map();
   for(const clause of boundClauses(text)) {
     if(clause.question || clause.titles.length!==1 || clause.titles[0]!==title)continue;
-    const attrs=attributes(clause.words), state=claimState(clause.words);
+    const attrs=attributes(clause.words, pack), state=claimState(clause.words);
     if(attrs.length!==1 || !['current','pending','withdrawn'].includes(state))continue;
     const value=valueOf(attrs[0].tail);
     if(state==='pending'||value)decisions.set(attrs[0].name, state==='pending'?'pending':state+' '+value);
@@ -198,20 +171,20 @@ export function namedDecisions(text,title) {
   return decisions;
 }
 
-export function reviewNamedClaim(text, sources, userText = '', priorText = '') {
+export function reviewNamedClaim(text, sources, userText = '', priorText = '', pack = publishingPack()) {
   const targets=workTitles(text), prior=workTitles(priorText), cited=sources.filter(s=>s.speaker==='user');
   if (!targets.length && !prior.length && !workTitles(userText).length) {
-    return attributes(text).length && /那本|另一本|这一本|前者|后者|另一个/u.test(userText+' '+text) ? 'review' : 'ok';
+    return attributes(text, pack).length && /那本|另一本|这一本|前者|后者|另一个/u.test(userText+' '+text) ? 'review' : 'ok';
   }
   if (targets.length && prior.length && targets.some(t=>!prior.includes(t))) return 'mismatch';
-  if (!targets.length && !prior.length) return attributes(text).length ? 'review' : 'ok';
+  if (!targets.length && !prior.length) return attributes(text, pack).length ? 'review' : 'ok';
   const quoted=(words,s)=>s.quote && (words.includes(s.quote) || s.quote.includes(words));
   const assertions=boundClauses(userText).filter(c=>!c.question && cited.some(s=>quoted(c.words,s)));
   // The assistant's reply in this turn follows the user. It cannot supply
   // a missing object for an earlier “yes”.
   let result='ok';
   for(const claim of boundClauses(text)) {
-    const attrs=attributes(claim.words), titles=claim.titles.length ? claim.titles : prior;
+    const attrs=attributes(claim.words, pack), titles=claim.titles.length ? claim.titles : prior;
     if(claim.question || titles.length!==1){result='review';continue;}
     const relevant=assertions.filter(a=>a.titles.length===1 && a.titles[0]===titles[0]);
     if(!relevant.length) {
@@ -223,7 +196,7 @@ export function reviewNamedClaim(text, sources, userText = '', priorText = '') {
       continue;
     }
     if(attrs.length>1){result='review';continue;}
-    const [attr]=attrs, pairs=relevant.flatMap(c=>attributes(c.words).map(p=>({...p,line:c.words})));
+    const [attr]=attrs, pairs=relevant.flatMap(c=>attributes(c.words, pack).map(p=>({...p,line:c.words})));
     const matches=pairs.filter(p=>p.name===attr.name);
     if(!matches.length) { if(pairs.length)return 'mismatch';result='review';continue; }
     const state=claimState(claim.words), value=valueOf(attr.tail);

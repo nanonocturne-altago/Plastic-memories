@@ -9,7 +9,7 @@ import { normalizeScope, scopeCommand, scopeKey } from '../dsh/scope.mjs';
 import { apply } from '../dsh/index.mjs';
 import { openStore } from '../src/store.mjs';
 import { buildContext } from '../src/context.mjs';
-import { startMemory, tempDir } from './helpers.mjs';
+import { setPublishingCompat, startMemory, tempDir } from './helpers.mjs';
 
 const real = { mode: 'real' }, sea = { mode: 'roleplay', worldId: 'seaside', timelineId: 'main' };
 const other = { ...sea, timelineId: 'alternate' };
@@ -261,6 +261,7 @@ test('仅现实宿主的历史工具和自动归档引文只由读取授权控�
 });
 
 test('当前修订已回答时工具改写不能取回旧值，下一轮明确查原话可正常展开', async t => {
+  setPublishingCompat(t, '1');
   const config = join(await tempDir(), 'adapter.json'), historyCalls = [], queries = [];
   const current = '当前的署名是什么？', past = '以前说过的署名原话是什么？', missing = '小刊物的署名和盒名分别是什么？';
   const original = process.env.FISH_MEMORY_DSH_CONFIG;

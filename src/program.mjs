@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import manifest from '../package.json' with { type: 'json' };
+import plugin from '../dsh/package.json' with { type: 'json' };
 
 export async function sourceDigest(root, names, optional = []) {
   const hash = createHash('sha256');
@@ -21,11 +22,9 @@ export async function readProgramBuild() {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const files = ['package.json', 'package-lock.json', 'dsh/package.json', 'dsh/cordis.patch.yml', 'dsh/ANSWERING.md',
     'config/mcp-client.example.json'];
-  for (const directory of ['src', 'dsh']) {
-    const entries = await readdir(join(root, directory), { withFileTypes: true });
-    files.push(...entries.filter(entry => entry.isFile() && entry.name.endsWith('.mjs'))
-      .map(entry => `${directory}/${entry.name}`));
-  }
+  const service = await readdir(join(root, 'src'), { withFileTypes: true });
+  files.push(...service.filter(entry => entry.isFile() && entry.name.endsWith('.mjs')).map(entry => 'src/' + entry.name));
+  files.push(...plugin.files.filter(name => name.endsWith('.mjs')).map(name => 'dsh/' + name));
   // Existing deployments can keep their own config directory when upgrading.
   return { version: manifest.version, buildId: await sourceDigest(root, files, ['config/mcp-client.example.json']) };
 }

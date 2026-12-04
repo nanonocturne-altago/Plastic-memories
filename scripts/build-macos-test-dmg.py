@@ -32,9 +32,14 @@ def stage_service(destination, plugins, manifest):
     with tarfile.open(plugins / manifest['file']) as archive:
         for member in archive:
             path = Path(member.name)
-            if not member.isfile() or len(path.parts) != 2 or path.parts[0] != 'package' or path.name not in manifest['files']:
+            if not member.isfile() or len(path.parts) < 2 or path.parts[0] != 'package' or '..' in path.parts:
                 raise ValueError(f'Unexpected plugin member {path}')
-            (destination / 'dsh' / path.name).write_bytes(archive.extractfile(member).read())
+            relative = path.relative_to('package')
+            if relative.as_posix() not in manifest['files']:
+                raise ValueError(f'Unexpected plugin member {path}')
+            target = destination / 'dsh' / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.extractfile(member).read())
     run('npm', 'ci', '--prefer-offline', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', cwd=destination)
 
 
