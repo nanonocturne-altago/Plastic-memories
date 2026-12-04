@@ -4,9 +4,12 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { localDate } from '../src/date.mjs';
 import { openStore, terms } from '../src/store.mjs';
 import { legacyScope } from '../dsh/scope.mjs';
 import { tempDir, startMemory } from './helpers.mjs';
+
+const legacyTurnTimestamp = '2026-11-18T17:00:00Z';
 
 function legacy(path, { invalidDate = false } = {}) {
   const db = new DatabaseSync(path);
@@ -26,7 +29,7 @@ function legacy(path, { invalidDate = false } = {}) {
   db.prepare('INSERT INTO memories VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('forgotten', 'forgotten-id', '', 'fact', 0.5,
     '2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z', null, null, 4, 0, 1);
   db.prepare('INSERT INTO turns VALUES(?,?,?,?,?)').run('s1', '7', '那天我们去了天文馆', '一起看到了木星的条纹',
-    invalidDate ? 'invalid' : '2026-11-18T17:00:00Z');
+    invalidDate ? 'invalid' : legacyTurnTimestamp);
   const input = { requestId: 'old-retry', key: 'preference.yogurt', text: '我喜欢草莓酸奶', kind: 'preference',
     importance: 0.5, eventAt: null, sessionId: null, turnId: null };
   db.prepare('INSERT INTO requests VALUES(?,?,?)').run(input.requestId,
@@ -49,7 +52,7 @@ test('旧 WAL 库先快照后原子迁移，保留身份、事实修订、幂等
   assert.equal(detail.versions[0].key, 'preference.yogurt');
   assert.equal(detail.versions[0].evidence[0].status, 'unavailable');
   assert.equal(detail.legacyHistoryIncomplete, true);
-  assert.equal(store.history.search('天文馆', { scope: legacyScope })[0].date, '2026-11-19');
+  assert.equal(store.history.search('天文馆', { scope: legacyScope })[0].date, localDate(legacyTurnTimestamp));
   const backup = new DatabaseSync(store.migration.backup, { readOnly: true });
   assert.equal(backup.prepare('PRAGMA user_version').get().user_version, 0);
   assert.equal(backup.prepare('PRAGMA quick_check').get().quick_check, 'ok');
