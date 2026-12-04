@@ -3,10 +3,13 @@ import { skipsRevisionReceipt } from './revision-comparison.mjs';
 
 export const readTools = new Set(['fish_recall', 'fish_search_history', 'fish_expand']);
 export const LOOKUP_COMPLETE_PROMPT = '当前绑定记忆池的查找已结束。对于回忆问题，若当前对话也没有答案，最终回复只写「没有查到」。直接结束回答。不要用文件、工作区、终端、网络或其他记忆池补查私人记忆。已有依据的事项照常回答，用户另外提出的普通问题或操作照常处理。';
+export function memoryUnavailable(turn) {
+  return turn?.scopeReady === false && turn.lookupStatus === 'unavailable';
+}
 export function lookupToolClosed(turn, name) {
   if (turn?.currentDecisionOnly && (name === 'fish_search_history' || name === 'fish_expand')) return true;
-  return Boolean(turn?.lookupStatus && (readTools.has(name)
-    || (turn.lookupStatus === 'no_direct_match' && ['fish_remember', 'fish_forget'].includes(name))));
+  if (readTools.has(name)) return Boolean(turn?.lookupStatus);
+  return (memoryUnavailable(turn) || turn?.lookupStatus === 'no_direct_match') && ['fish_remember', 'fish_forget'].includes(name);
 }
 // Personal recall has a source boundary even when the host also offers
 // filesystem and web tools. Keep those tools for independent or mixed tasks.

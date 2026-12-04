@@ -5,11 +5,17 @@ import { legacyShortAnswer } from './publishing-language.mjs';
 import { roleplayMessages } from './roleplay.mjs';
 import { normalizeScope, realScope, scopeCommand, scopeKey, storyRecallRule } from './scope.mjs';
 import { revisionAccessNote, isManualCorrection, startComparison, collectFacts, collectChat, comparisonReceipt, comparisonStream } from './revision-comparison.mjs';
-import { asksAboutRevision, asksForPage, standaloneMemoryQuestion, readTools, LOOKUP_COMPLETE_PROMPT, lookupToolClosed } from './query-intent.mjs';
+import { asksAboutRevision, asksForPage, standaloneMemoryQuestion, readTools, LOOKUP_COMPLETE_PROMPT, lookupToolClosed, memoryUnavailable } from './query-intent.mjs';
 import { clip, userText, realMemoryContext, archiveContext, historyReceipt, endPreviousScope, archiveLegacyMemoryPrompts,
   appendRevisionNote, revisionGuidance, revisionFooterInstruction, revisionStyleInstruction } from './context-formatter.mjs';
 
 const answeringRules = readFileSync(new URL('./ANSWERING.md', import.meta.url), 'utf8').trim();
+
+function skipTurnMemory(state, memoryOnly = state.turn?.memoryOnly) {
+  state.transition = undefined;
+  state.context = '记忆服务暂不可用，本轮不注入记忆';
+  if (state.turn) Object.assign(state.turn, { scopeReady: false, profile: null, lookupStatus: 'unavailable', memoryOnly });
+}
 
 export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScopePrompt, lifetime, recordFault, publishStatus }) {
   ctx.on('agent/pre-step', async ({ agent, turn, step, signal }, next) => {
@@ -151,20 +157,11 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
         publishStatus();
       }
     } catch (error) {
-      state.context = realOnly ? '' : memoryScopePrompt(state.transition?.scope ?? state.scope);
-      if (state.turn) {
-        state.turn.scopeReady = false;
-        if(standaloneMemoryQuestion(query)) {
-          state.turn.memoryOnly=true;
-          state.turn.lookupStatus='unavailable';
-          state.context='本轮记忆服务未完成查询。请说明服务暂时不可用。';
-        }
-      }
+      skipTurnMemory(state, standaloneMemoryQuestion(query));
       if (!signal?.aborted && !lifetime.signal.aborted) {
         recordFault(state, 'binding', scopeConfirmed ? 'recall' : 'scope');
         if (!scopeConfirmed) ctx.logger.warn(`[fish-memory] 记忆模式未切换：${error.message}`);
       }
-      if (!scopeConfirmed && !state.autoBound) return { kind: 'reject' };
     }
     return decision;
   });
@@ -178,6 +175,7 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
     if (!switching && !archiveMemory) return request;
     // This is the first boundary after step/start. Model-facing replacements
     // must be logged inside a step for DSH to replay the saved session.
+    let savingScope = false;
     try {
       signal?.throwIfAborted();
       const changed = switching && transition.reset ? endPreviousScope(agent.session, turn, step)
@@ -185,15 +183,23 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
       if (changed) await ctx.sessions.flush(agent.session);
       if (archiveMemory) state.archivedLegacyPrompts = true;
       if (!switching) return request;
+      savingScope = true;
       const saved = await state.post('session-context', { sessionId: agent.id, context: transition.scope,
         activateRoleplay: transition.activation }, 2000, signal, transition.scope);
       if (!saved.scope || scopeKey(saved.scope) !== scopeKey(transition.scope)) throw new Error('服务未确认目标范围');
       state.scope = normalizeScope(saved.scope);
       state.transition = undefined;
     } catch (error) {
+      if (!signal?.aborted && !lifetime.signal.aborted) {
+        recordFault(state, 'binding', 'scope');
+        if (savingScope) {
+          skipTurnMemory(state);
+          return request;
+        }
+      }
+      // Cancellation and host journal failures still follow the host error path.
       state.context = '';
       if (state.turn) { state.turn.scopeReady = false; state.turn.profile = null; }
-      if (!signal?.aborted && !lifetime.signal.aborted) recordFault(state, 'binding', 'scope');
       throw error;
     }
     return request;
@@ -203,6 +209,16 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
     if (!request.sessionId || request.purpose) return next();
     const state = [...bindings.values()].find(value => value.agent.id === request.sessionId);
     if (state?.turn) state.turn.chatStage = state.turn.toolResults ? 'after_tool' : 'awaiting_response';
+    // The harness resolves its first tool set before pre-step recall. Project
+    // the freshly completed lookup into this request as well as later steps.
+    let projected = request;
+    if ((state?.turn?.lookupStatus || state?.turn?.memoryOnly || state?.turn?.currentDecisionOnly) && request.tools?.length) {
+      const tools = request.tools.filter(tool => !lookupToolClosed(state.turn, tool.name)
+        && (!state.turn.memoryOnly || (!state.turn.lookupStatus && readTools.has(tool.name))));
+      projected = { ...request, tools, toolHistory: undefined, purpose: 'fish-lookup' };
+    }
+    // A failed scope activation can leave receipts or a role card from pre-step.
+    if (memoryUnavailable(state?.turn)) return projected === request ? next() : ctx.llm.stream(projected);
     if (state?.turn?.pageReceipt) {
       const text=state.turn.pageReceipt;
       // This is a service receipt. Deliver its actual status even if the
@@ -214,14 +230,6 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
         yield {type:'block-end',index:0,block:{type:'text',text}};
         yield {type:'finish',reason:{kind:'stop'}};
       })();
-    }
-    // The harness resolves its first tool set before pre-step recall. Project
-    // the freshly completed lookup into this request as well as later steps.
-    let projected = request;
-    if ((state?.turn?.lookupStatus || state?.turn?.memoryOnly || state?.turn?.currentDecisionOnly) && request.tools?.length) {
-      const tools = request.tools.filter(tool => !lookupToolClosed(state.turn, tool.name)
-        && (!state.turn.memoryOnly || (!state.turn.lookupStatus && readTools.has(tool.name))));
-      projected = { ...request, tools, toolHistory: undefined, purpose: 'fish-lookup' };
     }
     const attachRevisionNote = state?.turn?.sawManualCorrection && state.turn.explainRevision;
     const comparison = comparisonReceipt(state?.turn?.comparison, config.allowHistoryRead);

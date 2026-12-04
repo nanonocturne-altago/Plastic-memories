@@ -8,7 +8,7 @@ import { chatFailureCodes } from './memory-contract.mjs';
 import { collectChat } from './revision-comparison.mjs';
 import { realScope, scopeKey, scopePrompt } from './scope.mjs';
 import { clip, userText, textBlocks, REAL_ONLY_SCOPE_PROMPT, toolMemories } from './context-formatter.mjs';
-import { lookupToolClosed, readTools, LOOKUP_COMPLETE_PROMPT } from './query-intent.mjs';
+import { lookupToolClosed, memoryUnavailable, readTools, LOOKUP_COMPLETE_PROMPT } from './query-intent.mjs';
 import { createBackgroundTasks } from './background-tasks.mjs';
 import { registerTurnHooks } from './turn-hooks.mjs';
 
@@ -240,7 +240,7 @@ export function apply(ctx) {
     const explicit = config.sessionPools.has(agent.id);
     const pool = explicit ? config.sessionPools.get(agent.id) : stagePool(agent.id);
     if (pool === undefined) return;
-    const state = { agent, pool, autoBound: !explicit, context: '', turn: null, scope: realScope,
+    const state = { agent, pool, context: '', turn: null, scope: realScope,
       disposers: [], extractionQueue: Promise.resolve(), archiveQueue: Promise.resolve(), summaries: new Map(),
       post: (path, body, timeout, signal, scope) => post(path, body, timeout, signal, pool, scope ?? state.turn?.scope ?? state.scope),
       binding: 'ready', extraction: config.extract ? 'pending' : 'off' };
@@ -249,7 +249,7 @@ export function apply(ctx) {
     try {
       state.disposers.push(agent.ctx.systemPrompt.context({
         name: 'fish-buddy-memory-scope', order: 809, interpolate: false,
-        text: () => memoryScopePrompt(state.turn?.scope ?? state.scope),
+        text: () => memoryUnavailable(state.turn) ? '' : memoryScopePrompt(state.turn?.scope ?? state.scope),
       }));
       state.disposers.push(agent.ctx.systemPrompt.context({
         name: 'fish-buddy-memory', order: 810, interpolate: false, text: () => state.context,
