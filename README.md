@@ -2,7 +2,7 @@
 
 **一个方便所有用户查看、整理和备份聊天记忆的控制台。** 当助手把一件事记反了，或把故事里的约定带进现实，你可以找到它记下的那一条，核对双方原话，修正内容，再查看下次对话召回了什么。
 
-**个人非商业使用免费，商业用途须另行取得授权。** Build 92 起，Plastic memories 原创代码采用 PolyForm Noncommercial 1.0.0。[申请商业授权](https://github.com/nanonocturne-altago/Plastic-memories/issues/new?title=Commercial%20license%20inquiry) · [许可全文](https://github.com/nanonocturne-altago/Plastic-memories/blob/v0.5.0-build92/LICENSE)
+**本项目采用 MIT 许可证，个人与商业用途均可免费使用。** 原创代码自 Build 92 起统一按 [MIT](LICENSE) 授权，允许修改、再分发与私有部署，只需保留版权与许可声明。
 
 项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。为兼容已有安装，DSH 插件包名和配对文件名仍沿用旧名。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
 
@@ -110,9 +110,9 @@ npm run build:macos       # 需要 Mac 和 Xcode 命令行工具
 
 ## 引用与鸣谢
 
-例如，将本项目接入收费 Agent、向客户提供托管记忆服务，或用于企业内部生产业务，请先联系维护者 nanonocturne-altago。可在项目 Issues 发起授权咨询，说明用途即可。[申请商业授权](https://github.com/nanonocturne-altago/Plastic-memories/issues/new?title=Commercial%20license%20inquiry)
+Plastic memories 原创代码采用 [MIT 许可证](LICENSE)，允许商用、修改、再分发与私有部署，只需在副本中保留版权与许可声明。第三方组件各自遵循原许可。在收费 Agent、托管服务或企业内部使用时，欢迎在 Issues 说明场景，但这不构成授权前提。
 
-Build 90 和 91 已按 MIT 发放的授权继续有效。第三方组件各自遵循原许可。 如果你在自己的项目、文章或视频里用到了 Plastic memories，欢迎提一句项目名，并附上[项目链接](https://github.com/nanonocturne-altago/Plastic-memories)。随包组件各自的许可和来源见[第三方来源与鸣谢](ACKNOWLEDGMENTS.md)。
+Build 90、91 与 Build 92 及以后均按 MIT 授权，先前按 MIT 发放的授权继续有效。第三方组件各自遵循原许可。 如果你在自己的项目、文章或视频里用到了 Plastic memories，欢迎提一句项目名，并附上[项目链接](https://github.com/nanonocturne-altago/Plastic-memories)。随包组件各自的许可和来源见[第三方来源与鸣谢](ACKNOWLEDGMENTS.md)。
 
 引用 Build 92 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 92) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 92 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build92)
 
