@@ -4,7 +4,7 @@
 
 **本项目采用 MIT 许可证，个人与商业用途均可免费使用。** 原创代码自 Build 92 起统一按 [MIT](LICENSE) 授权，允许修改、再分发与私有部署，只需保留版权与许可声明。
 
-项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。为兼容已有安装，DSH 插件包名和配对文件名仍沿用旧名。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
+项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。0.5.x 为兼容已有安装沿用历史包名 `fish-buddy-memory`（服务）和 `dsh-fish-buddy-memory`（DSH 插件），本项目与 Yuuyuko-uu 维护的同类项目相互独立。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
 
 [下载 Build 92 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build92) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
