@@ -1,3 +1,5 @@
+import { pendingDecisions, sameDecisionSubject } from './memory-contract.mjs';
+
 export const revisionAccessNote = '本轮只读到了现行版本，旧版保存在控制台的版本记录里。';
 export const isManualCorrection = row => row.manualAction === 'manual_correct' && Number.isInteger(row.revision) && row.revision > 1;
 
@@ -77,6 +79,80 @@ export function comparisonReceipt(comparison, historyAllowed) {
   return { instruction, render };
 }
 
+function* textBlockEvents(index, text) {
+  yield { type: 'block-start', index, blockType: 'text' };
+  yield { type: 'text-delta', index, text };
+  yield { type: 'block-end', index, block: { type: 'text', text } };
+}
+
+const pastReference = /以前|之前|此前|过去|先前|从前|原先|原来|起初|最初|当时|曾经|那时|那会儿|更早|旧(?:值|名|版|方案|说法|记录|的)/u;
+const uncertainty = /(?:无法|无从|没法|不能|不敢|难以|未能|没能|尚未|没有|没|未)(?:再|完全)?(?:核实|查证|核对|确认|确定|考证|查到|证实)|不(?:知道|清楚|记得|确定|详)|未知|记不清|想不起来|说不准|查不到|无从得知|没有(?:可靠的?)?(?:记录|依据)/u;
+
+function confirmsCurrent(reply, current) {
+  const [pending] = pendingDecisions(current);
+  const compact = value => value.replace(/[\s“”「」*\x60]/gu, '');
+  const expected = compact(current);
+  return reply.split(/[,。;!?\n]|而是|但是|不过/u).some(part => {
+    const clause = compact(part.replace(/^.*:\s*[“「"]/u, ''));
+    const at = clause.indexOf(expected);
+    const before = at < 0 ? clause : clause.slice(0, at);
+    if (pastReference.test(before) || /并非|不是|不再(?:是|为|用)|如果|假设/u.test(before)) return false;
+    if (at >= 0) {
+      const after = clause.slice(at + expected.length);
+      return !/^(?:是(?:错的|错误的|旧说法)|已(?:经)?(?:作废|撤回))/u.test(after)
+        && !(/\d$/u.test(expected) && /^\d/u.test(after) || /^\d/u.test(expected) && /\d$/u.test(before));
+    }
+    if (!pending) return false;
+    const claims = pendingDecisions(clause.replaceAll(':', ''));
+    if (claims.length) return claims.some(({ subject }) => sameDecisionSubject(subject, pending.subject));
+    // A short reply such as “还没定呢” leaves the subject of the user's question implicit.
+    return pendingDecisions(pending.subject + clause).some(({ subject }) => subject === pending.subject);
+  });
+}
+
+function reportsUnknownPast(sentence) {
+  const clauses = sentence.split(/[,：:]/u);
+  return clauses.some((clause, index) => {
+    const match = uncertainty.exec(clause);
+    if (!match) return false;
+    const before = clause.slice(0, match.index).trim();
+    if (/(?:并非|不是)$/u.test(before)) return false;
+    if (pastReference.test(clause)) return true;
+    // “旧值，我这次无法核实” and an unqualified “本轮无法核实” answer the past-value question.
+    return (index === 0 || pastReference.test(clauses[index - 1]))
+      && /^(?:[“「"]|我|本轮|这一?[轮次]|暂时|也|还)*$/u.test(before)
+      && /^(?:相关(?:的)?|任何)?(?:记录|资料|依据|原文)?[了呢呀啊啦”」"]*$/u.test(clause.slice(match.index + match[0].length).trim());
+  });
+}
+
+function decisionSupplement(text, answer) {
+  const reply = text.normalize('NFKC');
+  const missingPast = answer.asksPast && !answer.past;
+  if (confirmsCurrent(reply, answer.current.normalize('NFKC'))
+      && (!missingPast || reply.split(/[。;!?\n]/u).some(reportsUnknownPast))) return '';
+  return '\n\n（服务核验：' + (missingPast ? '以前的值本轮无法核实，' : '') + '当前为' + answer.current + '）';
+}
+
+// Forward the provider events immediately. Only a completed, visible answer can receive a supplemental block.
+export async function* verifyDecisionStream(stream, answer, signal) {
+  const blocks = new Map();
+  let nextIndex = 0, hasTool = false;
+  for await (const event of stream) {
+    if (Number.isInteger(event.index)) nextIndex = Math.max(nextIndex, event.index + 1);
+    if (event.type === 'text-delta') blocks.set(event.index, (blocks.get(event.index) ?? '') + event.text);
+    if (event.type === 'block-end' && event.block.type === 'text') blocks.set(event.index, event.block.text);
+    if (event.blockType === 'tool-call' || event.type === 'tool-call-delta' || event.block?.type === 'tool-call') hasTool = true;
+    if (event.type === 'finish' && event.reason.kind === 'stop' && !hasTool) {
+      signal?.throwIfAborted();
+      const text = [...blocks.entries()].sort(([left], [right]) => left - right)
+        .map(([, value]) => value).join('');
+      const note = text.trim() && decisionSupplement(text, answer);
+      if (note) yield* textBlockEvents(nextIndex, note);
+    }
+    yield event;
+  }
+}
+
 // A tool step or interrupted generation cannot commit a source selection.
 export async function* comparisonStream(stream, receipt, signal) {
   let hasTool = false, nextIndex = 0;
@@ -98,9 +174,7 @@ export async function* comparisonStream(stream, receipt, signal) {
       if (selection.trim()) {
         signal?.throwIfAborted();
         const text = receipt ? receipt.render(selection) : selection;
-        yield { type: 'block-start', index: nextIndex, blockType: 'text' };
-        yield { type: 'text-delta', index: nextIndex, text };
-        yield { type: 'block-end', index: nextIndex, block: { type: 'text', text } };
+        yield* textBlockEvents(nextIndex, text);
       }
     }
     yield event;

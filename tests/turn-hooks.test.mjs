@@ -3,6 +3,9 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { apply } from '../dsh/index.mjs';
+import { registerTurnHooks } from '../dsh/turn-hooks.mjs';
+import { normalizeRoleplayProfile } from '../dsh/roleplay.mjs';
+import { scopePrompt } from '../dsh/scope.mjs';
 import { startMemory, tempDir, token } from './helpers.mjs';
 
 const notice = '记忆服务暂不可用，本轮不注入记忆';
@@ -99,4 +102,62 @@ test('范围切换中断时放行且丢弃待注入内容，服务恢复后同�
   assert(!recovered.context.includes(notice));
   assert(recovered.tools.includes('fish_recall'));
   assert.deepEqual((await service.call('/v1/session-context', { sessionId: 'bound-chat' })).body.scope, scope);
+});
+
+test('RP 回复保留模型原话，只在现值不符或漏报旧值无法核实时追加核验', async () => {
+  const agent = { id: 'story-chat', session: {} };
+  const scope = { mode: 'roleplay', worldId: 'harbour', timelineId: 'main', characterId: 'scribe' };
+  const profile = { ...normalizeRoleplayProfile({ name: '守灯人' }), id: 'scribe', revision: 1 };
+  const hooks = new Map(), requests = [];
+  let answer, chunks;
+  const state = { agent, scope, async post(path) {
+    if (path === 'session-context') return { scope, profile, appliedRevision: 1 };
+    assert.equal(path, 'context');
+    return { context: '本轮核实的资料', decisionAnswer: answer };
+  } };
+  const ctx = { on: (name, hook) => hooks.set(name, hook), llm: { stream(request) { requests.push(request); return chunks; } } };
+  registerTurnHooks({ ctx, bindings: new Map([[agent.session, state]]), config: {}, realOnly: false,
+    memoryScopePrompt: scopePrompt, lifetime: new AbortController(), recordFault: () => assert.fail('绑定失败') });
+  const current = '署名待定';
+  const currentNote = '\n\n（服务核验：当前为署名待定）';
+  const pastNote = '\n\n（服务核验：以前的值本轮无法核实，当前为署名待定）';
+  const now = { current, asksPast: false }, past = { current, asksPast: true, past: null };
+  const cases = [
+    [now, '我收起笔，轻声说：“署名待定。”', ''],
+    [now, '我替你翻了一页，署名还没定下来呢。', ''],
+    [now, '她低声说：“还没定呢。”', ''],
+    [now, '我敲敲墨水瓶：“早就定为青枫啦。”', currentNote],
+    [now, '不是署名待定，是青枫。', currentNote],
+    [now, '以前说署名待定，不过现在已经定为青枫了。', currentNote],
+    [past, '以前的落款，我没法确认。眼下署名待定。', ''],
+    [past, '以前的值，这一轮我也没法核实。署名待定。', ''],
+    [past, '旧署名？我查不到记录，眼下署名待定。', ''],
+    [past, '以前叫青枫。如今署名待定。', pastNote],
+    [past, '以前叫青枫，我不知道明天会不会下雨。现在署名待定。', pastNote],
+    [past, '旧值这次无法核实。现行落款是青枫。', pastNote],
+    [{ ...past, past: '以前的署名为青枫。' }, '我翻开旧页：“先前用的是青枫。”', ''],
+  ];
+  for (const [decision, text, note] of cases) {
+    answer = decision;
+    const turn = requests.length + 1;
+    state.turn = { id: turn, scope };
+    const query = decision.asksPast ? '《海书》以前的署名是什么？' : '《海书》的署名是什么？只答当前答案。';
+    const message = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: query }] };
+    await hooks.get('agent/pre-step')({ agent, turn, step: 1 }, async () => ({ kind: 'enter', messages: [message] }));
+    const finish = { type: 'finish', reason: { kind: 'stop' }, usage: { outputTokens: 12 } };
+    chunks = [
+      { type: 'block-start', index: 2, blockType: 'text' },
+      { type: 'text-delta', index: 2, text: text.slice(0, 5) },
+      { type: 'text-delta', index: 2, text: text.slice(5) },
+      { type: 'block-end', index: 2, block: { type: 'text', text } }, finish,
+    ];
+    const stream = hooks.get('llm/stream')({ sessionId: agent.id, messages: [message] }, () => assert.fail('未进入 RP'));
+    const actual = await Array.fromAsync(stream);
+    assert.equal(requests.length, turn);
+    assert.equal(requests.at(-1).purpose, 'fish-roleplay');
+    assert.match(JSON.stringify(requests.at(-1).messages), /当前角色 守灯人/u);
+    assert.deepEqual(actual, note ? [...chunks.slice(0, -1),
+      { type: 'block-start', index: 3, blockType: 'text' }, { type: 'text-delta', index: 3, text: note },
+      { type: 'block-end', index: 3, block: { type: 'text', text: note } }, finish] : chunks, text);
+  }
 });

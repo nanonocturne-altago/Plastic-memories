@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startComparison, collectChat, collectFacts, comparisonReceipt, comparisonStream, revisionAccessNote } from '../dsh/revision-comparison.mjs';
+import { startComparison, collectChat, collectFacts, comparisonReceipt, comparisonStream, revisionAccessNote, verifyDecisionStream } from '../dsh/revision-comparison.mjs';
 
 const question = '请分别说明旧聊天当时怎么说，现行记忆写在哪里。';
 const corrected = { key: 'box', text: '现行位置是书架。', revision: 2, manualAction: 'manual_correct' };
@@ -53,4 +53,50 @@ test('来源选择在成功答复后显示，中间的判断、错误或中断�
   assert.deepEqual(await run([...message('猜测'), tool, finish('tool-calls')], null), [tool, finish('tool-calls')]);
   assert.equal((await run([...message('没有查到'), finish('stop')], null))[1].text, '没有查到');
   await assert.rejects(Array.fromAsync(comparisonStream([...message(json), finish('stop')], receipt, AbortSignal.abort())), /abort/i);
+});
+
+test('回复核验逐事件透传，按最终可见文本判断，保留分块、推理和结束元数据', async () => {
+  const answer = { current: '雾港' };
+  const finish = { type: 'finish', reason: { kind: 'stop' }, usage: { outputTokens: 8 } };
+  const events = [
+    { type: 'block-end', index: 0, block: { type: 'reasoning', text: '灯塔' } },
+    { type: 'block-start', index: 1, blockType: 'text' },
+    { type: 'block-start', index: 2, blockType: 'text' },
+    { type: 'text-delta', index: 2, text: '港。' },
+    { type: 'text-delta', index: 1, text: '目的地是雾' },
+    { type: 'block-end', index: 1, block: { type: 'text', text: '目的地是雾' } }, finish,
+  ];
+  let read = 0;
+  async function* provider() { for (const event of events) { read++; yield event; } }
+  const stream = verifyDecisionStream(provider(), answer);
+  for (const [index, event] of events.entries()) {
+    assert.equal((await stream.next()).value, event);
+    assert.equal(read, index + 1, '首个文本增量不应等待模型完成');
+  }
+  assert((await stream.next()).done);
+
+  const corrected = [
+    { type: 'block-end', index: 0, block: { type: 'reasoning', text: '雾港' } },
+    { type: 'text-delta', index: 1, text: '雾港' },
+    { type: 'block-end', index: 1, block: { type: 'text', text: '灯塔' } }, finish,
+  ];
+  const output = await Array.fromAsync(verifyDecisionStream(corrected, answer));
+  assert.deepEqual(output.slice(0, 3), corrected.slice(0, 3));
+  assert.equal(output.at(-2).block.text, '\n\n（服务核验：当前为雾港）');
+  assert.equal(output.at(-1), finish);
+});
+
+test('核验不为工具回合、空回复、截断、错误或取消的生成添加尾注', async () => {
+  const answer = { current: '雾港' };
+  const partial = { type: 'text-delta', index: 0, text: '我先看一眼航线……' };
+  const finish = kind => ({ type: 'finish', reason: { kind } });
+  for (const events of [
+    [finish('stop')], [partial], [partial, finish('length')], [partial, finish('error')],
+    [partial, finish('tool-calls')], [partial, { type: 'block-end', index: 1, block: { type: 'tool-call' } }, finish('stop')],
+  ]) {
+    assert.deepEqual(await Array.fromAsync(verifyDecisionStream(events, answer)), events);
+  }
+  const aborted = verifyDecisionStream([partial, finish('stop')], answer, AbortSignal.abort());
+  assert.equal((await aborted.next()).value, partial);
+  await assert.rejects(aborted.next(), /abort/iu);
 });

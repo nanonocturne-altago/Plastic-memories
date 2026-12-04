@@ -4,7 +4,7 @@ import { draftPageTitle } from './page-language.mjs';
 import { legacyShortAnswer } from './publishing-language.mjs';
 import { roleplayMessages } from './roleplay.mjs';
 import { normalizeScope, realScope, scopeCommand, scopeKey, storyRecallRule } from './scope.mjs';
-import { revisionAccessNote, isManualCorrection, startComparison, collectFacts, collectChat, comparisonReceipt, comparisonStream } from './revision-comparison.mjs';
+import { revisionAccessNote, isManualCorrection, startComparison, collectFacts, collectChat, comparisonReceipt, comparisonStream, verifyDecisionStream } from './revision-comparison.mjs';
 import { asksAboutRevision, asksForPage, standaloneMemoryQuestion, readTools, LOOKUP_COMPLETE_PROMPT, lookupToolClosed, memoryUnavailable } from './query-intent.mjs';
 import { clip, userText, realMemoryContext, archiveContext, historyReceipt, endPreviousScope, archiveLegacyMemoryPrompts,
   appendRevisionNote, revisionGuidance, revisionFooterInstruction, revisionStyleInstruction } from './context-formatter.mjs';
@@ -117,19 +117,19 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
           state.context = '【本轮记忆查询结果】' + JSON.stringify(result.missingTopics ?? []) + '：没有查到。\n'
             + LOOKUP_COMPLETE_PROMPT + '\n' + state.context;
         }
-        if (state.turn.memoryOnly && result.decisionAnswer && !result.memories?.some(isManualCorrection)) {
+        const answer = result.decisionAnswer;
+        if (state.turn.memoryOnly && typeof answer?.current === 'string' && answer.current.trim() && !result.memories?.some(isManualCorrection)) {
           state.turn.comparison = undefined;
-          const answer = result.decisionAnswer;
           if (answer.asksPast) {
             state.turn.lookupStatus = 'facts_complete';
             state.turn.decisionReceipt = answer.past
               ? '这是该作品本轮已核实的过去依据：' + JSON.stringify(answer.past) + '。用户问过去的方案，说明以前的值及现状。仅在依据明确记载撤回时说已撤回。现行记录：' + answer.current
-              : '当前状态为' + answer.current + '。本轮没有核实该作品更早的值。回答过去时明确说“以前的值，本轮无法核实”。';
-            if (!answer.past) state.turn.boundedDecisionReply = '以前的值，本轮无法核实。当前' + answer.current + '。';
+              : '当前状态为' + answer.current + '。请用自己的话说明本轮无法核实以前的值。';
+            if (!answer.past) state.turn.decisionToVerify = answer;
           } else if (/(?:只答|只说|只写)(?:(?:当前|现行|确定)(?:的)?)?(?:答案|结果)(?=[。，,？?！!\s]|$)/u.test(query) || legacyShortAnswer(query)) {
             state.turn.lookupStatus = 'facts_complete';
-            state.turn.boundedDecisionReply = answer.current + '。';
-            state.turn.decisionReceipt = '已核实的现行状态就是所问的值。仅回复「' + answer.current + '」，省略前后说明。';
+            state.turn.decisionToVerify = answer;
+            state.turn.decisionReceipt = '已核实的现行状态为「' + answer.current + '」。请按用户要求简短回答，沿用当前对话的语气。';
           } else if (state.turn.lookupStatus === 'facts_complete') {
             state.turn.decisionReceipt = '本轮已核实该作品所问属性的现行状态：' + answer.current + '。';
           }
@@ -250,11 +250,7 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
     }
     const send = req => {
       const stream = ctx.llm.stream(req);
-      if (state?.turn?.boundedDecisionReply) {
-        const answer = state.turn.boundedDecisionReply;
-        // An exact-value request or an unverified prior value has a bounded answer.
-        return comparisonStream(stream, { render: () => answer }, req.signal);
-      }
+      if (state?.turn?.decisionToVerify) return verifyDecisionStream(stream, state.turn.decisionToVerify, req.signal);
       if (state?.turn?.comparison && (comparison || !attachRevisionNote)) return comparisonStream(stream, comparison, req.signal);
       return attachRevisionNote ? appendRevisionNote(stream, req.signal) : stream;
     };
