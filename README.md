@@ -6,7 +6,7 @@
 
 项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。0.5.x 为兼容已有安装沿用历史包名 `fish-buddy-memory`（服务）和 `dsh-fish-buddy-memory`（DSH 插件），本项目与 Yuuyuko-uu 维护的同类项目相互独立。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
 
-[下载 Build 92 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build92) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
+[下载 Build 92 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build92) · [更新历史](UPDATE_HISTORY.md) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
 ![Build 90 网页控制台的记忆库，显示当前浏览范围、四个标签页、候选和长期记忆列表](docs/images/memories.png)
 
@@ -91,6 +91,8 @@ docker compose --env-file fish-memory.env up -d --build
 ```
 
 服务的默认地址为 `http://127.0.0.1:8787`。首次试用可在「模型与召回」选关键词检索并关闭重排，先验证一条记忆的写入和召回。需要按意思找记忆时，再配置嵌入服务和专用 Qdrant。[环境变量示例](.env.example) · [Compose 配置](compose.yaml)
+
+从 Build 92 之后的源码启动时，同一台机器上的一个数据目录只能由一个记忆服务使用。如果启动提示目录被占用，可按提示的 PID 找到并停止旧实例，再重新启动。控制台从部署或配对配置回填凭据。仅在界面保存的密钥草稿可以在刷新页面后继续编辑，退出控制台前请应用或导出需要保留的配置。
 
 ## MCP 客户端接入
 
