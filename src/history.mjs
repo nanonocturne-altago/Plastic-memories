@@ -197,7 +197,7 @@ export function createHistoryService(config, store) {
       let bestReadableScore;
       for (const point of points) {
         if (snippets.length >= 2) break;
-        if (!Number.isFinite(point.score)) continue;
+        if (!Number.isFinite(point.score) || point.score < 0 || point.score > 1) continue;
         if (bestReadableScore !== undefined && point.score < bestReadableScore - (config.recallScoreMargin ?? 0.08)) break;
         const { source_path: sourcePath, document_id: documentId, conversation_id: conversationId,
           scope_key: scope, page_hash: contentHash, start, end } = point.payload ?? {};

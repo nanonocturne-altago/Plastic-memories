@@ -14,6 +14,7 @@ final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKS
     var backupActive = false
     private var serviceStarting = false
     let deploymentPathKey = "FishMemoryDeploymentPath"
+    private var draftCredentials: (directory: URL, fields: [String: String])?
     private(set) lazy var deployment = ServiceDeployment(session: querySession)
     private(set) lazy var querySession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -182,7 +183,10 @@ final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKS
                 let directory = consoleDirectory()
                 let settings = try deployment.savedSettings(in: directory)
                 if let state = payload["state"] as? [String: Any] {
-                    replyHandler(["state": try PoolSettings.save(state, in: directory, settings: settings)], nil)
+                    let saved = try PoolSettings.save(state, in: directory, settings: settings)
+                    let drafts = payload["draftCredentials"] as? [String: String] ?? [:]
+                    draftCredentials = (directory, drafts)
+                    replyHandler(["state": saved, "draftCredentials": drafts], nil)
                 } else {
                     let connection = try consoleConnection(payload: ["useInstalled": true])
                     var result: [String: Any] = ["state": try PoolSettings.read(in: directory, settings: settings),
@@ -193,6 +197,9 @@ final class SetupApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKS
                         result["deployedEmbedding"] = ["model": model, "dimensions": Int(settings["FISH_MEMORY_EMBED_DIM"] ?? "4096") ?? 0] as [String: Any]
                     }
                     result["deployment"] = deploymentInfo(directory, settings)
+                    if let draftCredentials, draftCredentials.directory == directory {
+                        result["draftCredentials"] = draftCredentials.fields
+                    }
                     result["managedDsh"] = try managedDshInfo()
                     replyHandler(result, nil)
                 }

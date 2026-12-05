@@ -235,7 +235,7 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
   for (const point of points || []) {
     const row = store.currentById(point.id, scope);
     if (!row || row.revision !== point.payload?.revision) { staleVectorCount++; continue; }
-    if (!Number.isFinite(point.score)) continue;
+    if (!Number.isFinite(point.score) || point.score < 0 || point.score > 1) continue;
     vectors.set(row.key, point.score); validVector.push(row);
   }
   for (const list of [lexical, validVector, expanded]) for (const [rank, row] of list.entries()) {

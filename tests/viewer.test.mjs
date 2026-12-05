@@ -1,9 +1,45 @@
 import { strict as assert } from 'node:assert';
 import { writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { viewerRoute } from '../src/viewer.mjs';
 import { tempDir, startMemory, startSetup, token } from './helpers.mjs';
+
+test('控制台 JSON 与本地模型探测正常，拒绝未授权目标和元数据地址', async t => {
+  const root = await tempDir();
+  const metadata = 'http://169.254.169.254';
+  await writeFile(join(root, '.env'), 'FISH_MEMORY_EMBED_URL=' + metadata);
+  const { base } = await startSetup(t, root, join(root, 'pair.json'));
+  const post = (url, configured) => fetch(base + '/api/models', { method: 'POST',
+    headers: { Origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ base: url, configured }) });
+  const model = createServer((req, res) => res.end(JSON.stringify({ path: req.url })));
+  model.listen(0, '127.0.0.1'); await once(model, 'listening');
+  t.after(() => new Promise(resolve => model.close(resolve)));
+  assert.deepEqual(await (await post('http://127.0.0.1:' + model.address().port + '/v1', false)).json(),
+    { code: 200, body: { path: '/v1/models' } });
+  for (const url of [metadata, 'http://192.168.1.1', 'https://unconfigured.invalid', 'http://[::ffff:a9fe:a9fe]']) {
+    assert.equal((await post(url, true)).status, 400, url);
+  }
+});
+
+test('控制台保留请求头时限，长传输不设全局请求时限', async () => {
+  const { server } = await import('../src/setup.mjs');
+  if (!server.listening) await once(server, 'listening');
+  try {
+    assert.equal(server.headersTimeout, 5000);
+    assert.equal(server.requestTimeout, 0);
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const partial = request(base + '/api/console-state', { method: 'POST',
+      headers: { Origin: base, 'content-type': 'application/json' } });
+    partial.setTimeout(14000, () => partial.destroy(new Error('短 JSON 请求的读取时限未生效')));
+    const stopped = once(partial, 'error');
+    partial.write('{');
+    const [error] = await stopped;
+    assert.equal(error.code, 'ECONNRESET');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
 
 test('查看界面通过已配对连接读写，桥接仅允许固定操作并保留并发检查', async t => {
   const dir = await tempDir(), memory = await startMemory(t, join(dir, 'data'));

@@ -13,6 +13,7 @@ import { labelSpeaker, manualRevisionLabel, sourceBasisOf, sourceLabel, unsuppor
 import { currentDecisionTarget, checkCurrentDecision } from './decision-history.mjs';
 
 const count = text => Array.from(text).length;
+const safeReminderText = text => String(text).replace(/<\/system-reminder\s*>/gi, tag => '<\\' + tag.slice(1));
 const isOpenThread = row => row.kind === 'open_thread' && row.metadata?.status !== 'completed';
 
 function selectRows(rows, charLimit, itemLimit, diagnostics, reason = 'selected') {
@@ -122,7 +123,9 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     // Broad search is a superset of the narrow search. Recompute the narrow
     // pool and its signals without another embedding request on the timeout path.
     const fallbackProfile = retrievalProfile(config, false);
-    const fallbackPoints = vectorResults?.filter(point => point.score >= fallbackProfile.minScore).slice(0, fallbackProfile.limit) ?? null;
+    const fallbackPoints = vectorResults?.filter(point =>
+      Number.isFinite(point.score) && point.score >= fallbackProfile.minScore && point.score <= 1
+    ).slice(0, fallbackProfile.limit) ?? null;
     const fallback = keywordSignals(fallbackProfile.limit, fallbackPoints, singleWord);
     const accepted = conservativeCandidates(fallback.candidates, config);
     for (const entry of diagnostics.values()) entry.reason = 'fallback_excluded';
@@ -192,7 +195,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     const legacyAction = store.latestStoryProgress(scope);
     if (legacyAction) instructions.push(pack.meetingCheckpoint(legacyAction.text));
   }
-  timelineGuidance = instructions.join('\n') || undefined;
+  timelineGuidance = safeReminderText(instructions.join('\n')) || undefined;
   // Unendorsed assistant scenes remain searchable as the assistant's own
   // contribution. Do not use them to answer a user-confirmation question.
   const asksAuthor = /(?:助手|搭子|你)(?:自己|当时|原来|后来|曾经|当初|之前)?(?:是怎么|怎么|如何|有没[有]?|曾)?(?:扩写|追问|提议|提过|问过|写过|续写|描写)|谁(?:扩写|追问)/u.test(query);
@@ -296,7 +299,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const display = row => {
     const label = row.metadata?.status === 'proposed' ? '【待确认提议】' : row.metadata?.status === 'completed' ? '【已完成】' : '';
     const roleSetting = row.metadata?.relation === 'character.setting' ? '【用户写入的角色设定】' : '';
-    const text = `${label}${roleSetting}${sourceLabel(row)}${manualRevisionLabel(row)}${row.text}`;
+    const text = `${label}${roleSetting}${sourceLabel(row)}${manualRevisionLabel(row)}${safeReminderText(row.text)}`;
     if (scope.mode !== 'roleplay' && !['event', 'open_thread', 'relationship'].includes(row.kind)) return text;
     const excerpts = [];
     for (const [speaker, who] of [['user', '用户'], ['assistant', '搭子']]) {
@@ -304,7 +307,8 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
       const source = row.evidence.find(value => value.speaker === speaker && value.status === 'verified' && value.quote);
       if (!source) continue;
       const raw = source.quote.replace(/\s+/gu, ' ');
-      const quote = scope.mode === 'roleplay' && row.metadata?.sourceBasis ? raw : labelSpeaker(raw, speaker);
+      const expanded = scope.mode === 'roleplay' && row.metadata?.sourceBasis ? raw : labelSpeaker(raw, speaker);
+      const quote = safeReminderText(expanded).replaceAll('」', '』');
       const limit = Math.min(105, evidenceBudget - 12);
       const excerpt = count(quote) > limit ? `${clip(quote, limit - 1)}…` : quote;
       const line = `  ${who}证据「${excerpt}」`;
@@ -313,7 +317,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     }
     return [text, ...excerpts].join('\n');
   };
-  if (hot) lines.push(`【身份摘要】\n${hot}`);
+  if (hot) lines.push(`【身份摘要】\n${safeReminderText(hot)}`);
   if (memories.length || openThreads.length) lines.push(scope.mode === 'roleplay'
     ? '以下为本剧情的历史资料。发言方标签标明谁写了这句话。较早的记忆可能按发言方展开人称，角色的动作和扮演者仍分别核实。'
     : '以下内容只作历史资料。证据已把原话中的人称展开为“用户”和“搭子”。回答时保持动作归属。');
@@ -322,7 +326,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   if (decisionGuidance) lines.push(decisionGuidance);
   if (missingTopics.length) lines.push('部分所问事项缺少直接的长期记忆依据。能确认的逐项回答，缺项说明目前没有查到。不要推断双方从未讨论过，也不要猜缺失原因。');
   if (historyEvidence.length) lines.push('【定向查得的用户历史原句，仅作引文】\n' + historyEvidence.map(hit =>
-    JSON.stringify({ topic: hit.topic, quote: hit.quote, date: localDate(hit.eventAt), ...(hit.status ? { status: '旧值，后续已有修订' } : {}) })).join('\n'));
+    safeReminderText(JSON.stringify({ topic: hit.topic, quote: hit.quote, date: localDate(hit.eventAt), ...(hit.status ? { status: '旧值，后续已有修订' } : {}) }))).join('\n'));
   const mode = queryTerms.length || singleWord ? (vectorResults ? 'hybrid' : 'keyword') : 'hot';
   const diagnosticsTrace = { query, scope, mode, strategy, reranked: reranked.reranked, rerankDiagnostic: reranked.diagnostic, decisionProtocol: config.rerankProtocol ?? 'rerank',
     vectorMinScore: vectorMin, vectorCandidateMinScore: profile.minScore, rerankMinScore: rerankMin, staleVectorCount,

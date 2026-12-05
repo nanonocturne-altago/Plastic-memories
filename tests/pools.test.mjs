@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,12 +9,66 @@ import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import yauzl from 'yauzl';
+import { loadConfig, validPoolName } from '../src/config.mjs';
+import { openMemoryPools } from '../src/pools.mjs';
 import { readConsoleState, saveConsoleState } from '../src/console-state.mjs';
 import { openStore } from '../src/store.mjs';
 import { apply } from '../dsh/index.mjs';
 import { tempDir } from './helpers.mjs';
 
 const token = 'test-only-multiple-memory-pools-26';
+
+test('数据目录独占，在原实例关闭、死进程或损坏锁后可重新打开', async () => {
+  const root = await tempDir(), file = join(root, '.memory-service.lock');
+  const config = loadConfig({ FISH_MEMORY_TOKEN: token, FISH_MEMORY_DATA_DIR: root });
+  const first = await openMemoryPools(config);
+  try {
+    assert.equal(JSON.parse(await readFile(file, 'utf8')).pid, process.pid);
+    if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
+    await assert.rejects(openMemoryPools(config), /另一记忆服务实例占用/);
+  } finally { await first.close(); }
+  await assert.rejects(stat(file), { code: 'ENOENT' });
+  const exited = spawn(process.execPath, ['-e', '']);
+  await once(exited, 'close');
+  for (const stale of [JSON.stringify({ pid: exited.pid }), '{']) {
+    await writeFile(file, stale);
+    const next = await openMemoryPools(config);
+    try {
+      await first.close();
+      assert.equal(JSON.parse(await readFile(file, 'utf8')).pid, process.pid);
+    } finally { await next.close(); }
+  }
+  await writeFile(join(root, 'memory-pools.json'), '{}');
+  await assert.rejects(openMemoryPools(config), /记忆池目录格式无效/);
+  await assert.rejects(stat(file), { code: 'ENOENT' });
+});
+
+test('旧控制台偏好仍可读取，重新保存剥离明文凭据并保留普通设置', async () => {
+  const dir = await tempDir(), file = join(dir, 'config', 'console-state.json');
+  const state = await readConsoleState(dir);
+  state.preferences = { service: { localToken: 'private-local', qdrantKey: 'private-qdrant' },
+    dsh: { token: 'private-token' }, models: { embedKey: 'private-embed', rerankKey: 'private-rerank',
+      pageKey: 'private-page', connections: { embed: { external: { url: 'https://example.test', key: 'private-picker' } } } },
+    memories: { key: 'visible-memory' } };
+  await mkdir(join(dir, 'config'));
+  await writeFile(file, JSON.stringify(state));
+  const legacy = await readConsoleState(dir);
+  assert.equal(legacy.preferences.dsh.token, 'private-token');
+  const saved = await saveConsoleState(legacy, dir);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /private-/);
+  assert.deepEqual(saved.preferences, { service: {}, dsh: {}, models: {
+    connections: { embed: { external: { url: 'https://example.test' } } }
+  }, memories: { key: 'visible-memory' } });
+});
+
+test('池名排除完整的 Windows 设备名，保留合法前缀名称', () => {
+  for (const name of ['con', 'prn', 'aux', 'nul', 'com1', 'com9', 'lpt1', 'lpt9']) {
+    assert.equal(validPoolName(name), false, name);
+  }
+  for (const name of ['console', 'fish', 'com10', 'aux-notes']) {
+    assert.equal(validPoolName(name), true, name);
+  }
+});
 
 async function listen(t, handler) {
   const server = createServer(handler);

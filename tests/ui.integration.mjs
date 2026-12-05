@@ -554,6 +554,8 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
     assert.equal(await page.$eval('#save-models-status', status => status.textContent), '');
     await savePane('dsh');
     const saved = JSON.parse(await readFile(join(dir, 'config/console-state.json'), 'utf8')).preferences;
+    assert.equal(JSON.stringify(saved).includes('fixture-rerank-saved-key'), false);
+    assert.equal(Object.hasOwn(saved.models.connections.rerank.external, 'key'), false);
     assert.equal(saved.service.qdrantUrl, 'http://127.0.0.1:13400');
     assert.equal(saved.models.rerankModel, 'deepseek-flash');
     assert.equal(saved.dsh.captureTurns, true);

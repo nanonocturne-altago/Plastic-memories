@@ -8,6 +8,15 @@ import { validPoolName, validPoolRegistry } from './pools.mjs';
 export const projectDirectory = fileURLToPath(new URL('..', import.meta.url));
 const sessionId = value => typeof value === 'string' && /^[\p{L}\p{N}_.:@/-]{1,150}$/u.test(value);
 const preferenceGroups = new Set(['service', 'models', 'dsh', 'memories']);
+const credentialFields = new Set(['token', 'localToken', 'qdrantKey', 'embedKey', 'rerankKey', 'pageKey', 'apiKey']);
+
+function withoutCredentials(value, inConnections = false) {
+  if (Array.isArray(value)) return value.map(item => withoutCredentials(item, inConnections));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([name]) => !credentialFields.has(name) && !(inConnections && name === 'key'))
+    .map(([name, item]) => [name, withoutCredentials(item, inConnections || name === 'connections')]));
+}
 
 function validPreferences(value) {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -81,6 +90,7 @@ export async function saveConsoleState(state, directory = projectDirectory, conf
       throw new Error('服务端口须为 1–65535 的整数。');
     }
     const saved = { ...state, revision: state.revision + 1 };
+    if (saved.preferences) saved.preferences = withoutCredentials(saved.preferences);
     await writeFile(temporary, JSON.stringify(saved, null, 2) + '\n', { flag: 'wx', mode: 0o600, flush: true });
     await rename(temporary, join(config, 'console-state.json'));
     return saved;

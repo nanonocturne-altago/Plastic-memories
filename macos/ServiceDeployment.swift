@@ -79,7 +79,8 @@ final class ServiceDeployment {
         let content = try readConfig(directory.appendingPathComponent("fish-memory.env"))
             ?? readConfig(directory.appendingPathComponent(".env")) ?? ""
         let keys = ["FISH_MEMORY_TOKEN", "FISH_MEMORY_PORT", "FISH_MEMORY_COMPANION", "FISH_MEMORY_POOLS", "FISH_MEMORY_DATA_DIR",
-                    "FISH_MEMORY_QDRANT_URL", "FISH_MEMORY_QDRANT_KEY", "FISH_MEMORY_EMBED_URL", "FISH_MEMORY_EMBED_MODEL", "FISH_MEMORY_EMBED_DIM", "FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES"]
+                    "FISH_MEMORY_QDRANT_URL", "FISH_MEMORY_QDRANT_KEY", "FISH_MEMORY_EMBED_URL", "FISH_MEMORY_EMBED_KEY", "FISH_MEMORY_EMBED_MODEL", "FISH_MEMORY_EMBED_DIM", "FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES",
+                    "FISH_MEMORY_RERANK_URL", "FISH_MEMORY_RERANK_KEY"]
         return Dictionary(uniqueKeysWithValues: keys.compactMap { key in setting(key, in: content).map { (key, $0) } })
     }
 

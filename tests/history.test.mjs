@@ -2,7 +2,25 @@ import { strict as assert } from 'node:assert';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { createHistoryService } from '../src/history.mjs';
+import { historyId } from '../src/history-store.mjs';
 import { tempDir, startMemory } from './helpers.mjs';
+
+test('冷档召回丢弃越界分数，正常分数仍能读回同一页', async () => {
+  const archiveDir = await tempDir();
+  const conversation = '01234567-89ab-cdef-0123-456789abcdef';
+  const folder = 'contexts/real/conversations/' + conversation + '/' + 'a'.repeat(64);
+  const page = folder + '/2026-11-18-000001.md';
+  const markdown = '当时一起核对了清单。';
+  await mkdir(join(archiveDir, folder), { recursive: true });
+  await writeFile(join(archiveDir, page), markdown);
+  const payload = { source_path: page, document_id: historyId('archive', 'real', page),
+    conversation_id: conversation, scope_key: 'real', page_hash: historyId(markdown), start: 0, end: markdown.length };
+  const history = createHistoryService({ archiveDir });
+  const recall = score => history.recallArchive('清单', [{ payload, score }]);
+  for (const score of [-0.1, 1.5]) assert.deepEqual(await recall(score), []);
+  assert.equal((await recall(1))[0].excerpt, markdown);
+});
 
 test('按词和本地日期检索回合与冷档，展开可分页且不混淆截断边界', async t => {
   const dir = await tempDir(), memory = await startMemory(t, dir, { TZ: 'Asia/Shanghai' }), { call } = memory;

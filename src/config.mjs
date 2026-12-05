@@ -1,7 +1,8 @@
 import { resolve } from 'node:path';
 
 export const poolNamePattern = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
-export const validPoolName = name => typeof name === 'string' && poolNamePattern.test(name);
+const windowsReservedPool = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+export const validPoolName = name => typeof name === 'string' && poolNamePattern.test(name) && !windowsReservedPool.test(name);
 
 export const limits = Object.freeze({
   identity: 1400,

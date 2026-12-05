@@ -8,6 +8,47 @@ function sessionMetadata(record) {
     updatedAt: Number.isFinite(record.updatedAt) ? record.updatedAt : null };
 }
 
+// Draft keys survive a page reload only while this console process is running.
+// Bind each entry to its destination so an edited URL cannot inherit a key.
+function transferDraftCredentials(preferences, drafts, saving) {
+  function field(group, name, slot, destination) {
+    if (!group) return;
+    const id = JSON.stringify([slot, name, destination ?? '']);
+    if (saving) {
+      if (typeof group[name] === 'string') drafts[id] = group[name];
+      delete group[name];
+    } else if (typeof drafts?.[id] === 'string') group[name] = drafts[id];
+  }
+  const { service, models, dsh } = preferences ?? {};
+  field(service, 'localToken', 'service', service?.port);
+  field(service, 'qdrantKey', 'service', service?.qdrantUrl);
+  field(dsh, 'token', 'dsh', dsh?.serviceUrl);
+  for (const role of ['embed', 'rerank', 'page']) {
+    field(models, role + 'Key', role, models?.[role + 'Url']);
+    const group = models?.connections?.[role];
+    field(group, 'key', role + '/connection', group?.url ?? group?.base);
+    for (const source of ['local', 'external']) {
+      const connection = models?.connections?.[role]?.[source];
+      field(connection, 'key', role + '/' + source, connection?.url ?? connection?.base);
+    }
+  }
+}
+
+function deployedCredentials(deployment, connection) {
+  const service = { port: deployment.port, localToken: deployment.connection?.token,
+    qdrantUrl: deployment.qdrantUrl, qdrantKey: deployment.qdrantKey };
+  const models = { connections: {} };
+  for (const [role, { url, key }] of Object.entries(deployment.modelConnections ?? {})) {
+    if (!url) continue;
+    models[role + 'Url'] = url;
+    models[role + 'Key'] = key ?? '';
+    models.connections[role] = { external: { url, key: key ?? '' } };
+  }
+  const keys = {};
+  transferDraftCredentials({ service, models, dsh: { ...connection } }, keys, true);
+  return keys;
+}
+
 class MemoryPools {
   constructor({ changed, connected, connection }) {
     this.changed = changed;
@@ -82,6 +123,28 @@ class MemoryPools {
   }
 
   async request(action, payload = {}) {
+    if (action === 'console-state' && payload.state) {
+      payload = { ...payload, state: structuredClone(payload.state), draftCredentials: {} };
+      transferDraftCredentials(payload.state.preferences, payload.draftCredentials, true);
+      for (const [id, key] of Object.entries(payload.draftCredentials)) {
+        if (key === this.appliedCredentials?.[id]) delete payload.draftCredentials[id];
+      }
+    }
+    const result = await this.send(action, payload);
+    if (action === 'console-state' && result.state) {
+      if (result.deployment) this.appliedCredentials = deployedCredentials(result.deployment, result.connection);
+      this.draftCredentials = result.draftCredentials;
+      this.restoreDraftCredentials(result.state.preferences);
+    }
+    return result;
+  }
+
+  restoreDraftCredentials(preferences) {
+    transferDraftCredentials(preferences, this.appliedCredentials, false);
+    transferDraftCredentials(preferences, this.draftCredentials, false);
+  }
+
+  async send(action, payload) {
     const native = window.webkit?.messageHandlers?.setupHost;
     if (native) return native.postMessage({ action, ...payload });
     if (location.protocol === 'file:') throw new Error('请在 macOS 预览或本机配置服务中管理记忆池。');
@@ -457,6 +520,11 @@ class MemoryPools {
     const name = input.value.trim();
     const purposeInput = document.getElementById('new-pool-purpose');
     const purpose = purposeInput.value.trim();
+    if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name)) {
+      this.report('pool-status', '不能使用 Windows 保留名称，例如 con、nul 或 aux。', true);
+      input.focus();
+      return;
+    }
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) {
       this.report('pool-status', '名称需为 1–32 个小写字母、数字、下划线或连字符。', true);
       input.focus();

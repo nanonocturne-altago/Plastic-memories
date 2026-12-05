@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { BackupError, backupCategories, createBackup } from './backup.mjs';
-import { limits, loadConfig } from './config.mjs';
+import { limits, loadConfig, poolNamePattern } from './config.mjs';
 import { buildContext } from './context.mjs';
 import { archiveFolder, conversationPageChars, HistoryError } from './history.mjs';
 import { historyId } from './history-store.mjs';
@@ -67,7 +67,7 @@ function discardExpiredCatalogs() {
 }
 
 function publishAgentSessions({ agentId, agentName, sessions }) {
-  if (!validPoolName(agentId) || !Array.isArray(sessions)) throw new HttpError(400, '会话目录需要 Agent ID 和会话列表');
+  if (typeof agentId !== 'string' || !poolNamePattern.test(agentId) || !Array.isArray(sessions)) throw new HttpError(400, '会话目录需要 Agent ID 和会话列表');
   const name = string(agentName, 'agentName', 60);
   if (/[\p{Cc}\[\]]/u.test(name)) throw new HttpError(400, 'Agent 名称含不支持的字符');
   const seen = new Set();

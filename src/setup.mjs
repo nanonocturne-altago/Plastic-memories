@@ -14,6 +14,7 @@ import { requestViewer } from './viewer.mjs';
 
 import { useWindowsSystemCa } from '../dsh/windows-system-ca.mjs';
 import { LocalLlama } from './local-llama.mjs';
+import { probeModelEndpoint } from './model-probe.mjs';
 
 const windowsSystemCa = process.platform === 'win32' ? process.env.FISH_MEMORY_WINDOWS_SYSTEM_CA === '1' : undefined;
 useWindowsSystemCa(windowsSystemCa);
@@ -54,13 +55,19 @@ async function readObject(req, limit, strictUtf8 = false) {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('请提交 JSON');
   const chunks = [];
   let size = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    size += chunk.length;
-    if (size > limit) {
-      req.resume();
-      throw new Error('请求过大');
+  const timer = setTimeout(() => req.destroy(new Error('读取 JSON 请求超时。')), 8000);
+  try {
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > limit) {
+        req.resume();
+        throw new Error('请求过大');
+      }
+      chunks.push(chunk);
     }
-    chunks.push(chunk);
+  } finally {
+    if (req.complete || req.destroyed) clearTimeout(timer);
+    else req.once('close', () => clearTimeout(timer));
   }
   const bytes = Buffer.concat(chunks);
   return JSON.parse(strictUtf8 ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8'));
@@ -78,8 +85,8 @@ async function models(req) {
     throw new Error('请输入有效的 API Key。');
   }
   const headers = key ? { authorization: `Bearer ${key}` } : {};
-  const options = { headers, cache: 'no-store', redirect: 'error',
-    signal: AbortSignal.timeout(model === undefined ? 2500 : 4000) };
+  const options = { headers, signal: AbortSignal.timeout(model === undefined ? 2500 : 4000) };
+  let body;
   let endpoint = health === true ? '/health' : '/models';
   if (model !== undefined) {
     if (typeof model !== 'string' || !model.trim() || Buffer.byteLength(model) > 2048) {
@@ -88,15 +95,16 @@ async function models(req) {
     endpoint = '/embeddings';
     headers['content-type'] = 'application/json';
     options.method = 'POST';
-    options.body = JSON.stringify({ model, input: 'Plastic memories 维度检测' });
+    body = JSON.stringify({ model, input: 'Plastic memories 维度检测' });
   }
-  const result = await fetch(url.href.replace(/\/+$/, '') + endpoint, options);
-  const code = result.status;
+  const env = localHosts.has(url.hostname) ? {} : await readServiceSettings(process.env.FISH_MEMORY_SETUP_DIR);
+  const result = await probeModelEndpoint(new URL(url.href.replace(/\/+$/, '') + endpoint), configured === true, env, options, body);
+  const code = result.statusCode;
   const limit = model === undefined ? 1_048_576 : 4_194_304;
   const chunks = [];
   let size = 0;
   try {
-    for await (const chunk of result.body ?? []) {
+    for await (const chunk of result) {
       size += chunk.byteLength;
       if (size >= limit) return { code, body: {} };
       chunks.push(chunk);
@@ -281,9 +289,10 @@ async function restore(req, res) {
 }
 
 let restartEmbedding;
+let draftCredentials;
 export function manageEmbedding(callback) { restartEmbedding = callback; }
 
-export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 }, async (req, res) => {
+export const server = createServer({ headersTimeout: 5000, requestTimeout: 0 }, async (req, res) => {
   res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
@@ -315,7 +324,11 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     try {
       const payload = await readObject(req, 512 * 1024);
-      if (payload.state) return res.end(JSON.stringify({ state: await saveConsoleState(payload.state, process.env.FISH_MEMORY_SETUP_DIR) }));
+      if (payload.state) {
+        const state = await saveConsoleState(payload.state, process.env.FISH_MEMORY_SETUP_DIR);
+        draftCredentials = payload.draftCredentials;
+        return res.end(JSON.stringify({ state, draftCredentials }));
+      }
       const directory = process.env.FISH_MEMORY_SETUP_DIR;
       const state = await readConsoleState(directory);
       const models = state.preferences?.models ?? {};
@@ -333,6 +346,10 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
       }
       const port = env.FISH_MEMORY_PORT || '8787';
       const deployment = { port, qdrantUrl: env.FISH_MEMORY_QDRANT_URL || '', qdrantKey: env.FISH_MEMORY_QDRANT_KEY || '' };
+      deployment.modelConnections = {
+        embed: { url: env.FISH_MEMORY_EMBED_URL, key: env.FISH_MEMORY_EMBED_KEY },
+        rerank: { url: env.FISH_MEMORY_RERANK_URL, key: env.FISH_MEMORY_RERANK_KEY },
+      };
       const script = join(projectDirectory, 'src', 'mcp-server.mjs');
       deployment.mcp = { command: process.execPath, script: (await stat(script).catch(() => null))?.isFile() ? script : '' };
       if (env.FISH_MEMORY_TOKEN && Number.isInteger(+port) && +port > 0 && +port <= 65535) {
@@ -342,7 +359,7 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 8000 
           if (file) { deployment.modifiedAt = file.mtimeMs; break; }
         }
       }
-      return res.end(JSON.stringify({ state, deployment, embeddingDefaults, deployedEmbedding, windowsSystemCa,
+      return res.end(JSON.stringify({ state, draftCredentials, deployment, embeddingDefaults, deployedEmbedding, windowsSystemCa,
         deployedShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1',
         canRestartEmbedding: Boolean(restartEmbedding), portableWindows: process.platform === 'win32' && process.env.FISH_MEMORY_WINDOWS_PORTABLE === '1', connection: await consoleConnection({ useInstalled: true }) }));
     } catch (error) {

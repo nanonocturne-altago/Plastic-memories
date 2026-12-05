@@ -91,6 +91,10 @@ extension SetupApp {
         let port = settings["FISH_MEMORY_PORT"] ?? "8787"
         var info: [String: Any] = ["port": port, "managed": ServiceDeployment.usesTestLauncher, "mcp": mcpPaths(in: directory),
             "qdrantUrl": settings["FISH_MEMORY_QDRANT_URL"] ?? "", "qdrantKey": settings["FISH_MEMORY_QDRANT_KEY"] ?? ""]
+        info["modelConnections"] = [
+            "embed": ["url": settings["FISH_MEMORY_EMBED_URL"] ?? "", "key": settings["FISH_MEMORY_EMBED_KEY"] ?? ""],
+            "rerank": ["url": settings["FISH_MEMORY_RERANK_URL"] ?? "", "key": settings["FISH_MEMORY_RERANK_KEY"] ?? ""]
+        ]
         if let number = Int(port), (1...65535).contains(number), let token = settings["FISH_MEMORY_TOKEN"], !token.isEmpty {
             info["connection"] = ["serviceUrl": "http://127.0.0.1:\(number)", "token": token]
             info["stopped"] = deployment.stoppedPort(in: directory) == number

@@ -41,10 +41,10 @@ window.createSetupSettings = function (core, deps) {
   }
 
   function restorePaneSettings() {
-    const preferences = { ...deps.memoryPools.state.preferences };
+    const preferences = structuredClone(deps.memoryPools.state.preferences ?? {});
     const deployment = deps.memoryPools.deployment;
     if (deployment?.connection) {
-      preferences.service = { port: deployment.port, qdrantUrl: deployment.qdrantUrl, qdrantKey: deployment.qdrantKey, ...preferences.service };
+      preferences.service = { port: deployment.port, qdrantUrl: deployment.qdrantUrl, ...preferences.service };
       deps.service.runningMemoryPort = Number(deployment.port);
       if (deployment.managed) {
         preferences.service.port = deployment.port;
@@ -63,6 +63,14 @@ window.createSetupSettings = function (core, deps) {
       // Actual user-saved model settings always include an address or source.
       preferences.models = { ...preferences.models, ...deps.memoryPools.embeddingDefaults, recallMode: 'hybrid' };
     }
+    if (deployment?.qdrantUrl) (preferences.service ??= {}).qdrantUrl ??= deployment.qdrantUrl;
+    for (const [role, actual] of Object.entries(deployment?.modelConnections ?? {})) {
+      if (!actual.url) continue;
+      const models = preferences.models ??= {};
+      models[role + 'Url'] ??= actual.url;
+    }
+    // Explicit edits in this running console outrank the last applied settings.
+    deps.memoryPools.restoreDraftCredentials(preferences);
     for (const [pane, names] of Object.entries(paneFields)) {
       for (const name of names) {
         const saved = preferences[pane]?.[name];
@@ -94,7 +102,7 @@ window.createSetupSettings = function (core, deps) {
         const serviceUrl = savedDsh.serviceUrl || localServiceUrl();
         const defaultToken = serviceUrl === local.serviceUrl ? local.token
           : serviceUrl === deps.agent.installedDsh?.serviceUrl ? deps.agent.installedDsh.token : '';
-        route = { serviceUrl, token: savedDsh.token ?? defaultToken };
+        route = { serviceUrl, token: savedDsh.token || defaultToken };
       }
       const custom = !!route && (explicitAddress || !sameConnection(route, local));
       field('connectionMode').value = custom ? 'custom' : 'local';

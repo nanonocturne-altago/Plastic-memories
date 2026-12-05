@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { extractFacts } from '../dsh/extract.mjs';
+import { evidenceInScope, groundedMetadata } from '../dsh/memory-contract.mjs';
 import { openStore } from '../src/store.mjs';
 import { buildContext } from '../src/context.mjs';
 import { setPublishingCompat, startMemory, tempDir } from './helpers.mjs';
@@ -15,6 +16,20 @@ const signature = '封面署名用南枝，不写我的真名。';
 const box = '我把清点样书的盒子叫栗壳匣。';
 const uncertain = '双方还没有确认过封面署名。';
 const quote = (speaker, value) => ({ speaker, quote: value });
+
+test('证据规则规范化语境，原句定位仍须逐字匹配', () => {
+  const line = '我喜欢蓝色';
+  assert.equal(evidenceInScope(real, '假\u200b如' + line, line), false);
+  assert.equal(evidenceInScope(story, line + '（戏\u200b外）', line), false);
+  assert.equal(evidenceInScope(story, 'ＯＯＣ ' + line, line), false);
+  assert.equal(evidenceInScope(real, '我喜欢Ａ色', '我喜欢A色'), false);
+  assert.equal(evidenceInScope(real, '我喜欢Ａ色', '我喜欢Ａ色'), true);
+
+  const status = text => groundedMetadata('open_thread', {}, [quote('user', text)], real).status;
+  assert.equal(status('假\u200b如已经完成'), 'confirmed');
+  assert.equal(status('已经完\u200b成'), 'completed');
+  assert.throws(() => groundedMetadata('event', {}, [quote('user', '明\u200b天一起练习')], real), /未来计划/);
+});
 const evidence = [quote('user', question), quote('assistant', denied)];
 const auto = (key, text, proof, turnId, kind = 'fact') => ({
   key, text, kind, origin: 'dsh-extracted', sessionId: 'author', turnId, evidence: proof,

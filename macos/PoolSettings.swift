@@ -38,6 +38,20 @@ enum PoolSettings {
         }
     }
 
+    private static func withoutCredentials(_ value: Any, inConnections: Bool = false) -> Any {
+        if let group = value as? [String: Any] {
+            var clean: [String: Any] = [:]
+            for (name, item) in group {
+                if ["token","localToken","qdrantKey","embedKey","rerankKey","pageKey","apiKey"].contains(name)
+                    || (inConnections && name == "key") { continue }
+                clean[name] = withoutCredentials(item, inConnections: inConnections || name == "connections")
+            }
+            return clean
+        }
+        if let items = value as? [Any] { return items.map { withoutCredentials($0, inConnections: inConnections) } }
+        return value
+    }
+
     static func writePrivateJSON(_ object: [String: Any], to file: URL) throws {
         let files = FileManager.default
         let temporary = file.deletingLastPathComponent().appendingPathComponent(".settings-\(UUID()).tmp")
@@ -104,6 +118,7 @@ enum PoolSettings {
             }
         }
         var saved = state
+        if let preferences = saved["preferences"] { saved["preferences"] = withoutCredentials(preferences) }
         saved["revision"] = (state["revision"] as? Int ?? 0) + 1
         let file = config.appendingPathComponent("console-state.json")
         try writePrivateJSON(saved, to: file)

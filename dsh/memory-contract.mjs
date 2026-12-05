@@ -21,10 +21,14 @@ export function labelSpeaker(quote, speaker) {
   });
 }
 
+const stripInvisible = text => String(text).replace(/\p{Cf}/gu, '').normalize('NFKC');
+
 export function evidenceInScope(scope, source, quote) {
   const at = source.indexOf(quote);
   if (at < 0) return false;
-  const neighborhood = source.slice(Math.max(0, at - 48), at + quote.length + 24);
+  const before = source.slice(Math.max(0, at - 48), at);
+  const after = source.slice(at + quote.length, at + quote.length + 24);
+  const neighborhood = stripInvisible(before) + stripInvisible(quote) + stripInvisible(after);
   return scope.mode === 'real'
     ? !/(?:角色.{0,8}(?:台词|设定)|不是我的经历|假设|假如|假装|引用的|这是.{0,8}小说)/u.test(neighborhood)
     : !/(?:现实(?:里|中|生活)?|戏外|出戏|\bOOC\b)/iu.test(neighborhood);
@@ -273,7 +277,7 @@ export function unsupportedExtraction(kind, text, evidence, scope, userText = ''
 export function groundedMetadata(kind, metadata, evidence, scope) {
   const value = memoryMetadata(kind, metadata);
   const speakers = new Set(evidence.map(item => item.speaker));
-  const words = evidence.map(item => item.quote ?? '').join('\n');
+  const words = stripInvisible(evidence.map(item => item.quote ?? '').join('\n'));
   if (!speakers.size) throw new Error('双方对话记忆需要原句证据');
   if (value.sourceBasis === 'user_statement' && !speakers.has('user')
       || value.sourceBasis === 'joint_agreement' && speakers.size !== 2
@@ -281,7 +285,7 @@ export function groundedMetadata(kind, metadata, evidence, scope) {
     throw new Error('来源类别缺少相应发言方的原句');
   }
   const jointStatement = kind === 'fact' && value.sourceBasis === 'user_statement' && value.subject === 'pair'
-    && evidence.some(e => e.speaker === 'user' && /我们|咱们|咱俩|我俩|你我|双方|两人|一起|一同|一块|共同/u.test(e.quote));
+    && evidence.some(e => e.speaker === 'user' && /我们|咱们|咱俩|我俩|你我|双方|两人|一起|一同|一块|共同/u.test(stripInvisible(e.quote)));
   if (scope.mode === 'real' && ['fact', 'preference'].includes(kind)
       && ((value.subject !== 'user' && !jointStatement) || !speakers.has('user'))) throw new Error('现实用户事实需要用户原句');
   if (scope.mode === 'real' && kind === 'event' && !speakers.has('user')) throw new Error('现实共同经历需要用户原句');
@@ -295,9 +299,12 @@ export function groundedMetadata(kind, metadata, evidence, scope) {
       && !speakers.has('user')) value.status = 'proposed';
   if (kind === 'open_thread' && value.subject === 'pair' && value.status === 'confirmed'
       && !speakers.has('assistant') && /愿意|要不要|可以吗|好吗|吗[？?]?$|[？?]/u.test(words)) value.status = 'proposed';
-  if (kind === 'open_thread' && evidence.some(item => item.speaker === 'user'
-      && !/[？?]|是不是|是否|如果|假如/u.test(item.quote)
-      && /(?:已经|刚才|都|已).*(?:完成|练完|做完|兑现|办完|结束)/u.test(item.quote))) value.status = 'completed';
+  if (kind === 'open_thread' && evidence.some(item => {
+    if (item.speaker !== 'user') return false;
+    const quote = stripInvisible(item.quote);
+    return !/[？?]|是不是|是否|如果|假如/u.test(quote)
+      && /(?:已经|刚才|都|已).*(?:完成|练完|做完|兑现|办完|结束)/u.test(quote);
+  })) value.status = 'completed';
   return value;
 }
 

@@ -35,6 +35,7 @@ async function copyTree(source, target, prefix, omitted, signal, { temporary, sk
     const path = prefix + '/' + entry.name;
     const sourcePath = join(source, entry.name);
     if (sourcePath === temporary || excluded?.has(sourcePath)) continue;
+    if (prefix === 'data' && (entry.name === '.memory-service.lock' || entry.name.startsWith('.memory-service.claim-'))) continue;
     if (skipDb && sqliteFiles.has(entry.name)) continue;
     if (entry.name === '.DS_Store' || /^\.([0-9a-f-]{36})\.tmp$/i.test(entry.name)) continue;
     if (entry.isSymbolicLink() || weightFile.test(entry.name) || entry.name.endsWith('.mlmodelc')
