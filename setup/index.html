@@ -25,6 +25,7 @@
   <script src="./setup-settings.js" defer></script>
   <script src="./setup-backup.js" defer></script>
   <script src="./setup-lexicon.js" defer></script>
+  <script src="./setup-budget.js" defer></script>
   <script src="./setup-mcp.js" defer></script>
   <script src="./setup.js" defer></script>
 </head>
@@ -452,6 +453,33 @@ node --env-file=fish-memory.env src/server.mjs</code></pre>
             <button type="button" class="button primary" data-action="download">安装运行时</button>
           </div>
         </dialog>
+        <section class="group console-card" id="recall-budget" aria-labelledby="budget-title">
+          <header class="settings-card-head"><h2 id="budget-title">召回预算</h2></header>
+          <label class="preference"><span>记忆池</span><select id="budget-pool"></select></label>
+          <p class="card-note">按池保存，下一轮聊天立即生效，无需重启。各项为自动召回上限，插件对召回上下文另有 3600 字截断。</p>
+          <fieldset id="budget-controls" disabled>
+            <details class="model-runtime" open>
+              <summary>角色扮演预算</summary>
+              <label class="preference"><span>档位</span><select id="budget-rp-preset">
+                <option value="relaxed">放宽（推荐）· 8 条 / 1500 字 · 5 约定 / 600 字 · 证据 1000 字</option>
+                <option value="balanced">平衡 · 7 条 / 1350 字 · 5 约定 / 550 字 · 证据 900 字</option>
+                <option value="conservative">收敛 · 6 条 / 1200 字 · 5 约定 / 500 字 · 证据 800 字</option>
+                <option value="custom">自定义</option>
+              </select></label>
+              <div id="budget-roleplay"></div>
+            </details>
+            <details class="model-runtime">
+              <summary>高级 · 现实模式预算</summary>
+              <div id="budget-real"></div>
+            </details>
+          </fieldset>
+          <div class="local-actions">
+            <button type="button" class="button" id="budget-refresh">刷新</button>
+            <button type="button" class="button" id="budget-reset" disabled>恢复默认</button>
+            <button type="button" class="button primary" id="budget-save" disabled>保存预算</button>
+          </div>
+          <p class="model-feedback" id="budget-status" role="status"></p>
+        </section>
         <section class="group console-card" id="query-lexicon" aria-labelledby="lexicon-title">
           <header class="settings-card-head"><h2 id="lexicon-title">查询词表</h2></header>
           <label class="preference"><span>操作记忆池</span><select id="lexicon-pool"></select></label>

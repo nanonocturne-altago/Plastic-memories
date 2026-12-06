@@ -1,59 +1,12 @@
 import { realMemoryContext } from '../dsh/context-formatter.mjs';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { bindChat } from './chat-fixture.mjs';
 import { test } from 'node:test';
-import { apply } from '../dsh/index.mjs';
 import { registerTurnHooks } from '../dsh/turn-hooks.mjs';
 import { normalizeRoleplayProfile } from '../dsh/roleplay.mjs';
 import { scopePrompt } from '../dsh/scope.mjs';
-import { startMemory, tempDir, token } from './helpers.mjs';
 
 const notice = '记忆服务暂不可用，本轮不注入记忆';
-
-async function bindChat(t, realOnly) {
-  const dir = await tempDir();
-  const service = await startMemory(t, dir);
-  const id = 'bound-chat';
-  const configFile = join(dir, 'dsh.json');
-  await writeFile(configFile, JSON.stringify({ serviceUrl: service.base, token, sessionIds: [id], extraction: { enabled: false } }));
-  for (const [key, value] of Object.entries({ FISH_MEMORY_DSH_CONFIG: configFile, FISH_MEMORY_REAL_ONLY: realOnly ? '1' : '0' })) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
-  }
-  const hooks = new Map(), prompts = new Map(), tools = [{ name: 'clock' }];
-  const session = { id, surface: { nodes: [] } };
-  const agent = { id, session, ctx: {
-    systemPrompt: { context(entry) { prompts.set(entry.name, entry.text); return () => {}; } },
-    tools: { register(tool) { tools.push({ name: tool.name }); return () => {}; } },
-  } };
-  apply({ agents: new Map([[id, agent]]), on: (name, fn) => hooks.set(name, fn), effect: fn => t.after(fn()),
-    logger: { warn: msg => t.diagnostic(msg) }, llm: { stream: request => request } });
-
-  let turn = 0;
-  async function chat(text) {
-    const step = { agent, turn: ++turn, step: 1, signal: AbortSignal.timeout(5000) };
-    const emit = (type, data, extra) => hooks.get('session/event')(session, { type, data, ...extra });
-    emit('turn/start', { turn });
-    const message = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] };
-    const decision = { kind: 'enter', messages: [message] };
-    assert.equal(await hooks.get('agent/pre-step')(step, async () => decision), decision);
-    const config = { provider: 'fixture', model: 'chat' };
-    assert.equal(await hooks.get('agent/request')(step, async () => config), config);
-    emit('user/message', message, { surfaceOp: 'append' });
-    // DSH refreshes registered context after agent/request, before calling the model.
-    const context = [...prompts.values()].map(render => render()).filter(Boolean).join('\n');
-    const request = { sessionId: id, system: '宿主聊天提示', tools,
-      messages: [message, { role: 'user', content: [{ type: 'text', text: context }] }] };
-    const sent = hooks.get('llm/stream')(request, () => request);
-    assert.deepEqual(sent.messages, request.messages);
-    emit('step/end', { turn, step: 1 });
-    emit('turn/end', { turn, reason: { kind: 'completed' } });
-    return { context, tools: sent.tools.map(tool => tool.name), system: sent.system };
-  }
-  return { chat, service };
-}
 
 test('显式绑定会话在服务停止后仍放行，只注入本轮降级提示', async t => {
   const { chat, service } = await bindChat(t, true);

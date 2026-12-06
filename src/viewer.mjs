@@ -2,6 +2,7 @@
 // headers or an arbitrary HTTP method to the local bridge.
 import { normalizeScope } from '../dsh/scope.mjs';
 const operations = {
+  recallBudget: ['POST', '/v1/recall-budget', ['action', 'real', 'roleplay']],
   queryLexicon: ['POST', '/v1/query-lexicon', ['action', 'text', 'query', 'expectedConfigRev', 'id', 'version', 'entryId', 'enabled', 'target']],
   project: ['POST','/v1/project-page',['action','title','epoch','revision','policy','route','sections','draftId','sectionId','restoreRevision']],
   objectReview: ['POST','/v1/object-review',['id','text','discard']],

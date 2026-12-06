@@ -1,7 +1,7 @@
 import { publishingPack } from '../dsh/domain-packs.mjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { clip, limits } from './config.mjs';
+import { clip, defaultBudgets, limits } from './config.mjs';
 import { localDate } from './date.mjs';
 import { expandQuery } from './query-lexicon.mjs';
 import { planKeywordQuery, recallTerms, similarMemory, terms } from './text.mjs';
@@ -13,13 +13,28 @@ import { labelSpeaker, manualRevisionLabel, sourceBasisOf, sourceLabel, unsuppor
 import { currentDecisionTarget, checkCurrentDecision } from './decision-history.mjs';
 
 const count = text => Array.from(text).length;
-const safeReminderText = text => String(text).replace(/<\/system-reminder\s*>/gi, tag => '<\\' + tag.slice(1));
+// Escape the tag prefix even when the character budget cuts off its closing bracket.
+const safeReminderText = text => String(text).replace(/<\/system-reminder\b/gi, tag => '<\\' + tag.slice(1));
 const isOpenThread = row => row.kind === 'open_thread' && row.metadata?.status !== 'completed';
 
 function rowLabel(row) {
   const status = row.metadata?.status === 'proposed' ? '【待确认提议】' : row.metadata?.status === 'completed' ? '【已完成】' : '';
   const role = row.metadata?.relation === 'character.setting' ? '【用户写入的角色设定】' : '';
   return status + role + sourceLabel(row) + manualRevisionLabel(row);
+}
+
+function fitReminderBody(text, allowance) {
+  if (count(safeReminderText(text)) <= allowance) return text;
+  const chars = Array.from(text).slice(0, allowance - 1);
+  // Keep the API excerpt verbatim; only its displayed form pays for escapes.
+  let excerpt = chars.join('') + '…';
+  let excess = count(safeReminderText(excerpt)) - allowance;
+  while (excess > 0) {
+    chars.length -= excess;
+    excerpt = chars.join('') + '…';
+    excess = count(safeReminderText(excerpt)) - allowance;
+  }
+  return excerpt;
 }
 
 function selectRows(rows, charLimit, itemLimit, diagnostics, attachEvidence, reason = 'selected') {
@@ -37,11 +52,11 @@ function selectRows(rows, charLimit, itemLimit, diagnostics, attachEvidence, rea
     const allowance = remaining - overhead;
     if (allowance < 1) { entry.reason = 'char_budget'; continue; }
     const text = result.text.replace(/\s+/g, ' ').trim();
-    const shortened = count(text) > allowance ? clip(text, allowance - 1) + '…' : text;
+    const shortened = fitReminderBody(text, allowance);
     result.text = shortened;
     selected.push(result);
     accepted.push(row);
-    remaining -= count(shortened) + overhead;
+    remaining -= count(safeReminderText(shortened)) + overhead;
     Object.assign(entry, { reason, selected: true, truncated: shortened !== text });
   }
   return selected;
@@ -60,6 +75,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   refreshArchive, decisionOnlyFor, allowSemantic = true, persistTrace = true }) {
   scope = normalizeScope(scope, { allowLegacy: true });
   if (scope.mode === 'legacy') return { scope, context: '旧记忆尚未归类，不自动注入对话。', mode: 'legacy', reranked: false, memories: [], openThreads: [] };
+  const budget = store.recallBudget?.()[scope.mode] ?? defaultBudgets[scope.mode];
   const started = performance.now();
   const shortQueryExperiment = config.experimentalShortQueries && !config.embedUrl && !config.rerankUrl;
   const { queryTerms, singleWord, incompleteNegation } = planKeywordQuery(query, shortQueryExperiment);
@@ -241,8 +257,8 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
       }
     }
   }
-  const openThreads = selectRows(current.filter(isOpenThread), limits.openChars, limits.openCount, diagnostics, attachEvidence, 'open_thread');
-  const memories = selectRows(current.filter(row => !isOpenThread(row)), limits.recallChars, limits.recallCount, diagnostics, attachEvidence);
+  const openThreads = selectRows(current.filter(isOpenThread), budget.openChars, budget.openCount, diagnostics, attachEvidence, 'open_thread');
+  const memories = selectRows(current.filter(row => !isOpenThread(row)), budget.recallChars, budget.recallCount, diagnostics, attachEvidence);
   const decisionCheck = decisionTarget && await checkCurrentDecision(decisionTarget, [...memories, ...openThreads], diagnostics, store, scope, config, index, allowSemantic);
   if (decisionCheck?.retry) return recallContext(query, config, store, index, { reportRerank, scope, archiveHistory,
     allowHistoryEvidence: true, refreshArchive, decisionOnlyFor, allowSemantic: false, persistTrace });
@@ -306,7 +322,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   if (lookupStatus && partialService) lookupStatus = 'unavailable';
   const hot = clip(identity.trim(), limits.identity), lines = [scopePrompt(scope)];
   if (timelineGuidance) lines.push(timelineGuidance);
-  let evidenceBudget = limits.evidenceChars;
+  let evidenceBudget = budget.evidenceChars;
   const display = row => {
     const text = rowLabel(row) + safeReminderText(row.text);
     if (scope.mode !== 'roleplay' && !['event', 'open_thread', 'relationship'].includes(row.kind)) return text;
@@ -350,7 +366,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     }) };
   const trace = persistTrace ? store.recordRecall(diagnosticsTrace) : diagnosticsTrace;
   const projectPages = newer || unresolved ? [] : store.pages?.recall(scope,query) ?? [];
-  return { scope, ...(timelineGuidance ? { timelineGuidance } : {}), ...(decisionAnswer ? { decisionAnswer } : {}), ...(projectPages.length ? { projectPages } : {}), topicCoverage, ...(lookupStatus ? { lookupStatus } : {}), ...(currentAnswerComplete ? { currentAnswerKeys: [...witnessKeys] } : {}), ...(decisionGuidance ? { decisionGuidance } : {}), ...(missingTopics.length ? { missingTopics } : {}), ...(historyEvidence.length ? { historyEvidence } : {}), context: lines.join('\n\n'), mode, strategy, reranked: reranked.reranked, memories, openThreads, trace,
+  return { scope, evidenceChars: budget.evidenceChars, ...(timelineGuidance ? { timelineGuidance } : {}), ...(decisionAnswer ? { decisionAnswer } : {}), ...(projectPages.length ? { projectPages } : {}), topicCoverage, ...(lookupStatus ? { lookupStatus } : {}), ...(currentAnswerComplete ? { currentAnswerKeys: [...witnessKeys] } : {}), ...(decisionGuidance ? { decisionGuidance } : {}), ...(missingTopics.length ? { missingTopics } : {}), ...(historyEvidence.length ? { historyEvidence } : {}), context: lines.join('\n\n'), mode, strategy, reranked: reranked.reranked, memories, openThreads, trace,
     ...(decisionCheck ? { historyReadMode: 'current_decision_only',
       ...(unresolved ? { lookupStatus: 'decision_unverified' } : { currentAnswerKeys: decisionCheck.keys }) } : {}), ...(archiveHistory ? { historical } : {}) };
 }

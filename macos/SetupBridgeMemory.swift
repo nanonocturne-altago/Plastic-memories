@@ -282,6 +282,7 @@ extension SetupApp {
 
     func fetchMemory(_ payload: [String: Any]) async throws -> [String: Any] {
         let operations: [String: (String, String, [String])] = [
+            "recallBudget": ("POST", "/v1/recall-budget", ["action", "real", "roleplay"]),
             "queryLexicon": ("POST", "/v1/query-lexicon", ["action", "text", "query", "expectedConfigRev", "id", "version", "entryId", "enabled", "target"]),
             "status": ("GET", "/v1/status", []),
             "layers": ("GET", "/v1/layers", ["view"]),

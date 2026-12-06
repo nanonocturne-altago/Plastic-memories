@@ -35,6 +35,7 @@ const assets = {
   '/setup-backup.js': ['setup-backup.js', 'text/javascript; charset=utf-8'],
   '/setup-mcp.js': ['setup-mcp.js', 'text/javascript; charset=utf-8'],
   '/setup-lexicon.js': ['setup-lexicon.js', 'text/javascript; charset=utf-8'],
+  '/setup-budget.js': ['setup-budget.js', 'text/javascript; charset=utf-8'],
   '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'],
   '/pools.js': ['pools.js', 'text/javascript; charset=utf-8'],
   '/ANSWERING.md': ['../dsh/ANSWERING.md', 'text/markdown; charset=utf-8'],

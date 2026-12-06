@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { BackupError, backupCategories, createBackup } from './backup.mjs';
-import { limits, loadConfig, poolNamePattern } from './config.mjs';
+import { BudgetError, limits, loadConfig, poolNamePattern } from './config.mjs';
 import { buildContext } from './context.mjs';
 import { archiveFolder, conversationPageChars, HistoryError } from './history.mjs';
 import { historyId } from './history-store.mjs';
@@ -411,6 +411,7 @@ async function route(request, response) {
   const explicit = request.headers['x-fish-memory-pool'];
   const management = ['/v1/backup','/v1/overview-status','/v1/status','/v1/embedding-check'].includes(pathname);
   if (pathname === '/v1/query-lexicon' && !explicit) throw new HttpError(400, '词表操作需要显式选择记忆池。');
+  if (pathname === '/v1/recall-budget' && !explicit) throw new HttpError(400, '预算操作需要显式选择记忆池。');
   if (!explicit && !pools.legacyPool && !management) throw new HttpError(409, '原默认池已删除，请在 Agent 中显式绑定记忆池。');
   const pool = pools.get(explicit);
   if (!pool) throw new HttpError(404, '记忆池尚未创建，请在控制台添加后保存并启动');
@@ -422,6 +423,17 @@ async function routePool(request, response, { pathname, searchParams, method, co
   try { parsed = request.headers['x-fish-memory-context'] ? JSON.parse(request.headers['x-fish-memory-context']) : realScope; }
   catch { throw new HttpError(400, '记忆模式请求头需要 JSON 对象'); }
   const scope = contextInput(parsed, true);
+  if (pathname === '/v1/recall-budget' && method === 'POST') {
+    const { action, ...updates } = await readJson(request);
+    if (action === 'get') return send(response, 200, store.recallBudget());
+    if (action === 'reset') return send(response, 200, store.saveRecallBudget({ real: null, roleplay: null }));
+    if (action !== 'save') throw new HttpError(400, '预算操作须为 get、save 或 reset。');
+    try { return send(response, 200, store.saveRecallBudget(updates)); }
+    catch (error) {
+      if (error instanceof BudgetError) throw new HttpError(400, error.message);
+      throw error;
+    }
+  }
   if (pathname === '/v1/layers' && method === 'GET') {
     const sessions = health.sessionEntries().map(({ id, historyPermissions }) => ({ id, historyPermissions }));
     if (searchParams.get('view') === 'permissions') return send(response, 200, { sessions });

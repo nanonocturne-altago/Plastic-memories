@@ -19,6 +19,35 @@ export const limits = Object.freeze({
 
 export const clip = (text, length) => Array.from(text).slice(0, length).join('');
 
+export const budgetBounds = Object.freeze({
+  recallCount: Object.freeze([1, 12]), recallChars: Object.freeze([200, 3000]),
+  openCount: Object.freeze([1, 8]), openChars: Object.freeze([100, 1200]),
+  evidenceChars: Object.freeze([128, 2000]),
+});
+
+export const defaultBudgets = Object.freeze({
+  real: Object.freeze(Object.fromEntries(Object.keys(budgetBounds).map(key => [key, limits[key]]))),
+  roleplay: Object.freeze({ recallCount: 8, recallChars: 1500, openCount: 5, openChars: 600, evidenceChars: 1000 }),
+});
+
+export class BudgetError extends Error {}
+
+export function normalizeBudget(input, mode) {
+  if (!Object.hasOwn(defaultBudgets, mode)) throw new BudgetError('预算模式须为 real 或 roleplay。');
+  const result = { ...defaultBudgets[mode] };
+  if (input == null) return result;
+  if (typeof input !== 'object' || Array.isArray(input)) throw new BudgetError('模式预算须为对象。');
+  for (const [key, value] of Object.entries(input)) {
+    if (!Object.hasOwn(budgetBounds, key)) throw new BudgetError('未知预算字段：' + key);
+    const [min, max] = budgetBounds[key];
+    if (!Number.isSafeInteger(value) || value < min || value > max) {
+      throw new BudgetError(key + ' 须为 ' + min + '–' + max + ' 的整数。');
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
 function url(name, value) {
   if (!value) return '';
   const parsed = new URL(value);

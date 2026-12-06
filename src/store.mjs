@@ -2,6 +2,7 @@ import { publishingPack } from '../dsh/domain-packs.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { backup as copySqlite, DatabaseSync } from 'node:sqlite';
 import { localDate, systemTimeZone } from './date.mjs';
+import { budgetBounds, BudgetError, defaultBudgets, normalizeBudget } from './config.mjs';
 import { createHistoryStore, historyId, turnDocument } from './history-store.mjs';
 import { openQueryLexicons } from './query-lexicon-store.mjs';
 import { openProjectPages } from './project-pages.mjs';
@@ -54,6 +55,15 @@ export function openStore(path, options = {}) {
   const profileRows = db.prepare("SELECT value FROM settings WHERE name LIKE 'roleplay-profile:%'");
   const readSetting = name => JSON.parse(setting.get(name)?.value ?? 'null');
   const writeSetting = (name, value) => setSetting.run(name, JSON.stringify(value));
+  const budgetKey = 'recall-budget-v1';
+  function recallBudget() {
+    const saved = readSetting(budgetKey);
+    return {
+      real: normalizeBudget(saved?.real, 'real'), roleplay: normalizeBudget(saved?.roleplay, 'roleplay'),
+      defaults: defaultBudgets, bounds: budgetBounds,
+      customized: { real: Boolean(saved?.real), roleplay: Boolean(saved?.roleplay) },
+    };
+  }
   const readonly = db.prepare('SELECT * FROM memories WHERE logical_key=? AND scope_key=?');
   const read = (key, scope = realScope) => hydrate(readonly.get(key, scopeKey(scope)));
   const sameSlot = db.prepare('SELECT * FROM memories WHERE scope_key=? AND fact_slot=? ORDER BY deleted,revision DESC LIMIT 2');
@@ -630,7 +640,25 @@ export function openStore(path, options = {}) {
         return { ...hydrate(row), text: row.witness };
       }
     },
-    threads: (scope = realScope) => db.prepare("SELECT * FROM memories WHERE kind='open_thread' AND deleted=0 AND scope_key=? AND coalesce(json_extract(metadata_json,'$.status'),'confirmed')!='completed' ORDER BY importance DESC,event_at DESC,key LIMIT 3").all(scopeKey(scope)).map(hydrate),
+    recallBudget,
+    saveRecallBudget(input) {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BudgetError('召回预算须为对象。');
+      return transaction(() => {
+        const next = readSetting(budgetKey) ?? {};
+        for (const [mode, value] of Object.entries(input)) {
+          if (!Object.hasOwn(defaultBudgets, mode)) throw new BudgetError('未知预算模式：' + mode);
+          if (value === null) delete next[mode];
+          else if (value !== undefined) next[mode] = normalizeBudget(value, mode);
+        }
+        writeSetting(budgetKey, Object.keys(next).length ? next : null);
+        return recallBudget();
+      });
+    },
+    threads(scope = realScope, limit = null) {
+      const mode = scope.mode === 'roleplay' ? 'roleplay' : 'real';
+      const count = limit == null ? recallBudget()[mode].openCount : normalizeBudget({ openCount: limit }, mode).openCount;
+      return db.prepare("SELECT * FROM memories WHERE kind='open_thread' AND deleted=0 AND scope_key=? AND coalesce(json_extract(metadata_json,'$.status'),'confirmed')!='completed' ORDER BY importance DESC,event_at DESC,key LIMIT ?").all(scopeKey(scope), count).map(hydrate);
+    },
     currentById(id, scope) { const row = byId.get(id); return row && (!scope || row.scope_key === scopeKey(scope)) ? hydrate(row) : null; },
     pending: () => pendingRows.all().map(hydrate), pendingCount: () => pendingCount.get().count,
     indexed: row => indexed.run(row.revision, row.id, row.revision),

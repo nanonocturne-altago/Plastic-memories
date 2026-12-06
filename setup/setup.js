@@ -77,6 +77,7 @@
     if (id === 'memories') void memoryViewer.open(view, filter);
     if (id === 'overview' || id === 'service' || id === 'dsh') void layerOverview.refresh();
     lexicon.sync();
+    budget.sync();
     void service.refreshServiceState();
   }
 
@@ -102,6 +103,7 @@
       : '保存后，在「导出与备份」导出 DSH 配置并让 DSH 重新加载。其他 Agent 由各自的适配器应用绑定。';
     modelStatus.displayOverviewModelStatus();
     lexicon.sync();
+    budget.sync();
   }
 
   const memoryViewer = window.createMemoryViewer(async (operation, args, target) => {
@@ -146,6 +148,7 @@
     }
   });
   const lexicon = window.createSetupLexicon(core, { pools: memoryPools, connection: agent.agentConnection, viewer: memoryViewer });
+  const budget = window.createSetupBudget(core, { pools: memoryPools, connection: agent.agentConnection, viewer: memoryViewer });
   el('overview').addEventListener('memory-scope-applied', () => lexicon.sync());
   const layerOverview = window.createLayerOverview(memoryViewer, memoryPools);
   el('overview').addEventListener('memory-scope-applied', () => void layerOverview.refresh());
