@@ -135,7 +135,7 @@ npm run setup
 
 Windows 便携版会在「模型与召回」保存设置草稿。「记忆嵌入」显示实际嵌入请求的测试结果，「概览」显示已连接记忆服务的运行状态。应用新配置时，在「导出与备份」导出服务配置，替换当前便携目录的 profile\fish-memory.env，输入 Q 关闭旧实例，再双击启动脚本。
 
-默认 Compose 项目运行记忆服务和独立的 Qdrant 1.20.0。记忆 API 发布到 `127.0.0.1:8787`，Qdrant 在 Compose 网络内。
+默认 Compose 项目运行记忆服务和独立的 Qdrant 1.20.3。记忆 API 发布到 `127.0.0.1:8787`，Qdrant 在 Compose 网络内。
 
 ```sh
 cp config/identity.example.md config/identity.md
@@ -382,7 +382,7 @@ DSH 新增 `fish_search_history`（关键词、日期、覆盖范围）与 `fish
 
 2026-11-19 封存前，启用真实 Qdrant 1.20.0 的标准回归 **24 项全部通过，无跳过**，真实 Qdrant 双池专项 **1 项通过**。专项使用独立端口、数据目录、Stage 会话、DSH_HOME 和浏览器配置，覆盖 `fish`、`sakana` 的创建、会话绑定、配置导出、跨池读写隔离，以及 Qdrant、记忆服务和 DSH 重启后的数据与绑定保留。本次嵌入和对话模型使用本地固定响应。完整结果记录在工作区的 `coding_records/2026-11-19_fish-memory-real-qdrant/`。
 
-用 `npm test` 运行服务测试。可将 `FISH_MEMORY_TEST_QDRANT_BIN` 指向 Qdrant 1.20.0 可执行文件，额外启动临时 Qdrant 验证索引、断线和恢复。早期向量验收使用本机 llama.cpp 的 Qwen3-Embedding-8B-Q8_0（4096 维），重排使用模拟 llama.cpp 响应。Stage 的 ACP 适配器和 DSH 隔离连测覆盖会话续接、自动提取、显式记忆、召回和会话隔离。
+用 `npm test` 运行服务测试。可将 `FISH_MEMORY_TEST_QDRANT_BIN` 指向 Qdrant 1.20.3 可执行文件，额外启动临时 Qdrant 验证索引、断线和恢复。早期向量验收使用本机 llama.cpp 的 Qwen3-Embedding-8B-Q8_0（4096 维），重排使用模拟 llama.cpp 响应。Stage 的 ACP 适配器和 DSH 隔离连测覆盖会话续接、自动提取、显式记忆、召回和会话隔离。
 
 0.2 增加迁移/WAL 快照/失败回滚、版本与证据、候选采纳/拒绝、并发保护、遗忘与重启、原文分页与覆盖边界、召回准入及多池隔离回归。首轮验收使用 DSH 0.2.2-rc.3、Node 24.21.0，后续真实 Qdrant 双池验证使用 Node 26.8.1。
 
@@ -395,9 +395,9 @@ FISH_MEMORY_TEST_DSH_PACKAGE=build/dsh/dsh-fish-buddy-memory-0.5.0.tgz \
 FISH_MEMORY_TEST_QDRANT_BIN=/absolute/path/to/qdrant npm run test:stage
 # 用独立 Compose 项目和空数据卷验收无缓存构建、混合召回、重启及全量备份恢复。
 npm run test:compose
-# 真实 Qdrant 双池连测，使用独立数据目录、端口、Stage 会话和 DSH profile。
+# 真实 Qdrant 双池连测使用独立数据目录和端口，Stage 适配器须允许加载 fish-buddy-memory 插件。
 FISH_MEMORY_TEST_QDRANT_BIN=/absolute/path/to/qdrant \
-FISH_MEMORY_TEST_STAGE_ADAPTER=/absolute/path/to/Stage/app/chat/deepseek.mjs \
+FISH_MEMORY_TEST_STAGE_ADAPTER=/absolute/path/to/compatible-stage/app/chat/deepseek.mjs \
 FISH_MEMORY_TEST_BROWSER_MODULE=/absolute/path/to/puppeteer-core.js npm run test:pools
 ```
 

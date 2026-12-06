@@ -51,7 +51,7 @@ services:
       - memory_data:/data
       - ./config:/config:ro
   qdrant:
-    image: qdrant/qdrant:v1.20.0
+    image: qdrant/qdrant:v1.20.3
     restart: unless-stopped
     volumes:
       - qdrant_data:/qdrant/storage

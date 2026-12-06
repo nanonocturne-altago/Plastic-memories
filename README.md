@@ -22,7 +22,7 @@
 | Windows x64 · Electron 桌面版 | 名称含 `electron-portable` 的 ZIP | 全部解压，双击 `Plastic memories.exe` |
 | Windows x64 · 网页版 | 名称含 `web-portable` 的 ZIP | 全部解压，双击 `Start Plastic memories.cmd`，在默认浏览器中使用 |
 | 从源码运行 Windows 或 Linux 版 | Node.js 24+ 和 npm | 在项目目录启动浏览器控制台 |
-| 使用 Docker Compose | Docker 与 Compose | 在控制台导出服务配置，用项目内的 Compose 文件启动 |
+| 使用 Docker Compose | Docker 与 Compose | 在控制台导出服务配置，用项目内的 Compose 文件启动。默认使用镜像 `qdrant/qdrant:v1.20.3` |
 
 ### 按池调整召回预算
 
