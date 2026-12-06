@@ -21,14 +21,16 @@ export function labelSpeaker(quote, speaker) {
   });
 }
 
-const stripInvisible = text => String(text).replace(/\p{Cf}/gu, '').normalize('NFKC');
+const stripInvisible = text => String(text).replace(/[\p{Cf}\p{Mn}]/gu, '').normalize('NFKC');
 
 export function evidenceInScope(scope, source, quote) {
   const at = source.indexOf(quote);
   if (at < 0) return false;
-  const before = source.slice(Math.max(0, at - 48), at);
-  const after = source.slice(at + quote.length, at + quote.length + 24);
-  const neighborhood = stripInvisible(before) + stripInvisible(quote) + stripInvisible(after);
+  const cleanQuote = stripInvisible(quote);
+  if (!cleanQuote) return false;
+  const before = stripInvisible(source.slice(0, at)).slice(-48);
+  const after = stripInvisible(source.slice(at + quote.length)).slice(0, 24);
+  const neighborhood = before + cleanQuote + after;
   return scope.mode === 'real'
     ? !/(?:角色.{0,8}(?:台词|设定)|不是我的经历|假设|假如|假装|引用的|这是.{0,8}小说)/u.test(neighborhood)
     : !/(?:现实(?:里|中|生活)?|戏外|出戏|\bOOC\b)/iu.test(neighborhood);

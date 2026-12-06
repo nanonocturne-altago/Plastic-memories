@@ -304,7 +304,7 @@ window.createProjectPanel = function (panel, openDialog, revisionText) {
         result.append(node('p', undo ? '撤回后' : '恢复后', 'memory-edit-label'));
         for (const [id, name] of Object.entries(names)) {
           const s = sections.find(item => item.id === id);
-          result.append(node('p', name, 'status'), node('p', s?.stale ? '依据已失效，该段退出聊天。' : s?.text || '暂无生效内容', 'memory-result-text'));
+          result.append(node('p', s?.stale ? name + ' · 依据已失效，该段退出聊天。' : name, 'status'), node('p', s?.text || '暂无生效内容', 'memory-result-text'));
         }
         sheet(undo ? '撤销上次修改' : '恢复第 ' + target + ' 版为现行', [result],
           undo ? '确认撤回' : '恢复为现行', () => act('undo', { restoreRevision: target }, true));
@@ -322,7 +322,8 @@ window.createProjectPanel = function (panel, openDialog, revisionText) {
           version.append(node('summary', '第 ' + v.rev + ' 版 · ' + v.action + ' · ' + new Date(v.at).toLocaleString('zh-CN')));
           for (const section of v.changed) {
             const previous = p.versions[i + 1]?.sections?.find(entry => entry.id === section.id);
-            const value = section.stale ? '依据已失效，该段退出聊天。' : section.text || '已清空';
+            if (section.stale) version.append(node('p', '依据已失效，该段退出聊天。', 'status'));
+            const value = section.text || '已清空';
             const line = revisionText(value, !previous?.stale && !section.stale ? previous?.text : undefined);
             version.append(node('p', names[section.id] + (section.locked ? ' · 已锁定' : ''), 'memory-edit-label'), line,
               node('p', (section.author === 'user' ? '手动编辑' : section.author) + (section.refs.length ? ' · ' + refsLabel(section.refs) : ''), 'memory-row-meta'));

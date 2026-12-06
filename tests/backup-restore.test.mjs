@@ -78,14 +78,17 @@ test('分类 ZIP 和全量 ZIP 均可恢复，原版清单兼容，损坏 ZIP �
     assert.equal(restored.category, category);
     assert.equal(restored.pools, category === 'memory' ? 3 : 0);
     assert.equal(restored.hasDsh, category === 'dsh');
-    for (const member of members) assert((await readFile(join(restored.directory, member))).length);
+    for (const member of members) {
+      if (member === '.env') await assert.rejects(readFile(join(restored.directory, member)), { code: 'ENOENT' });
+      else assert((await readFile(join(restored.directory, member))).length);
+    }
   }
 
   const full = join(root, 'full.zip');
   await download(source, 'all', dsh, full);
   const recovered = await restoreBackup(full, parent);
   const envFile = join(recovered.directory, recovered.serviceConfig);
-  assert.equal(await readFile(join(recovered.directory, '.env'), 'utf8'), originalEnv);
+  await assert.rejects(readFile(join(recovered.directory, '.env')), { code: 'ENOENT' });
   assert.deepEqual(JSON.parse(await readFile(join(recovered.directory, dshFile), 'utf8')), dsh);
   const vars = parseEnv(await readFile(envFile, 'utf8'));
   assert.equal(vars.FISH_MEMORY_EMBED_DIM, '32');
@@ -136,4 +139,19 @@ test('对话宿主的 API Key 不进入分类和全量备份', async t => {
       assert(!Buffer.concat(chunks).includes(secret), e.fileName);
     }
   }
+});
+
+test('恢复服务配置会断开原向量库并移除自动加载的环境文件', async t => {
+  const dir = await tempDir(), envFile = join(dir, 'original.env');
+  await writeFile(envFile, 'FISH_MEMORY_TOKEN=' + token + '\nFISH_MEMORY_DATA_DIR=' + join(dir, 'data')
+    + '\nFISH_MEMORY_CONFIG_DIR=' + join(dir, 'config') + '\nFISH_MEMORY_QDRANT_URL=http://127.0.0.1:1\nFISH_MEMORY_QDRANT_KEY=fixture-key\n');
+  const source = await startMemory(t, null, {}, { envFile });
+  const zip = join(dir, 'service.zip');
+  await download(source, 'service', null, zip);
+  const restored = await restoreBackup(zip, dir);
+  const env = parseEnv(await readFile(join(restored.directory, restored.serviceConfig), 'utf8'));
+  assert.equal(env.FISH_MEMORY_QDRANT_URL, '');
+  assert.equal(env.FISH_MEMORY_QDRANT_KEY, '');
+  assert.equal(env.FISH_MEMORY_TOKEN, token);
+  await assert.rejects(readFile(join(restored.directory, '.env')), { code: 'ENOENT' });
 });

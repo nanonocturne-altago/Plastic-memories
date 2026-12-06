@@ -24,7 +24,7 @@ const genericCharacters = new Set('的一是在有和我你他她它们个了么
 export function planKeywordQuery(query, experimental) {
   if (experimental) {
     const text = query.normalize('NFKC').trim().replace(/[？?！!。]+$/u, '').trim();
-    if (/^(?:还|尚|暂)?(?:没|未)(?:有|去|来|做|好|完)?$/u.test(text)) {
+    if (text !== '未来' && /^(?:还|尚|暂)?(?:没|未)(?:有|去|来|做|好|完)?$/u.test(text)) {
       return { queryTerms: [], singleWord: '', incompleteNegation: true };
     }
     if (/^\p{Script=Han}$/u.test(text) && !genericCharacters.has(text)) {

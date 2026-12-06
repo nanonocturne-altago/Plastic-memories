@@ -146,20 +146,22 @@ function evidenceInput(body, sessionId, turnId, store, scope) {
     const evidence = body.evidence.map(entry => {
       if (!entry || !['user', 'assistant'].includes(entry.speaker)) throw new HttpError(400, '证据来源需要 user 或 assistant');
       const quote = string(entry.quote, 'quote', 2000), source = sources[entry.speaker];
-      if (!source || !source.includes(quote) || (saved && !saved[entry.speaker === 'user' ? 'user_text' : 'assistant_text'].includes(quote))) {
+      const original = saved?.[entry.speaker === 'user' ? 'user_text' : 'assistant_text'] ?? source;
+      if (!source?.includes(quote) || !original.includes(quote)) {
         throw new HttpError(400, '原句证据必须逐字出现在对应发言方的原文中');
       }
-      if (body.origin === 'dsh-extracted' && !evidenceInScope(scope, source, quote)) throw new HttpError(400, '这段引文属于假设、剧情或当前模式之外的资料');
-      return { speaker: entry.speaker, quote, status: 'verified', sourceHash: createHash('sha256').update(source).digest('hex') };
+      if (body.origin === 'dsh-extracted' && !evidenceInScope(scope, original, quote)) throw new HttpError(400, '这段引文属于假设、剧情或当前模式之外的资料');
+      return { speaker: entry.speaker, quote, status: 'verified', sourceHash: createHash('sha256').update(original).digest('hex') };
     });
     return { evidence };
   }
   const quote = string(body.evidence, 'evidence', limits.turnText);
   const source = body.sourceText === undefined ? saved?.user_text : string(body.sourceText, 'sourceText', limits.turnText);
   if (!source || !source.includes(quote)) throw new HttpError(400, '原句证据必须逐字出现在用户原文中');
-  if (saved && !saved.user_text.includes(quote)) throw new HttpError(400, '原句证据与该回合已保存的用户原文不符');
-  if (body.origin === 'dsh-extracted' && !evidenceInScope(scope, source, quote)) throw new HttpError(400, '这段引文属于假设、剧情或当前模式之外的资料');
-  return { evidence: { quote, status: 'verified', sourceHash: createHash('sha256').update(source).digest('hex') } };
+  const original = saved?.user_text ?? source;
+  if (!original.includes(quote)) throw new HttpError(400, '原句证据与该回合已保存的用户原文不符');
+  if (body.origin === 'dsh-extracted' && !evidenceInScope(scope, original, quote)) throw new HttpError(400, '这段引文属于假设、剧情或当前模式之外的资料');
+  return { evidence: { quote, status: 'verified', sourceHash: createHash('sha256').update(original).digest('hex') } };
 }
 
 function send(response, status, body) {

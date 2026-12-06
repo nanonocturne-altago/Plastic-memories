@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { unbindRemovedPool } from './console-state.mjs';
 import { erasePool, PoolRemovalError, removalInventory, storageSignature } from './pool-removal.mjs';
@@ -26,14 +27,38 @@ function livePid(pid) {
   }
 }
 
+const heldLocks = new Set();
+const instanceId = randomUUID();
+const startedAt = new Date(performance.timeOrigin).toISOString();
+const host = hostname();
+const busy = pid => new Error('数据目录正被另一记忆服务实例占用（PID ' + pid + '），请先停止旧实例。');
+
 async function lockDataDirectory(directory) {
   await mkdir(directory, { recursive: true });
-  const file = join(directory, '.memory-service.lock');
-  const owner = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() });
+  const file = join(await realpath(directory), '.memory-service.lock');
+  if (heldLocks.has(file)) throw busy(process.pid);
+  heldLocks.add(file); // Reserve before awaiting I/O so parallel opens cannot reclaim our lock.
+  try {
+    const release = await acquireLock(directory, file);
+    return async () => {
+      try { await release(); } finally { heldLocks.delete(file); }
+    };
+  } catch (error) {
+    heldLocks.delete(file);
+    throw error;
+  }
+}
+
+async function acquireLock(directory, file) {
+  const owner = JSON.stringify({ pid: process.pid, instanceId, host, startedAt });
   const exclusive = { flag: 'wx', mode: 0o600 };
-  const busy = pid => new Error('数据目录正被另一记忆服务实例占用（PID ' + pid + '），请先停止旧实例。');
-  async function readOwner() {
-    try { return JSON.parse(await readFile(file, 'utf8')); }
+  function active(record) {
+    if (record?.pid !== process.pid) return livePid(record?.pid);
+    // Another container sharing the volume may also be running under our numeric PID.
+    return record.instanceId === instanceId || record.startedAt === startedAt || Boolean(record.host && record.host !== host);
+  }
+  async function readOwner(path = file) {
+    try { return JSON.parse(await readFile(path, 'utf8')); }
     catch (error) {
       if (error.code === 'ENOENT') return undefined;
       if (error instanceof SyntaxError) return null;
@@ -44,21 +69,22 @@ async function lockDataDirectory(directory) {
   // partially written lock, or remove a new owner's file after a stale read.
   const claim = '.memory-service.claim-' + process.pid + '-' + randomUUID();
   const marker = join(directory, claim);
-  await writeFile(marker, '', exclusive);
+  await writeFile(marker, owner, exclusive);
   try {
     try { await writeFile(file, owner, exclusive); }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const previous = await readOwner();
-      if (livePid(previous?.pid)) throw busy(previous.pid);
+      if (active(previous)) throw busy(previous.pid);
       for (const name of await readdir(directory)) {
         const match = /^\.memory-service\.claim-(\d+)-[\da-f-]{36}$/.exec(name);
         if (!match || name === claim) continue;
-        if (livePid(Number(match[1]))) throw busy(match[1]);
-        await rm(join(directory, name), { force: true });
+        const peer = join(directory, name), pid = Number(match[1]);
+        if (pid === process.pid ? active(await readOwner(peer)) : livePid(pid)) throw busy(pid);
+        await rm(peer, { force: true });
       }
       const current = await readOwner();
-      if (livePid(current?.pid)) throw busy(current.pid);
+      if (active(current)) throw busy(current.pid);
       if (current !== undefined) await rm(file, { force: true });
       try { await writeFile(file, owner, exclusive); }
       catch (retry) {

@@ -10,7 +10,8 @@ const versions = ['2025-03-26', '2024-11-05'];
 let protocol;
 const env = process.env;
 const token = env.FISH_MEMORY_TOKEN;
-const writeEnabled = env.FISH_MEMORY_ALLOW_WRITE !== '0';
+const writeEnabled = !/^(?:0|false|no|off)$/i.test((env.FISH_MEMORY_ALLOW_WRITE ?? '').trim());
+const lockedPool = env.FISH_MEMORY_LOCK_POOL === '1' && env.FISH_MEMORY_POOL;
 const historyEnabled = env.FISH_MEMORY_ALLOW_HISTORY_READ === '1';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -159,6 +160,7 @@ async function readPage(request, { action, title }) {
 }
 
 async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
+  if (lockedPool && pool !== lockedPool) throw new ToolError('当前 MCP 配置已锁定默认记忆池。');
   try {
     scope = normalizeScope(scope);
     if (args.metadata) memoryMetadata(args.kind, args.metadata);
@@ -169,9 +171,9 @@ async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
   const request = client(pool, scope);
   switch (name) {
     case 'memory_status': {
-      const [status, registry] = await Promise.all([request('/v1/status'), request('/v1/pools')]);
-      return { ok: true, pool: status.companion, scope, primaryPool: registry.primaryPool,
-        pools: registry.pools.map(({ name }) => name), version: status.program.version, buildId: status.program.buildId,
+      const [status, registry] = await Promise.all([request('/v1/status'), lockedPool ? null : request('/v1/pools')]);
+      return { ok: true, pool: status.companion, scope, primaryPool: lockedPool || registry.primaryPool,
+        pools: lockedPool ? [lockedPool] : registry.pools.map(({ name }) => name), version: status.program.version, buildId: status.program.buildId,
         startedAt: status.startedAt, vectorState: status.vector.state, schemaVersion: status.schemaVersion };
     }
     case 'memory_recall':

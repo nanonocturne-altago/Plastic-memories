@@ -319,3 +319,21 @@ test('宿主共享凭据仅可向所选服务商官方端点判别，缺失时�
     assert.equal((await rerank('问题', [{ text: '样本' }], cfg)).attempted, false);
   }
 });
+
+test('旧事实的原句投影与来源标签共用本轮 800 字预算', async t => {
+  const store = openStore(':memory:'); t.after(() => store.close());
+  for (const [i, name] of ['春雨', '夏风', '秋叶', '冬雪'].entries()) {
+    const text = '我们一起给纸鸢取名叫做' + name;
+    store.remember({ key: 'kite.' + i, requestId: 'kite.' + i, text, kind: 'fact', importance: 0.7,
+      sessionId: 'kite', turnId: String(i), evidence: [{ speaker: 'user', status: 'verified',
+        quote: text + '，图案选用' + '竹叶'.repeat(190) + '。' }] });
+  }
+  const result = await buildContext('纸鸢取名', { identityPath: join(await tempDir(), 'identity.md') },
+    store, { search: async () => [] });
+  assert.ok(result.memories.length >= 2);
+  assert.ok(result.memories.every(row => row.sourceProjection === 'verified_user_evidence'));
+  assert.ok(result.memories.some(row => row.text.endsWith('…')));
+  assert.ok(result.memories.reduce((n, row) => n + Array.from(row.text).length, 0) <= 800);
+  const section = result.context.split('【相关记忆】\n')[1].split('\n\n')[0];
+  assert.ok(Array.from(section).length <= 800);
+});

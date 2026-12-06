@@ -21,16 +21,29 @@ const token = 'test-only-multiple-memory-pools-26';
 test('数据目录独占，在原实例关闭、死进程或损坏锁后可重新打开', async () => {
   const root = await tempDir(), file = join(root, '.memory-service.lock');
   const config = loadConfig({ FISH_MEMORY_TOKEN: token, FISH_MEMORY_DATA_DIR: root });
-  const first = await openMemoryPools(config);
+  const foreign = JSON.stringify({ pid: process.pid, instanceId: 'peer', host: 'other-' + process.pid + '.invalid' });
+  await writeFile(file, foreign);
+  await assert.rejects(openMemoryPools(config), /另一记忆服务实例占用/);
+  assert.equal(await readFile(file, 'utf8'), foreign);
+  const previous = JSON.stringify({ pid: process.pid, instanceId: 'previous-run', startedAt: '2000-01-01T00:00:00Z' });
+  await writeFile(file, previous);
+  await writeFile(join(root, '.memory-service.claim-' + process.pid + '-00000000-0000-0000-0000-000000000001'), previous);
+  const attempts = await Promise.allSettled([openMemoryPools(config), openMemoryPools(config)]);
+  const [winner] = attempts.filter(result => result.status === 'fulfilled');
+  const [loser] = attempts.filter(result => result.status === 'rejected');
+  assert.match(loser.reason.message, /另一记忆服务实例占用/);
+  const first = winner.value;
   try {
-    assert.equal(JSON.parse(await readFile(file, 'utf8')).pid, process.pid);
+    const owner = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(owner.pid, process.pid);
+    assert.match(owner.instanceId, /^[0-9a-f-]{36}$/);
     if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
     await assert.rejects(openMemoryPools(config), /另一记忆服务实例占用/);
   } finally { await first.close(); }
   await assert.rejects(stat(file), { code: 'ENOENT' });
   const exited = spawn(process.execPath, ['-e', '']);
   await once(exited, 'close');
-  for (const stale of [JSON.stringify({ pid: exited.pid }), '{']) {
+  for (const stale of [JSON.stringify({ pid: exited.pid }), JSON.stringify({ pid: process.pid }), '{']) {
     await writeFile(file, stale);
     const next = await openMemoryPools(config);
     try {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { access, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { test } from 'node:test';
@@ -25,7 +26,13 @@ test('删除原默认池、次池及待建池；核对会话、防止过期确�
   await memory.call('/v1/turns',{sessionId:'offline',turnId:'t1',user:'原文',assistant:'回应'},poolHeaders('fish'));
   const otherFile = join(dir, 'preserve.md');
   await writeFile(otherFile, 'foreign');
-  await symlink(otherFile, join(data,'archive','link.md'));
+  await t.test('归档目录支持文件软链接时放入外部目标', async t => {
+    try { await symlink(otherFile, join(data,'archive','link.md')); }
+    catch (error) {
+      if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+      t.skip('当前 Windows 用户没有创建文件软链接的权限');
+    }
+  });
   const originalId = (await memory.call('/v1/pools')).body.pools.find(p=>p.name==='fish').storeId;
   const first = await preview(memory,'fish');
   assert.equal(first.status,200,JSON.stringify(first.body));
@@ -107,4 +114,42 @@ test('中断的向量清理封锁旧池，重启后完成，同名旧确认无�
   await absent(join(data,'pools/test/fish-memory.sqlite'));
   assert.equal((await restarted.call('/v1/pools',{name:'test',recreate:true})).status,200);
   assert.equal((await remove(restarted,'test',plan.body.ticket)).status,409);
+});
+
+test('只读配置目录下仍能完成删池、重启及备份', async t => {
+  const dir = await tempDir(), config = join(dir, 'config'), data = join(dir, 'data');
+  await mkdir(config);
+  const state = { version: 1, revision: 0, pools: ['fish', 'other'], activePool: 'other', sessions: [] };
+  const preferences = join(config, 'console-state.json');
+  await writeFile(preferences, JSON.stringify(state));
+  // Model a read-only mount at the exact write boundary, including on Windows and as root.
+  const preload = join(dir, 'readonly.mjs');
+  await writeFile(preload, [
+    "import fs from 'node:fs/promises';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    "import { join } from 'node:path';",
+    "const mkdir = fs.mkdir;",
+    "fs.mkdir = (path, ...args) => {",
+    "  if (path === join(process.env.FISH_MEMORY_CONFIG_DIR, '.console-state.lock'))",
+    "    throw Object.assign(new Error('read-only mount'), { code: 'EROFS' });",
+    "  return mkdir(path, ...args);",
+    "};",
+    "syncBuiltinESMExports();",
+  ].join('\n'));
+  const env = { FISH_MEMORY_POOLS: 'other', FISH_MEMORY_CONFIG_DIR: config, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href };
+  const memory = await startMemory(t, data, env);
+  const plan = await preview(memory, 'other');
+  assert.equal(plan.status, 200);
+  assert.equal((await remove(memory, 'other', plan.body.ticket)).status, 200);
+  assert.deepEqual(JSON.parse(await readFile(preferences)), state);
+  await absent(join(data, 'pools/other/fish-memory.sqlite'));
+  await memory.stop();
+  const reopened = await startMemory(t, data, env);
+  const { body } = await reopened.call('/v1/pools');
+  assert.deepEqual(body.removed, ['other']);
+  assert.equal(body.pendingRemoval, undefined);
+  const res = await fetch(reopened.base + '/v1/backup', { method: 'POST',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: '{"category":"memory"}' });
+  assert.equal(res.status, 200);
+  assert.ok((await res.arrayBuffer()).byteLength);
 });

@@ -163,6 +163,8 @@ async function recoverService(staging, destination, manifest, dsh) {
   }
   const restoredEnv = {
     ...environment,
+    FISH_MEMORY_QDRANT_URL: '',
+    FISH_MEMORY_QDRANT_KEY: '',
     FISH_MEMORY_DATA_DIR: localPath(destination, 'data'),
     FISH_MEMORY_CONFIG_DIR: localPath(destination, configuration),
     FISH_MEMORY_ARCHIVE_DIR: localPath(destination, manifest.archive),
@@ -185,6 +187,8 @@ export async function restoreBackup(file, parent, { signal = new AbortController
   const staging = await mkdtemp(join(root, '.fish-restore-'));
   try {
     const { manifest, category, members } = await unpackBackup(file, staging, signal);
+    // Keep the archived startup configuration in the ZIP only. Compose auto-loads .env.
+    await rm(join(staging, '.env'), { force: true });
     const pools = category === 'all' || category === 'memory' ? await checkPools(staging, manifest, members, signal) : 0;
     const dsh = members.has(dshPath) ? JSON.parse(await readFile(localPath(staging, dshPath), 'utf8')) : null;
     if ((members.has(dshPath) || category === 'dsh') && (!Array.isArray(dsh?.sessionIds)

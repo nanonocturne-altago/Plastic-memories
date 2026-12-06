@@ -41,6 +41,9 @@ test('单字实验只查当前范围有效事实，排除复合词、歧义和�
     assert.equal(result.status, 200);
     return result.body.memories.map(row => row.key);
   }
+  await put('future', '未来计划是去京都旅行。');
+  for (const query of ['未来', '未来？']) assert.deepEqual(await find(query), ['future']);
+  for (const query of ['还没', '没去']) assert.deepEqual(await find(query), []);
   await put('garden', '我在花园里种了向日葵。');
   await put('first', '猫打翻了茶杯。');
   await put('other-pool', '猫藏在客厅。', other);

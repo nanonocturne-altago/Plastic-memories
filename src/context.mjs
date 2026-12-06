@@ -16,7 +16,13 @@ const count = text => Array.from(text).length;
 const safeReminderText = text => String(text).replace(/<\/system-reminder\s*>/gi, tag => '<\\' + tag.slice(1));
 const isOpenThread = row => row.kind === 'open_thread' && row.metadata?.status !== 'completed';
 
-function selectRows(rows, charLimit, itemLimit, diagnostics, reason = 'selected') {
+function rowLabel(row) {
+  const status = row.metadata?.status === 'proposed' ? '【待确认提议】' : row.metadata?.status === 'completed' ? '【已完成】' : '';
+  const role = row.metadata?.relation === 'character.setting' ? '【用户写入的角色设定】' : '';
+  return status + role + sourceLabel(row) + manualRevisionLabel(row);
+}
+
+function selectRows(rows, charLimit, itemLimit, diagnostics, attachEvidence, reason = 'selected') {
   const selected = [], accepted = [];
   let remaining = charLimit;
   for (const row of rows) {
@@ -24,12 +30,18 @@ function selectRows(rows, charLimit, itemLimit, diagnostics, reason = 'selected'
     if (selected.length >= itemLimit) { entry.reason = 'item_limit'; continue; }
     if (remaining <= 16) { entry.reason = 'char_budget'; continue; }
     if (accepted.some(other => similarMemory(row, other))) { entry.reason = 'duplicate'; continue; }
-    const text = row.text.replace(/\s+/g, ' ').trim(), allowance = remaining - 14;
-    const shortened = count(text) > allowance ? `${clip(text, allowance - 1)}…` : text;
-    selected.push({ key: row.key, kind: row.kind, date: localDate(row.event_at), text: shortened,
-      origin: row.origin, revision: row.revision, scope: row.scope, metadata: row.metadata });
+    const result = { key: row.key, kind: row.kind, date: localDate(row.event_at), text: row.text,
+      origin: row.origin, revision: row.revision, scope: row.scope, metadata: row.metadata };
+    attachEvidence(result);
+    const overhead = 14 + count(rowLabel(result)); // Date, list marker, newline and attribution.
+    const allowance = remaining - overhead;
+    if (allowance < 1) { entry.reason = 'char_budget'; continue; }
+    const text = result.text.replace(/\s+/g, ' ').trim();
+    const shortened = count(text) > allowance ? clip(text, allowance - 1) + '…' : text;
+    result.text = shortened;
+    selected.push(result);
     accepted.push(row);
-    remaining -= count(shortened) + 14;
+    remaining -= count(shortened) + overhead;
     Object.assign(entry, { reason, selected: true, truncated: shortened !== text });
   }
   return selected;
@@ -211,10 +223,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
       }
     }
   }
-  const threads = current.filter(isOpenThread);
-  const openThreads = selectRows(threads, limits.openChars, limits.openCount, diagnostics, 'open_thread');
-  const memories = selectRows(current.filter(row => !isOpenThread(row)), limits.recallChars, limits.recallCount, diagnostics);
-  for (const selected of [...memories, ...openThreads]) {
+  function attachEvidence(selected) {
     const action = store.revisionAction(selected.key, selected.revision, scope);
     if (action?.startsWith('manual_')) selected.manualAction = action;
     selected.evidence = decisionRows.get(selected.key)?.evidence ?? store.evidence({ key: selected.key, revision: selected.revision, scope });
@@ -232,6 +241,8 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
       }
     }
   }
+  const openThreads = selectRows(current.filter(isOpenThread), limits.openChars, limits.openCount, diagnostics, attachEvidence, 'open_thread');
+  const memories = selectRows(current.filter(row => !isOpenThread(row)), limits.recallChars, limits.recallCount, diagnostics, attachEvidence);
   const decisionCheck = decisionTarget && await checkCurrentDecision(decisionTarget, [...memories, ...openThreads], diagnostics, store, scope, config, index, allowSemantic);
   if (decisionCheck?.retry) return recallContext(query, config, store, index, { reportRerank, scope, archiveHistory,
     allowHistoryEvidence: true, refreshArchive, decisionOnlyFor, allowSemantic: false, persistTrace });
@@ -297,9 +308,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   if (timelineGuidance) lines.push(timelineGuidance);
   let evidenceBudget = limits.evidenceChars;
   const display = row => {
-    const label = row.metadata?.status === 'proposed' ? '【待确认提议】' : row.metadata?.status === 'completed' ? '【已完成】' : '';
-    const roleSetting = row.metadata?.relation === 'character.setting' ? '【用户写入的角色设定】' : '';
-    const text = `${label}${roleSetting}${sourceLabel(row)}${manualRevisionLabel(row)}${safeReminderText(row.text)}`;
+    const text = rowLabel(row) + safeReminderText(row.text);
     if (scope.mode !== 'roleplay' && !['event', 'open_thread', 'relationship'].includes(row.kind)) return text;
     const excerpts = [];
     for (const [speaker, who] of [['user', '用户'], ['assistant', '搭子']]) {

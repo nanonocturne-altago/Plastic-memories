@@ -239,3 +239,22 @@ test('本机服务的重定向不会被跟随，回显令牌的响应被隐藏',
   }
   assert.deepEqual((await mcp.request('ping')).result, {});
 });
+
+test('只读开关接受常见布尔拼写，锁池覆盖读写和状态枚举', async t => {
+  const service = await startMemory(t, await tempDir(), { FISH_MEMORY_POOLS: 'other' });
+  for (const flag of [' False ', 'nO', ' oFF ']) {
+    const readonly = pipe(t, service.base, { FISH_MEMORY_ALLOW_WRITE: flag });
+    assert.deepEqual((await readonly.request('tools/list')).result.tools.map(x => x.name), baseNames.slice(0, 5));
+    assert.match(await readonly.denied('memory_remember'), /禁用/);
+  }
+  const locked = pipe(t, service.base, { FISH_MEMORY_POOL: 'other', FISH_MEMORY_LOCK_POOL: '1' });
+  const status = await locked.ok('memory_status');
+  assert.equal(status.pool, 'other'); assert.deepEqual(status.pools, ['other']);
+  assert(!JSON.stringify(status).includes('"fish"'));
+  await locked.ok('memory_list', { pool: 'other' });
+  for (const [name, args] of [['memory_list', {}], ['memory_remember', { key: 'fact.sample', text: '样例', kind: 'fact' }]]) {
+    assert.match(await locked.denied(name, { pool: 'fish', ...args }), /锁定/);
+  }
+  const unlocked = pipe(t, service.base, { FISH_MEMORY_LOCK_POOL: '1' });
+  assert.equal((await unlocked.ok('memory_status', { pool: 'other' })).pool, 'other');
+});

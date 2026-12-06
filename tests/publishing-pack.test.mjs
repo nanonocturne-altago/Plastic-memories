@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { parseEnv } from 'node:util';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { projectProperty, reviewNamedClaim } from '../dsh/memory-contract.mjs';
@@ -87,4 +89,17 @@ test('关闭后按普通键召回，重新启用时沿用已遗忘事实的旧�
     assert.equal(reopened.detail('forgotten').current.deleted, true);
     assert.equal(write(reopened, 'new-print', '《白塔》的首印册数改为六册。', { origin: 'dsh-extracted' }).key, 'three');
   } finally { reopened.close(); }
+});
+
+test('示例环境的出版开关、超时及重排协议与服务和 Compose 默认值一致', async () => {
+  const sample = parseEnv(await readFile(new URL('../.env.example', import.meta.url), 'utf8'));
+  const compose = await readFile(new URL('../compose.yaml', import.meta.url), 'utf8');
+  const defaults = loadConfig({ FISH_MEMORY_TOKEN: token });
+  for (const [name, value] of Object.entries({ PUBLISHING_COMPAT: Number(defaults.publishingCompat),
+    VECTOR_TIMEOUT_MS: defaults.vectorTimeout, RERANK_TIMEOUT_MS: defaults.rerankTimeout,
+    RERANK_PROTOCOL: defaults.rerankProtocol, RERANK_MODEL: defaults.rerankModel || '' })) {
+    const key = 'FISH_MEMORY_' + name;
+    assert.equal(sample[key], String(value), key);
+    assert(compose.includes(key + ': $' + '{' + key + ':-' + value + '}'), key);
+  }
 });

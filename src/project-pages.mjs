@@ -96,7 +96,7 @@ export function openProjectPages(db, transaction, pack) {
   function inspect(sections, scope, title, active = availableFacts(scope, title)) {
     return sections.map((s) => {
       const stale = s.refs.some((ref) => !valid(ref, scope, title, active));
-      return { ...s, ...(stale ? { text: '', stale: true } : {}) };
+      return { ...s, ...(stale ? { stale: true } : {}) };
     });
   }
   function versionCheck(r, input) {
@@ -324,7 +324,7 @@ export function openProjectPages(db, transaction, pack) {
           route: route.id,
           author: route.label,
           sources: src,
-          sections: sections.map(({ id, text }) => ({ id, text })),
+          sections: sections.map(({ id, text, stale }) => ({ id, text: stale ? '' : text })),
           started: Date.now(),
         };
         db.prepare('UPDATE project_pages SET job=?,error=NULL WHERE scope=? AND title=?').run(

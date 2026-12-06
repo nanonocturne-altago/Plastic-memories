@@ -25,6 +25,11 @@ test('证据规则规范化语境，原句定位仍须逐字匹配', () => {
   assert.equal(evidenceInScope(real, '我喜欢Ａ色', '我喜欢A色'), false);
   assert.equal(evidenceInScope(real, '我喜欢Ａ色', '我喜欢Ａ色'), true);
 
+  for (const padding of ['\u200b', '\u034f', '\u0301', '\ufe0f']) {
+    assert.equal(evidenceInScope(real, '假如' + padding.repeat(60) + line, line), false);
+    assert.equal(evidenceInScope(story, line + padding.repeat(60) + '戏外', line), false);
+  }
+
   const status = text => groundedMetadata('open_thread', {}, [quote('user', text)], real).status;
   assert.equal(status('假\u200b如已经完成'), 'confirmed');
   assert.equal(status('已经完\u200b成'), 'completed');
@@ -272,4 +277,28 @@ test('只存在旧原文的署名需要读取授权，忽略其他作品及当�
       assert.doesNotMatch(JSON.stringify(result.decisionAnswer), /松子|卷萤/);
     }
   } finally { store.close(); }
+});
+
+test('存档回合提供双方证据的校验语境，合法引文保持逐字一致', async t => {
+  const { call } = await startMemory(t, await tempDir());
+  const line = '我喜欢雨声', user = '假如' + line, assistant = '假设' + line;
+  assert.equal((await call('/v1/turns', { sessionId: 'author', turnId: 'saved', user, assistant })).status, 200);
+  for (const speaker of ['user', 'assistant']) {
+    const input = auto('rain', line, [quote(speaker, line)], 'saved');
+    assert.equal((await call('/v1/remember', { ...input, sources: { [speaker]: line } })).status, 400);
+  }
+  const legacy = auto('rain', line, line, 'saved');
+  assert.equal((await call('/v1/remember', { ...legacy, sourceText: line })).status, 400);
+  const full = '周末散步时，' + line + '。';
+  await call('/v1/turns', { sessionId: 'author', turnId: 'ordinary', user: full, assistant: '收到' });
+  for (const [key, proof] of [['array', { evidence: [quote('user', line)], sources: { user: line } }],
+    ['single', { evidence: line, sourceText: line }]]) {
+    const row = { key, requestId: key, text: line, sessionId: 'author', turnId: 'ordinary', ...proof };
+    assert.equal((await call('/v1/remember', row)).status, 200);
+    const replay = key === 'array' ? { sources: { user: full } } : { sourceText: full };
+    assert.equal((await call('/v1/remember', { ...row, ...replay })).status, 200);
+    const detail = (await call('/v1/memory?key=' + key)).body;
+    const evidence = detail.versions[0].evidence[0];
+    assert.equal(evidence.quote, line);
+  }
 });

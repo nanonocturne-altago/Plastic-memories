@@ -209,6 +209,10 @@ test('刊物页确认前后、逐段审核、版本与锁、过期引用、离�
   assert(!(await read()).some((s) => s.id === 'overview'));
   p = await allowed('view');
   assert(p.sections[0].stale);
+  assert.equal(p.sections[0].text, '锁定段落');
+  assert(p.versions.some(v => v.changed.some(s => s.stale && s.text === '锁定段落')));
+  assert(p.versions.some(v => v.sections.some(s => s.stale && s.text === '锁定段落')));
+  assert(p.draft.sections.some(s => s.stale && s.text.includes('拟改标志雨桥')));
   gate = {};
   gate.promise = new Promise((resolve) => (gate.release = resolve));
   await update('generate', { route });

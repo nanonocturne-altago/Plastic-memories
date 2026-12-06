@@ -110,5 +110,10 @@ export async function unbindRemovedPool(config, name, primary) {
   if (!state.pools.includes(primary)) state.pools.unshift(primary);
   state.sessions = state.sessions.filter(s => s.pool !== name);
   if (state.activePool === name) state.activePool = primary;
-  await saveConsoleState(state, dirname(config), config);
+  try { await saveConsoleState(state, dirname(config), config); }
+  catch (error) {
+    if (error.code !== 'EROFS' && error.code !== 'EACCES') throw error;
+    // The writable host console reconciles bindings from the registry's removed list.
+    console.warn('[fish-memory] 控制台配置只读，请在宿主控制台同步已删除的记忆池。');
+  }
 }

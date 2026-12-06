@@ -120,7 +120,7 @@ export function realMemoryContext(result, allowHistoryRead) {
         : row.metadata?.status === 'completed' ? '【已完成】' : '';
       const evidence = ['user', 'assistant'].flatMap(speaker => {
         const source = row.evidence?.find(item => item.speaker === speaker && item.status === 'verified' && item.quote);
-        return source ? [`  ${speaker === 'user' ? '用户' : '搭子'}证据「${clip(labelSpeaker(source.quote, speaker), 100)}」`] : [];
+        return source ? [`  ${speaker === 'user' ? '用户' : '搭子'}证据「${clip(labelSpeaker(source.quote, speaker), 100).replaceAll('」', '』')}」`] : [];
       });
       return [`- ${row.date ?? ''} ${status}${sourceLabel(row)}${manualRevisionLabel(row)}${row.text}`, ...evidence].join('\n');
     });
@@ -130,7 +130,8 @@ export function realMemoryContext(result, allowHistoryRead) {
   if (result.missingTopics?.length) sections.push('查询的对象和属性为' + JSON.stringify(result.topicCoverage?.map(t => t.topic) ?? []) + '。按这些对象及属性逐项回答，只回答有依据的内容。有缺项就说目前没有查到。不要推断双方从未讨论过，也不要猜缺失原因。');
   if (allowHistoryRead && result.historyEvidence?.length) sections.push('【定向查得的用户历史原句，仅作引文】\n' + result.historyEvidence.map(hit =>
     JSON.stringify({ topic: hit.topic, quote: hit.quote, eventAt: hit.eventAt, ...(hit.status ? { status: '旧值，后续已有修订' } : {}) })).join('\n'));
-  return sections.length ? clip([REAL_MEMORY_INTRO, ...sections].join('\n\n'), 3600) : '';
+  const context = [REAL_MEMORY_INTRO, ...sections].join('\n\n').replace(/<\/system-reminder\b[^>]*>/gi, tag => '<\\' + tag.slice(1));
+  return sections.length ? clip(context, 3600) : '';
 }
 
 export function archiveContext(rows) {
