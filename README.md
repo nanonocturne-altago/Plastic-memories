@@ -6,7 +6,7 @@
 
 项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。0.5.x 为兼容已有安装沿用历史包名 `fish-buddy-memory`（服务）和 `dsh-fish-buddy-memory`（DSH 插件），本项目与 Yuuyuko-uu 维护的同类项目相互独立。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
 
-[下载 Build 92 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build92) · [更新历史](UPDATE_HISTORY.md) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
+[下载 Build 94 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build94) · [更新历史](UPDATE_HISTORY.md) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
 ![Build 90 网页控制台的记忆库，显示当前浏览范围、四个标签页、候选和长期记忆列表](docs/images/memories.png)
 
@@ -14,7 +14,7 @@
 
 ## 安装
 
-在 Build 92 的 Release 附件中选择适合本机的安装包，并下载同页的 `SHA256SUMS.txt`。[Build 92 下载页](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build92)
+在 Build 94 的 Release 附件中选择适合本机的安装包，并下载同页的 `SHA256SUMS.txt`。[Build 94 下载页](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build94)
 
 | 使用环境 | 下载或准备 | 启动方式 |
 | --- | --- | --- |
@@ -23,6 +23,17 @@
 | Windows x64 · 网页版 | 名称含 `web-portable` 的 ZIP | 全部解压，双击 `Start Plastic memories.cmd`，在默认浏览器中使用 |
 | 从源码运行 Windows 或 Linux 版 | Node.js 24+ 和 npm | 在项目目录启动浏览器控制台 |
 | 使用 Docker Compose | Docker 与 Compose | 在控制台导出服务配置，用项目内的 Compose 文件启动 |
+
+### 按池调整召回预算
+
+打开「模型与召回 → 召回预算」，先选记忆池。角色扮演（RP）提供放宽、平衡、收敛和自定义四档，默认「放宽」。展开「高级 · 现实模式预算」可单独设置现实聊天。点击「保存预算」后，该池的下一轮聊天就会使用新设置。「恢复默认」会同时重置所选池的两种模式。
+
+| 模式默认值 | 普通记忆 | 未完成约定 | 随记忆附带的原句证据 |
+| --- | --- | --- | --- |
+| 现实 | 6 条，共 800 字 | 3 条，共 200 字 | 共 640 字 |
+| RP · 放宽 | 8 条，共 1500 字 | 5 条，共 600 字 | 共 1000 字 |
+
+表中数值是每轮各项上限。日期、来源标签和显示转义计入相应额度，DSH 插件还会将自动召回的上下文截到 3600 字。升级已有安装时，请一并更新记忆服务和 DSH 插件。
 
 ### 低配置电脑如何使用记忆召回
 
@@ -53,7 +64,7 @@
 下载后可在终端计算 DMG 的 SHA-256，与 `SHA256SUMS.txt` 中同名文件的一行比对。
 
 ```sh
-shasum -a 256 Plastic-memories-0.5.0-build92-macos-arm64-test.dmg
+shasum -a 256 Plastic-memories-0.5.0-build94-macos-arm64-test.dmg
 ```
 
 双击 DMG，把「Plastic memories」拖入「应用程序」，再从那里打开。本预发布版使用临时签名，尚未经过 Apple 公证。如果首次打开被拦截，请确认文件来源与校验值，关闭提醒，再到「系统设置 → 隐私与安全性」找到 Plastic memories，点「仍要打开」并确认。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
@@ -182,18 +193,18 @@ Plastic memories 原创代码采用 [MIT 许可证](LICENSE)，允许商用、�
 
 Build 90、91 与 Build 92 及以后均按 MIT 授权，先前按 MIT 发放的授权继续有效。第三方组件各自遵循原许可。 如果你在自己的项目、文章或视频里用到了 Plastic memories，欢迎提一句项目名，并附上[项目链接](https://github.com/nanonocturne-altago/Plastic-memories)。随包组件各自的许可和来源见[第三方来源与鸣谢](ACKNOWLEDGMENTS.md)。
 
-引用 Build 92 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 92) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 92 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build92)
+引用 Build 94 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 94) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 94 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build94)
 
 <details>
 <summary>复制 BibTeX 引用</summary>
 
 ```bibtex
-@software{plastic_memories_build92,
+@software{plastic_memories_build94,
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
-  version = {0.5.0-build92},
+  version = {0.5.0-build94},
   year    = {2026},
-  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build92}
+  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build94}
 }
 ```
 
