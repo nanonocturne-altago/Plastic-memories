@@ -146,6 +146,7 @@ export function loadConfig(env = process.env) {
     identityPath: resolve(dataDir, identityPath),
     host: env.FISH_MEMORY_HOST || '127.0.0.1',
     qdrantKey: env.FISH_MEMORY_QDRANT_KEY || '',
+    qdrantBm25: env.FISH_MEMORY_QDRANT_BM25 !== '0',
     embedKey: env.FISH_MEMORY_EMBED_KEY || '',
     pageUrl: url('FISH_MEMORY_PAGE_MODEL_URL',env.FISH_MEMORY_PAGE_MODEL_URL),
     pageModel: env.FISH_MEMORY_PAGE_MODEL?.trim(), pageKey: env.FISH_MEMORY_PAGE_MODEL_KEY || '',

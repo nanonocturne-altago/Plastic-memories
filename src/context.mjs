@@ -93,9 +93,9 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const [identity, vectorSearch] = await Promise.all([
     identityPath ? readFile(identityPath, 'utf8').catch(err => { if (err.code === 'ENOENT') return ''; throw err; }) : '',
     includeArchive ? index.searchWithArchive(query, scope, searchOptions)
-      : queryTerms.length ? index.search(query, scope, searchOptions) : null,
+      : queryTerms.length ? (index.searchChannels ?? index.search).call(index, query, scope, searchOptions) : null,
   ]);
-  const vectorResults = includeArchive ? vectorSearch.warm : vectorSearch;
+  const vectorResults = Array.isArray(vectorSearch) ? vectorSearch : vectorSearch?.warm ?? null;
   // A tool-generated follow-up may use different words. Match only the user's question.
   const original = decisionOnlyFor ?? query;
   const shortOriginal = config.queryLexicon && planKeywordQuery(original, true);
@@ -108,7 +108,8 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   function keywordSignals(limit, points, exactWord) {
     const lexical = exactWord ? store.uniqueWord(exactWord, scope) : store.keywords(queryTerms, scope, limit);
     const expanded = addedTerms.length ? store.keywords([...new Set(addedTerms.flatMap(terms))], scope, limit) : [];
-    return candidateSignals(query, lexical, points, store, scope, config, exactWord, addedTerms, expanded);
+    return candidateSignals(query, lexical, points, store, scope, config, exactWord, addedTerms, expanded,
+      vectorSearch?.warmBm25?.slice(0, limit), original);
   }
   const { candidates, staleVectorCount } = keywordSignals(profile.limit, vectorResults, singleWord);
   // Recheck traceable agent writes from older adapters as well. Manual console
@@ -304,7 +305,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     : '用户询问当前决定。只回答所问属性现行的值或待定状态，无需复述此前选过的值。') : '';
   // Directed lookup above can still supply another requested attribute.
   // An unscoped whole-query archive hit must not reintroduce a superseded value.
-  const historical = includeArchive && !newer && !decisions.size ? (await archiveHistory.recallArchive(query, vectorSearch.archive))
+  const historical = includeArchive && !newer && !decisions.size ? (await archiveHistory.recallArchive(query, vectorSearch.archive, vectorSearch.archiveBm25))
     .filter(hit=>compatibleTitle(query,hit.excerpt) && !otherObject(query, pack)) : [];
   const allTopicsMissing = directedLookup && !selectedKeys.size && topics.length === missingTopics.length
     && !historyEvidence.length && !historical.length;
@@ -352,7 +353,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   if (missingTopics.length) lines.push('部分所问事项缺少直接的长期记忆依据。能确认的逐项回答，缺项说明目前没有查到。不要推断双方从未讨论过，也不要猜缺失原因。');
   if (historyEvidence.length) lines.push('【定向查得的用户历史原句，仅作引文】\n' + historyEvidence.map(hit =>
     safeReminderText(JSON.stringify({ topic: hit.topic, quote: hit.quote, date: localDate(hit.eventAt), ...(hit.status ? { status: '旧值，后续已有修订' } : {}) }))).join('\n'));
-  const mode = queryTerms.length || singleWord ? (vectorResults ? 'hybrid' : 'keyword') : 'hot';
+  const mode = queryTerms.length || singleWord ? (vectorResults || candidates.some(entry => entry.bm25Rank >= 0) ? 'hybrid' : 'keyword') : 'hot';
   const diagnosticsTrace = { query, scope, mode, strategy, reranked: reranked.reranked, rerankDiagnostic: reranked.diagnostic, decisionProtocol: config.rerankProtocol ?? 'rerank',
     vectorMinScore: vectorMin, vectorCandidateMinScore: profile.minScore, rerankMinScore: rerankMin, staleVectorCount,
     ...(expansion ? { lexicon: expansion } : {}),

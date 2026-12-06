@@ -47,7 +47,7 @@ export async function queryLexiconAction(body, config, store, index, scope) {
   // The console has no chat-session grant to open raw history. Vector input is identical.
   let vectorRead;
   const reader = { search(query, scope, options) {
-    return vectorRead ??= index.search(query, scope, { ...options, readOnly: true });
+    return vectorRead ??= (index.searchChannels ?? index.search).call(index, query, scope, { ...options, readOnly: true });
   } };
   const compare = pack => previewContext(body.query, { ...config, queryLexicon: pack }, store, reader, scope);
   const [before, after] = await Promise.all([compare(current), compare(candidate)]);

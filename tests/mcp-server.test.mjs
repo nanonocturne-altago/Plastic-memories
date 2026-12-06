@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import manifest from '../package.json' with { type: 'json' };
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
@@ -58,7 +59,7 @@ test('stdio 握手、通知静默、批次、解析失败和协议版本协商',
   const mcp = pipe(t, 'http://127.0.0.1:1');
   const { result } = await mcp.request('initialize', init('2025-03-26'));
   assert.deepEqual(result, { protocolVersion: '2025-03-26', capabilities: { tools: {} },
-    serverInfo: { name: 'plastic-memories', version: '0.5.0' } });
+    serverInfo: { name: 'plastic-memories', version: manifest.version } });
   mcp.send(rpc(undefined, 'notifications/initialized'));
   assert.deepEqual((await mcp.request('ping')).result, {});
   const { tools } = (await mcp.request('tools/list')).result;

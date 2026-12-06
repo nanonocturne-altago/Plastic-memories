@@ -129,6 +129,7 @@ window.createSetupService = function (core, deps) {
       FISH_MEMORY_PORT: String(field('port').valueAsNumber),
       FISH_MEMORY_QDRANT_URL: qdrantEnvAddress(),
       FISH_MEMORY_QDRANT_KEY: value('qdrantKey'),
+      ...(deps.memoryPools.deployment?.qdrantBm25 === false ? { FISH_MEMORY_QDRANT_BM25: '0' } : {}),
       FISH_MEMORY_EMBED_URL: vector ? serviceAddress('embedUrl') : '',
       FISH_MEMORY_EMBED_MODEL: value('embedModel'),
       FISH_MEMORY_EMBED_DIM: value('dimensions') || '4096',

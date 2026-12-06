@@ -1,5 +1,5 @@
 import { publishingPack } from '../dsh/domain-packs.mjs';
-import { recallTerms, terms } from './text.mjs';
+import { recallTerms, terms, tailPhrases } from './text.mjs';
 import { normalizeDecisionQuery } from './query-rewrite.mjs';
 export { normalizeDecisionQuery };
 import { evidenceInScope, namedDecisions, pendingDecisions, projectProperty, sameDecisionSubject, userAssertions } from '../dsh/memory-contract.mjs';
@@ -228,7 +228,7 @@ export function retrievalProfile(config, semantic = Boolean(config.rerankUrl)) {
     : { strategy: 'conservative_hybrid', limit: 24, minScore: config.vectorMinScore ?? 0.62, poolLimit: 24 };
 }
 
-export function candidateSignals(query, lexical, points, store, scope, config = {}, singleWord = '', addedTerms = [], expanded = []) {
+export function candidateSignals(query, lexical, points, store, scope, config = {}, singleWord = '', addedTerms = [], expanded = [], bm25Points = null, original = query) {
   const vectors = new Map(), rows = new Map(), ranks = new Map();
   let staleVectorCount = 0;
   const validVector = [];
@@ -238,7 +238,16 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
     if (!Number.isFinite(point.score) || point.score < 0 || point.score > 1) continue;
     vectors.set(row.key, point.score); validVector.push(row);
   }
-  for (const list of [lexical, validVector, expanded]) for (const [rank, row] of list.entries()) {
+  const bm25 = new Map(), textRows = [];
+  for (const point of bm25Points ?? []) {
+    if (typeof point?.id !== 'string' || !Number.isFinite(point.score) || point.score <= 0) continue;
+    const row = store.currentById(point.id, scope);
+    if (!row || row.revision !== point.payload?.revision) { staleVectorCount++; continue; }
+    if (bm25.has(row.key)) continue;
+    bm25.set(row.key, { rank: textRows.length, score: point.score });
+    textRows.push(row);
+  }
+  for (const list of [lexical, validVector, expanded, textRows]) for (const [rank, row] of list.entries()) {
     rows.set(row.key, row);
     ranks.set(row.key, (ranks.get(row.key) || 0) + 1 / (60 + rank + 1));
   }
@@ -249,10 +258,14 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
   const weights = new Map(specific.map(term => [term, 1 + Math.log(1 + rows.size / (1 + allTerms.filter(set => set.has(term)).length))]));
   const denominator = [...weights.values()].reduce((a, b) => a + b, 0) || 1;
   const now = config.recallNow ?? Date.now();
+  const phrases = textRows.length ? tailPhrases(original) : [];
+  const distinctive = phrases.filter(phrase => textRows.filter(row => row.text.includes(phrase)).length === 1);
   const candidates = [...rows.values()].map((row, i) => {
     const matchedTerms = specific.filter(term => allTerms[i].has(term));
     const coverage = matchedTerms.reduce((sum, term) => sum + weights.get(term), 0) / denominator;
     const vectorScore = vectors.get(row.key) ?? null;
+    const textHit = bm25.get(row.key);
+    const bm25Anchor = textHit?.rank === 0 && distinctive.some(phrase => row.text.includes(phrase));
     const preferenceIntent = preferences && row.kind === 'preference';
     const ageDays = Math.max(0, (now - Date.parse(row.event_at)) / 86400000);
     // A durable fact does not become irrelevant merely because it was written
@@ -264,11 +277,12 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
     const extraTokens = new Set(lexiconTerms.flatMap(recallTerms).filter(term => !weights.has(term)));
     const lexicalScore = Math.min(1, coverage + (matchedTerms.length ? extraTokens.size / denominator : 0)) + (preferenceIntent ? 0.25 : 0);
     return { row, key: row.key, revision: row.revision, selected: false, reason: 'candidate', matchedTerms,
-      ...(addedTerms.length ? { lexiconTerms, lexiconRank, lexiconOnly: lexiconRank >= 0 && !lexKeys.has(row.key) && vectorScore === null } : {}),
+      ...(addedTerms.length ? { lexiconTerms, lexiconRank, lexiconOnly: lexiconRank >= 0 && !lexKeys.has(row.key) && !textHit && vectorScore === null } : {}),
+      bm25Rank: textHit?.rank ?? -1, bm25Score: textHit?.score ?? null, bm25Anchor,
       lexical: lexKeys.has(row.key), lexicalRank: lexical.findIndex(item => item.key === row.key),
       vectorRank: validVector.findIndex(item => item.key === row.key), vectorScore, coverage, preferenceIntent,
       fusionScore: ranks.get(row.key), rerankScore: null,
-      admissionScore: Math.max(vectorScore ?? 0, lexicalScore) + (vectorScore !== null && lexKeys.has(row.key) ? 0.04 : 0) + recency };
+      admissionScore: Math.max(vectorScore ?? 0, lexicalScore, bm25Anchor ? 1 : 0) + (vectorScore !== null && lexKeys.has(row.key) ? 0.04 : 0) + recency };
   }).sort((a, b) => b.fusionScore - a.fusionScore || a.row.key.localeCompare(b.row.key));
   return { candidates, staleVectorCount };
 }
@@ -279,9 +293,10 @@ export function conservativeCandidates(candidates, config) {
   const margin = config.recallScoreMargin ?? 0.08;
   const admitted = candidates.filter(entry => {
     const lexicalInPool = (entry.lexicalRank >= 0 && entry.lexicalRank < profile.limit)
-      || (entry.lexiconRank >= 0 && entry.lexiconRank < profile.limit);
+      || (entry.lexiconRank >= 0 && entry.lexiconRank < profile.limit)
+      || (entry.bm25Rank >= 0 && entry.bm25Rank < profile.limit);
     const vectorInPool = entry.vectorRank >= 0 && entry.vectorRank < profile.limit;
-    const strongLexical = lexicalInPool && (entry.coverage >= lexicalMin || entry.preferenceIntent);
+    const strongLexical = lexicalInPool && (entry.coverage >= lexicalMin || entry.preferenceIntent || entry.bm25Anchor);
     const strongVector = vectorInPool && entry.vectorScore >= profile.minScore;
     entry.reason = strongLexical || strongVector ? 'candidate' : 'weak_match';
     return strongLexical || strongVector;

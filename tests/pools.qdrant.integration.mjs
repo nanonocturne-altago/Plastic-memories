@@ -16,6 +16,8 @@ const exec = promisify(execFile);
 const memoryToken = 'isolated-real-qdrant-memory-token-26';
 const qdrantKey = 'isolated-real-qdrant-api-key-26';
 const secrets = { fish: 'fish 的校验口令是珊瑚灯塔', sakana: 'sakana 的校验口令是鲸鱼星河' };
+const labels = { fish: '苍玉风铃', sakana: '琥珀灯船' };
+const longPrefix = '昨天下午我整理了桌面，又把展览门票放进抽屉，晚饭过后顺手给窗台植物浇水。现在翻到另一张便签，想核对上次留下的那个编号。';
 
 function startProcess(program, args, options) {
   const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'], ...options });
@@ -86,7 +88,8 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
       if (request.url === '/v1/models') return response.end(JSON.stringify({ data: [{ id: 'isolated-test-embedding', meta: { n_embd: 4 } }] }));
       if (request.url === '/v1/embeddings') {
         assert.equal(body.model, 'isolated-test-embedding');
-        return response.end(JSON.stringify({ data: [{ embedding: [1, 0.5, 0.25, 0.125] }] }));
+        const embedding = String(body.input).startsWith(longPrefix) ? [-1, 0, 0, 0] : [1, 0.5, 0.25, 0.125];
+        return response.end(JSON.stringify({ data: [{ embedding }] }));
       }
       if (request.method !== 'POST' || !request.url.endsWith('/messages')) return response.writeHead(404).end();
       const capturedPhase = phase;
@@ -273,7 +276,7 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
       const detail = await call('/v1/memory?key=pool.secret', undefined, name);
       assert.equal(detail.status, 200);
       assert.equal(detail.body.current.text, secrets[name]);
-      const unique = await call('/v1/remember', { requestId: 'same-request-id', key: name + '.only', text: name + ' 的专属隔离标记' }, name);
+      const unique = await call('/v1/remember', { requestId: 'same-request-id', key: name + '.only', text: name + ' 的专属隔离标记是' + labels[name] }, name);
       assert.equal(unique.status, 200);
     }
     await poolsReady();
@@ -286,6 +289,15 @@ test('真实 Qdrant、Stage 和 DSH 验证双池创建、界面绑定、隔离�
       assert(!JSON.stringify(context).includes(secrets[other]));
       assert(context.trace.candidates.some(candidate => candidate.vectorScore > 0));
       const session = await stage.openSession(sessionIds[name]);
+      // This fact has only been written by HTTP. It cannot come from earlier chat turns.
+      const textQuery = longPrefix + labels[name];
+      const verified = (await call('/v1/context', { query: textQuery }, name)).body;
+      const selected = verified.trace.candidates.find(c => c.key === name + '.only' && c.selected);
+      assert(selected?.bm25Rank === 0 && selected.vectorScore === null);
+      await reply(session, textQuery, 'bm25-' + name);
+      const firstPrompt = captures.find(capture => capture.phase === 'bm25-' + name).body;
+      assert(JSON.stringify(firstPrompt).includes(name + ' 的专属隔离标记是' + labels[name]));
+      assert(!JSON.stringify(firstPrompt).includes(labels[other]));
       await reply(session, '回忆校验口令。', 'recall-' + name);
       const prompts = JSON.stringify(captures.filter(capture => capture.phase === 'recall-' + name).map(capture => capture.body.messages));
       assert(prompts.includes(secrets[name]));

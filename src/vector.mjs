@@ -26,12 +26,16 @@ async function jsonRequest(service, url, { method = 'GET', headers, body, signal
 
 export function createVectorIndex(config, store, history, sample = createIdentitySampler(config)) {
   const enabled = Boolean(config.embedUrl);
+  const textEnabled = config.qdrantBm25 !== false;
+  const textIndexes = new Map();
+  let warnedUnsupported = false;
   const identity = createIdentityCheck(config, store, sample);
   const pendingAtStart = identity.awaitingGeneration;
   function collectionNames(generation) {
     const parts = [store.id, config.embedUrl, config.embedModel, config.dimensions];
     if (config.embedGgufSha256) parts.push('gguf-sha256-v1');
     if (generation) parts.push(generation);
+    if (textEnabled) parts.push('payload-text-bm25-v1');
     const vectorSignature = hash(parts);
     const prefix = `fish_buddy_${config.companion}_${vectorSignature.slice(0, 16)}`;
     const collection = prefix + '_warm_v1';
@@ -87,6 +91,40 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     }
   }
 
+  async function prepareTextIndex(target, info, signal) {
+    const cached = textIndexes.get(target);
+    if (!textEnabled || cached?.ready || cached?.retryAt > Date.now()) return;
+    const request = (path, options = {}) => {
+      const timeout = AbortSignal.timeout(4000);
+      return qdrant(path, { ...options, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }, target);
+    };
+    let testingBm25 = false;
+    try {
+      const schema = info.payload_schema ?? {};
+      if (schema.scope_key?.data_type !== 'keyword') {
+        await request('/index?wait=true', { method: 'PUT', body: { field_name: 'scope_key', field_schema: 'keyword' } });
+      }
+      testingBm25 = true;
+      const text = { type: 'text', tokenizer: 'multilingual', lowercase: true, scoring: { type: 'bm25' } };
+      if (schema.text?.params?.tokenizer !== text.tokenizer || schema.text.params.scoring?.type !== 'bm25') {
+        await request('/index?wait=true', { method: 'PUT', body: { field_name: 'text', field_schema: text } });
+      }
+      const checked = (await request('')).payload_schema?.text?.params;
+      const probe = await request('/points/query', { method: 'POST',
+        body: { query: { text: '索引检查' }, using: 'text', limit: 1, with_payload: false } });
+      if (checked?.tokenizer !== text.tokenizer || checked.scoring?.type !== 'bm25') throw Error('全文索引尚未就绪');
+      if (!Array.isArray(probe.points)) throw Error('全文查询暂不可用');
+      textIndexes.set(target, { ready: true });
+    } catch (error) {
+      const unsupported = testingBm25 && [400, 422].includes(error.status);
+      textIndexes.set(target, { ready: false, retryAt: unsupported ? Infinity : Date.now() + 5000 });
+      if (unsupported && !warnedUnsupported) {
+        warnedUnsupported = true;
+        console.warn('[fish-memory] Qdrant 未接受 BM25 索引或查询，继续使用稠密向量与 SQLite。');
+      }
+    }
+  }
+
   async function openCollection(target, signal) {
     const options = signal ? { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) } : {};
     let created = false;
@@ -106,6 +144,8 @@ export function createVectorIndex(config, store, history, sample = createIdentit
       info = await qdrant('', options, target);
     }
     checkSchema(info);
+    if (created) textIndexes.delete(target);
+    await prepareTextIndex(target, info, signal);
     return { info, created };
   }
 
@@ -149,7 +189,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
       const vector = await embed(text, AbortSignal.any([signal, AbortSignal.timeout(12000)]));
       points.push({ id, vector, payload: { conversation_id: conversationId, checksum, page,
         document_id: documentId, source_path: sourcePath, page_hash: contentHash,
-        scope_key: 'real', start, end: start + piece.length } });
+        ...(textEnabled ? { text } : {}), scope_key: 'real', start, end: start + piece.length } });
     }
     await checkArchiveCollection(signal);
     if (points.length) {
@@ -178,7 +218,8 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     const total = archivePages.size;
     const pending = [...archivePages.values()].filter(page => !store.history.archiveIndexed(page, names.archiveSignature)).length;
     return { state: archiveState === 'ready' && pending ? 'indexing' : archiveState, total, pending,
-      indexed: total - pending, collection: enabled ? names.archiveUrl.split('/').at(-1) : null };
+      indexed: total - pending, bm25: Boolean(textIndexes.get(names.archiveUrl)?.ready),
+      collection: enabled ? names.archiveUrl.split('/').at(-1) : null };
   }
 
   async function synchronizeArchives() {
@@ -251,6 +292,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
       await checkIdentity();
       ensureCompatible();
       if (!ready) await initialize();
+      else if (textIndexes.get(names.collectionUrl)?.retryAt <= Date.now()) await openCollection(names.collectionUrl);
       for (const row of store.pending()) {
         if (stopping || paused) return;
         if (row.deleted) {
@@ -261,7 +303,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
             method: 'PUT',
             body: {
               points: [{ id: row.id, vector, payload: {
-                fact_key: row.key, revision: row.revision, kind: row.kind, event_at: row.event_at,
+                ...(textEnabled ? { text: row.text } : {}), fact_key: row.key, revision: row.revision, kind: row.kind, event_at: row.event_at,
                 scope_key: scopeKey(row.scope), subject: row.metadata.subject,
               } }],
             },
@@ -278,18 +320,20 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     }
   }
 
-  async function queryPoints(vector, scope, signal, { limit, minScore, archive = false, readOnly = false }) {
+  async function queryPoints(query, scope, signal, { limit, minScore, archive = false, readOnly = false, text = false }) {
     try {
       const found = await qdrant('/points/query', {
         method: 'POST', signal,
-        body: { query: vector, limit, score_threshold: minScore,
+        body: { query: text ? { text: query } : query, limit, ...(text ? { using: 'text' } : { score_threshold: minScore }),
           with_payload: archive ? ['conversation_id', 'document_id', 'source_path', 'scope_key', 'page_hash', 'start', 'end']
             : ['revision', 'scope_key'],
           filter: { must: [{ key: 'scope_key', match: { value: scopeKey(scope) } }] } },
       }, archive ? names.archiveUrl : names.collectionUrl);
       return Array.isArray(found.points) ? found.points : null;
     } catch (err) {
-      if (!readOnly && err.status === 404) {
+      if (text && !readOnly && [400, 404, 422].includes(err.status)) {
+        textIndexes.set(archive ? names.archiveUrl : names.collectionUrl, { ready: false, retryAt: Date.now() + 5000 });
+      } else if (!readOnly && err.status === 404) {
         if (archive) archiveRefreshAt = 0;
         else ready = false;
       }
@@ -301,21 +345,25 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 96 || !Number.isFinite(minScore)
         || minScore < 0 || minScore > 1) throw new Error('invalid vector search options');
     const archive = enabled && includeArchive && scope.mode === 'real';
-    if (!ready && !archive) return { warm: null, archive: null };
+    const unavailable = { warm: null, warmBm25: null, archive: null, archiveBm25: null };
+    if ((!ready && !archive) || paused || stopping) return unavailable;
     const signal = AbortSignal.timeout(config.vectorTimeout);
-    let vector;
-    // An external identity check can take two rounds. Keep chat within its recall timeout.
     if (!readOnly) void checkIdentity();
-    if (identity.settled()) return { warm: null, archive: null };
-    try { vector = await embed(query, signal, readOnly); }
-    catch { return { warm: null, archive: null }; }
-    // A longer quote mixes relevant words with surrounding turns.
-    const archiveMinScore = Math.max(0.5, (config.vectorMinScore ?? 0.62) - 0.04);
-    const [warm, snippets] = await Promise.all([
-      ready ? queryPoints(vector, scope, signal, { limit, minScore, readOnly }) : null,
-      archive ? queryPoints(vector, scope, signal, { limit: 8, minScore: archiveMinScore, archive: true, readOnly }) : null,
+    const matched = () => !identity.blocked && identity.status().state === 'matched' && !identity.settled();
+    if (identity.blocked || identity.settled()) return unavailable;
+    const generation = names;
+    const dense = embed(query, signal, readOnly).catch(() => null);
+    const options = { limit, minScore, readOnly };
+    const cold = { limit: 8, minScore: Math.max(0.5, (config.vectorMinScore ?? 0.62) - 0.04), readOnly, archive: true };
+    const textSearch = (target, opts) => matched() && query.trim() && textIndexes.get(target)?.ready
+      ? queryPoints(query, scope, signal, { ...opts, text: true }) : null;
+    const [warm, warmBm25, snippets, archiveBm25] = await Promise.all([
+      ready ? dense.then(v => v && queryPoints(v, scope, signal, options)) : null,
+      ready ? textSearch(names.collectionUrl, options) : null,
+      archive ? dense.then(v => v && queryPoints(v, scope, signal, cold)) : null,
+      archive ? textSearch(names.archiveUrl, cold) : null,
     ]);
-    return { warm, archive: snippets };
+    return generation === names && matched() ? { warm, warmBm25, archive: snippets, archiveBm25 } : unavailable;
   }
 
   return {
@@ -350,7 +398,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     status() {
       const indexed = profile?.from ?? (store.hasIndexedContent() || (!ready && hadIndexedContent)
         ? profile?.active ?? (store.indexFingerprint() === names.signature ? configured : {}) : null);
-      return { state, collection: enabled ? names.collection : null, pending: store.pendingCount(),
+      return { state, bm25: Boolean(textIndexes.get(names.collectionUrl)?.ready), collection: enabled ? names.collection : null, pending: store.pendingCount(),
         embedding: { indexed, configured, observedDimensions, ...(config.embedRebuildId ? { rebuildId: config.embedRebuildId } : {}), fingerprint: enabled ? identity.status() : null, rebuilding: Boolean(profile?.from && enabled) } };
     },
     lastEmbedding: () => lastEmbedding,
@@ -391,6 +439,7 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     async search(query, scope = realScope, options) {
       return (await searchSimilar(query, scope, options)).warm;
     },
+    searchChannels: searchSimilar,
     searchWithArchive: (query, scope, options) => searchSimilar(query, scope, options, true),
   };
 }

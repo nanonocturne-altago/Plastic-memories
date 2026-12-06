@@ -19,6 +19,30 @@ export function recallTerms(text) {
   return terms(text).filter(term => !generic.has(term) && !/^[的了呢吗呀啊吧]|[的了呢吗呀啊吧]$/u.test(term));
 }
 
+// Only an intact phrase omitted from the SQLite nomination can rescue low coverage.
+// A collection of disconnected matching bigrams is insufficient.
+export function tailPhrases(query) {
+  const tokens = terms(query);
+  if (tokens.length <= 32) return [];
+  const indexed = new Set(tokens.slice(0, 32));
+  const phrases = query.normalize('NFKC').match(/[\p{Script=Han}]{4,}/gu) ?? [];
+  const fragments = phrases.flatMap(phrase => phrase.split(/[的是在有了和与呢吗呀吧]/u));
+  const candidates = new Set();
+  for (const fragment of fragments) {
+    const chars = Array.from(fragment);
+    // A name can end a long unpunctuated clause as well as stand on its own.
+    for (const length of [Math.min(chars.length, 16), 6, 4]) {
+      if (chars.length >= length && length >= 4) candidates.add(chars.slice(-length).join(''));
+    }
+  }
+  return [...candidates].filter(phrase => {
+    const length = Array.from(phrase).length;
+    const meaningful = recallTerms(phrase);
+    return length >= 4 && length <= 16 && meaningful.length >= 3
+      && meaningful.every(term => !indexed.has(term));
+  });
+}
+
 const genericCharacters = new Set('的一是在有和我你他她它们个了么没未不很也就都还到去来做说会过着吗呢呀啊吧哦嗯这那谁啥好');
 
 export function planKeywordQuery(query, experimental) {

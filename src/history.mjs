@@ -2,7 +2,7 @@ import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { dayOffset, localDate, localTimestamp, systemTimeZone } from './date.mjs';
 import { historyId } from './history-store.mjs';
-import { terms } from './text.mjs';
+import { recallTerms, tailPhrases, terms } from './text.mjs';
 import { legacyScope, realScope, scopeKey } from '../dsh/scope.mjs';
 
 export class HistoryError extends Error {
@@ -42,7 +42,7 @@ async function safePageFile(root, sourcePath) {
 export const archiveFolder = (config, scope) => scope.mode === 'legacy' ? config.archiveDir
   : join(config.archiveDir, 'contexts', scope.mode === 'real' ? 'real' : historyId('scope', scopeKey(scope)));
 
-function excerpt(text, query, max = 320) {
+function excerpt(text, query, max = 320, focus) {
   const lower = text.toLowerCase();
   const needles = [query.trim().toLowerCase(), ...terms(query)].filter(Boolean);
   const positions = needles.flatMap(needle => {
@@ -54,7 +54,8 @@ function excerpt(text, query, max = 320) {
     const found = positions.filter(other => other >= at - 60 && other < at + max - 60).length;
     if (found > hits) { best = at; hits = found; }
   }
-  const start = Math.max(0, Array.from(text.slice(0, best)).length - 60);
+  const anchor = focus ? lower.indexOf(focus.toLowerCase()) : -1;
+  const start = Math.max(0, Array.from(text.slice(0, anchor >= 0 ? anchor : best)).length - 60);
   const chars = Array.from(text), end = Math.min(chars.length, start + max);
   return { text: `${start ? '…' : ''}${chars.slice(start, end).join('')}${end < chars.length ? '…' : ''}`, offset: start };
 }
@@ -189,36 +190,56 @@ export function createHistoryService(config, store) {
       const markdown = await readFile(saved.file, 'utf8');
       return historyId(markdown) === source.contentHash ? { ...source, markdown } : null;
     },
-    async recallArchive(query, points) {
-      if (!points?.length) return [];
+    async recallArchive(query, points, bm25Points) {
+      if (!points?.length && !bm25Points?.length) return [];
       const root = await realpath(config.archiveDir).catch(() => null);
       if (!root) return [];
-      const snippets = [], conversations = new Set();
-      let bestReadableScore;
-      for (const point of points) {
-        if (snippets.length >= 2) break;
-        if (!Number.isFinite(point.score) || point.score < 0 || point.score > 1) continue;
-        if (bestReadableScore !== undefined && point.score < bestReadableScore - (config.recallScoreMargin ?? 0.08)) break;
-        const { source_path: sourcePath, document_id: documentId, conversation_id: conversationId,
-          scope_key: scope, page_hash: contentHash, start, end } = point.payload ?? {};
-        const match = typeof sourcePath === 'string' && archivePagePath.exec(sourcePath);
-        if (!match || scope !== 'real' || match[1] !== conversationId || conversations.has(conversationId) ||
-            documentId !== historyId('archive', 'real', sourcePath) || !Number.isSafeInteger(start) ||
-            !Number.isSafeInteger(end) || start < 0 || end <= start || end > conversationPageChars) continue;
-        try {
-          const saved = await safePageFile(root, sourcePath);
-          if (!saved) continue;
-          const markdown = await readFile(saved.file, 'utf8');
-          if (historyId(markdown) !== contentHash) continue;
-          const text = Array.from(markdown);
-          if (end > text.length) continue;
-          const snippet = excerpt(text.slice(start, end).join(''), query, 420);
-          const before = text.slice(0, start + snippet.offset).join('');
-          const speaker = Array.from(before.matchAll(/^### (用户|助手)\r?$/gm)).at(-1)?.[1];
-          snippets.push({ documentId, date: match[3], excerpt: snippet.text, ...(speaker ? { speaker } : {}) });
-          conversations.add(conversationId);
-          bestReadableScore ??= point.score;
-        } catch { /* A vector can outlive its history page. */ }
+      const phrases = tailPhrases(query);
+      const termsWanted = recallTerms(query);
+      const matches = new Map();
+      let bestDenseScore;
+      for (const [channel, list] of [['dense', points], ['bm25', bm25Points]]) {
+        const lexical = channel === 'bm25';
+        let rank = 0;
+        for (const point of list ?? []) {
+          if (!Number.isFinite(point.score) || (lexical ? point.score <= 0 : point.score < 0 || point.score > 1)) continue;
+          if (!lexical && bestDenseScore !== undefined && point.score < bestDenseScore - (config.recallScoreMargin ?? 0.08)) continue;
+          const { source_path: sourcePath, document_id: documentId, conversation_id: conversationId,
+            scope_key: scope, page_hash: contentHash, start, end } = point.payload ?? {};
+          const match = typeof sourcePath === 'string' && archivePagePath.exec(sourcePath);
+          if (!match || scope !== 'real' || match[1] !== conversationId ||
+              documentId !== historyId('archive', 'real', sourcePath) || !Number.isSafeInteger(start) ||
+              !Number.isSafeInteger(end) || start < 0 || end <= start || end > conversationPageChars) continue;
+          try {
+            const saved = await safePageFile(root, sourcePath);
+            if (!saved) continue;
+            const markdown = await readFile(saved.file, 'utf8');
+            if (historyId(markdown) !== contentHash) continue;
+            const chars = Array.from(markdown);
+            if (end > chars.length) continue;
+            const piece = chars.slice(start, end).join('');
+            const focus = phrases.findLast(phrase => piece.includes(phrase));
+            if (lexical && !focus && !termsWanted.some(term => piece.toLowerCase().includes(term))) continue;
+            const key = documentId + ':' + start;
+            const hit = matches.get(key) ?? { conversationId, ranks: {} };
+            if (hit.ranks[channel] !== undefined) continue;
+            hit.ranks[channel] = rank++;
+            if (!lexical) bestDenseScore ??= point.score;
+            const snippet = excerpt(piece, query, 420, lexical ? focus ?? query.trim() : undefined);
+            const before = chars.slice(0, start + snippet.offset).join('');
+            const speaker = Array.from(before.matchAll(/^### (用户|助手)\r?$/gm)).at(-1)?.[1];
+            hit.snippet = { documentId, date: match[3], excerpt: snippet.text, ...(speaker ? { speaker } : {}) };
+            matches.set(key, hit);
+          } catch { /* A point may outlive its readable, verified source page. */ }
+        }
+      }
+      const rrf = hit => Object.values(hit.ranks).reduce((sum, rank) => sum + 1 / (61 + rank), 0);
+      const conversations = new Set(), snippets = [];
+      for (const hit of [...matches.values()].sort((a, b) => rrf(b) - rrf(a)).slice(0, 8)) {
+        if (conversations.has(hit.conversationId)) continue;
+        conversations.add(hit.conversationId);
+        snippets.push(hit.snippet);
+        if (snippets.length === 2) break;
       }
       return snippets;
     },

@@ -177,6 +177,7 @@ window.createMemoryHistory = function (core, navigation, { openDialog, destinati
       const signals = [row.matchedTerms?.length ? '关键词：' + row.matchedTerms.join('、') : null,
         row.lexiconTerms?.length ? '词表：' + row.lexiconTerms.join('、') : null,
         Number.isFinite(row.vectorScore) ? '向量分 ' + row.vectorScore.toFixed(3) : null,
+        Number.isFinite(row.bm25Score) ? 'BM25 第 ' + (row.bm25Rank + 1) + ' 名 · 分数 ' + row.bm25Score.toFixed(3) : null,
         Number.isFinite(row.rerankScore) ? '重排分 ' + row.rerankScore.toFixed(3) : null].filter(Boolean);
       if (signals.length) item.append(node('p', 'memory-row-meta', signals.join(' · ')));
       block.append(item);

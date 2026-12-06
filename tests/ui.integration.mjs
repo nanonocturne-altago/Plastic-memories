@@ -1357,7 +1357,7 @@ test('Qdrant 端口与自定义地址在旧配置回显、保存、导出和 Com
   const deployedPort = new URL(service.base).port;
   await writeFile(join(root, 'fish-memory.env'), [
     'FISH_MEMORY_TOKEN=' + token, 'FISH_MEMORY_PORT=' + deployedPort,
-    'FISH_MEMORY_QDRANT_URL=http://[::1]:19556',
+    'FISH_MEMORY_QDRANT_URL=http://[::1]:19556', 'FISH_MEMORY_QDRANT_BM25=0',
   ].join('\n'));
   const path = join(profile, 'console-state.json');
   await writeFile(path, JSON.stringify({version:1, revision:1, activePool:'fish', pools:['fish'], sessions:[],
@@ -1398,7 +1398,9 @@ test('Qdrant 端口与自定义地址在旧配置回显、保存、导出和 Com
       const content = await readFile(file,'utf8').catch(e=>{if (e.code !== 'ENOENT') throw e;});
       if (content) {
         await page.click('.nav-item[data-go=service]');
-        return parseEnv(content).FISH_MEMORY_QDRANT_URL;
+        const exported = parseEnv(content);
+        assert.equal(exported.FISH_MEMORY_QDRANT_BM25, '0');
+        return exported.FISH_MEMORY_QDRANT_URL;
       }
       await setTimeout(50);
     }

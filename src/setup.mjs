@@ -347,6 +347,7 @@ export const server = createServer({ headersTimeout: 5000, requestTimeout: 0 }, 
       }
       const port = env.FISH_MEMORY_PORT || '8787';
       const deployment = { port, qdrantUrl: env.FISH_MEMORY_QDRANT_URL || '', qdrantKey: env.FISH_MEMORY_QDRANT_KEY || '' };
+      if (env.FISH_MEMORY_QDRANT_BM25 === '0') deployment.qdrantBm25 = false;
       deployment.modelConnections = {
         embed: { url: env.FISH_MEMORY_EMBED_URL, key: env.FISH_MEMORY_EMBED_KEY },
         rerank: { url: env.FISH_MEMORY_RERANK_URL, key: env.FISH_MEMORY_RERANK_KEY },
