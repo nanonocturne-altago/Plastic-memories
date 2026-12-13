@@ -11,6 +11,30 @@ import { tempDir, startMemory } from './helpers.mjs';
 
 const legacyTurnTimestamp = '2026-11-18T17:00:00Z';
 
+test('Schema 5 新建和重新打开时仅有一份回合证据索引，复核用双列定位', async t => {
+  const path = join(await tempDir(), 'fish-memory.sqlite');
+  for (const phase of ['首次建库', '原库重开', '缺少索引后重开']) {
+    const store = openStore(path);
+    store.close();
+    const db = new DatabaseSync(path);
+    try {
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5);
+      const indexes = db.prepare(`SELECT name FROM pragma_index_list('memory_evidence')`).all();
+      const columns = db.prepare('SELECT name FROM pragma_index_info(?) ORDER BY seqno');
+      const pair = indexes.filter(({ name }) =>
+        columns.all(name).map(row => row.name).join(',') === 'session_id,turn_id');
+      assert.deepEqual(pair.map(row => row.name), ['evidence_turn'], phase);
+      const plan = db.prepare(`EXPLAIN QUERY PLAN
+        SELECT id,speaker,quote,status,source_scope_key,source_hash FROM memory_evidence
+        WHERE session_id=? AND turn_id=? AND status='verified'`).all('s', 't');
+      assert.match(plan.map(row => row.detail).join(' '),
+        /SEARCH memory_evidence USING (?:COVERING )?INDEX evidence_turn .*session_id=\?.*turn_id=\?/, phase);
+      // Simulate an incomplete older installation in this temporary DB only.
+      if (phase === '原库重开') db.exec('DROP INDEX evidence_turn');
+    } finally { db.close(); }
+  }
+});
+
 function legacy(path, { invalidDate = false } = {}) {
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA journal_mode=WAL;

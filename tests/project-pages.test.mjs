@@ -286,8 +286,8 @@ test('普通主题的起草、引用与召回按完整名称归属，来源修�
     assert.equal(result.status, expectedStatus, JSON.stringify(result.body));
     return result.body;
   };
-  const write = async (key, text, requestId = key) => {
-    assert.equal((await call('/v1/remember', { key, text, requestId })).status, 200);
+  const write = async (key, text, requestId = key, expectedRevision = 0) => {
+    assert.equal((await call('/v1/remember', { key, text, requestId, expectedRevision })).status, 200);
   };
   await write('north', '北岸的负责人是林青。');
   await write('second', '北岸二期的负责人是周舟。');
@@ -305,6 +305,6 @@ test('普通主题的起草、引用与召回按完整名称归属，来源修�
   assert.equal((await page('chatRead', { query })).pages[0].text, section.text);
   assert.equal((await call('/v1/context', { query })).body.projectPages[0].title, '北岸');
   assert.deepEqual((await page('chatRead', { query: '查看北岸二期的认识页' })).pages, []);
-  await write('north', '北岸的负责人改为沈月。', 'revision');
+  await write('north', '北岸的负责人改为沈月。', 'revision', 1);
   assert.deepEqual((await page('chatRead', { query })).pages, []);
 });

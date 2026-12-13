@@ -49,7 +49,7 @@ const kind = choice('长期记忆类型', memoryKinds);
 const query = string('查询文本', limits.query);
 const paging = { offset: integer('起始位置', 0, 10000000), limit: integer('每页数量', 1, 100) };
 const requestId = identifier('写操作标识。重试同一操作时复用，省略时自动生成。');
-const revision = integer('预期的当前修订号，创建时可填 0', 0, 2147483647);
+const revision = integer('创建时填 0 或省略。更新时必须填写经 memory_detail 核对的当前修订号。', 0, 2147483647);
 const participant = choice('参与方', ['user', 'companion']);
 const metadata = record({ subject: choice('记忆主体', ['user', 'companion', 'pair']),
   participants: array(participant, 2), status: choice('记忆状态', ['confirmed', 'proposed', 'completed']),
@@ -71,13 +71,13 @@ const catalog = [
   tool('memory_detail', '查看指定记忆的当前内容、修订和已验证的引文。', { key, ...paging }, ['key']),
   tool('memory_page_read', '列出已生效的认识页，或按标题读取当前有效段落。', {
     action: choice('列出或读取', ['list', 'get']), title: string('读取时必填的主题标题', 80) }, ['action']),
-  tool('memory_remember', '写入或更新长期记忆。提供引文时由服务核对已保存回合。', {
+  tool('memory_remember', '新增长期记忆，或带 expectedRevision 更新已有记忆。提供引文时由服务核对已保存回合。', {
     key, text: string('长期记忆正文', limits.fact), kind, importance: { type: 'number', minimum: 0, maximum: 1 },
     expectedRevision: revision, requestId, metadata, evidence,
     sessionId: identifier('证据的会话 ID'), turnId: identifier('证据的回合 ID') }, ['key', 'text', 'kind']),
   tool('memory_forget', '按当前修订号遗忘一条温层记忆。请先从详情确认版本。', {
     key, expectedRevision: integer('预期的当前修订号', 1, 2147483647), requestId }, ['key', 'expectedRevision']),
-  tool('memory_history_search', '搜索当前范围内已保存的历史原文摘要。', {
+  tool('memory_history_search', '搜索当前范围内已保存的历史原文摘要。查编号时单独传入原样编号，identifierMatch 为 exact 表示完整命中，similar 仅供参考。', {
     query, date: string('日期 YYYY-MM-DD', 10, { pattern: '^\\d{4}-\\d{2}-\\d{2}$' }),
     kind: choice('原文类型', ['turn', 'archive']), limit: integer('返回数量', 1, 30), cursor: string('下一页游标', 512) }),
 ];
@@ -193,6 +193,7 @@ async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
       if (args.evidence !== undefined) requireParam(args.sessionId && args.turnId, '提供引文时需要 sessionId 和 turnId。');
       if (!args.evidence) requireParam(!args.sessionId && !args.turnId, '会话和回合 ID 仅用于核对引文。');
       const requestId = args.requestId ?? randomUUID();
+      if (name === 'memory_remember') args.expectedRevision ??= 0;
       const path = name === 'memory_remember' ? '/v1/remember' : '/v1/forget';
       return { ...await request(path, { body: { ...args, requestId } }), requestId };
     }

@@ -55,7 +55,7 @@ test('单字实验只查当前范围有效事实，排除复合词、歧义和�
   assert.deepEqual(await find('猫', story), ['other-world']);
   await put('second', '猫趴在门口。');
   assert.deepEqual(await find('猫'), []);
-  assert.equal((await call('/v1/forget', { requestId: 'forget', key: 'first' })).status, 200);
+  assert.equal((await call('/v1/forget', { requestId: 'forget', key: 'first', expectedRevision: 1 })).status, 200);
   assert.deepEqual(await find('猫'), ['second']);
 });
 

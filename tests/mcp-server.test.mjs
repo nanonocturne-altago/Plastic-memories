@@ -120,6 +120,7 @@ test('真实服务中的池、剧情、按池词表、修订和带版本遗忘',
   assert.equal(update.revision, 2); assert(update.requestId);
   const detail = await mcp.ok('memory_detail', { key });
   assert.equal(detail.versions.length, 2); assert.deepEqual(detail.versions[0].evidence, []);
+  assert.match(await mcp.denied('memory_remember', { key, kind: 'fact', text: '住宿地点又改了。' }), /409/);
   assert.equal((await mcp.call('memory_forget', { key })).error.code, -32602);
   assert.match(await mcp.denied('memory_forget', { key, expectedRevision: 1 }), /409/);
   const forget = { key, expectedRevision: 2, requestId: 'forget-inn' };
@@ -152,6 +153,17 @@ test('引文仅来自同范围的已保存回合，历史查询需显式启用',
   assert((await history.request('tools/list')).result.tools.some(x => x.name === 'memory_history_search'));
   assert((await history.ok('memory_history_search', { query: marker })).hits.some(hit => hit.excerpt.includes(marker)));
   assert.deepEqual((await history.ok('memory_history_search', { query: marker, scope })).hits, []);
+  for (const [turnId, user] of [['original', '编号 atlas-42'], ['similar', '编号 atlas_42']]) {
+    assert.equal((await service.call('/v1/turns', { sessionId, turnId, user, assistant: '收到' })).status, 200);
+  }
+  const lookup = { query: 'atlas-42', limit: 1, kind: 'turn' };
+  assert.match(await mcp.denied('memory_history_search', lookup), /禁用/u);
+  const first = await history.ok('memory_history_search', lookup);
+  assert.equal(first.hits[0].turnId, 'original');
+  assert.equal(first.hits[0].identifierMatch, 'exact');
+  const next = await history.ok('memory_history_search', { ...lookup, cursor: first.nextCursor });
+  assert.equal(next.hits[0].identifierMatch, 'similar');
+  assert.equal(next.nextCursor, null);
 });
 
 test('认识页仅返回生效段落，草稿、失效引用、撤权和其他池均不可见', { timeout: 15000 }, async t => {

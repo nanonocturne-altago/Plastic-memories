@@ -1,4 +1,4 @@
-window.createMemoryHistory = function (core, navigation, { openDialog, destination }) {
+window.createMemoryHistory = function (core, navigation, { openDialog, destination, selectTab, compareTexts }) {
   const { state, el, node, button, connection, request, loadView, status } = core;
   const { date, viewAvailable, cancelSearch, updatePaging, rowAnchor, detailHeader, focusDetail } = navigation;
 
@@ -29,36 +29,53 @@ window.createMemoryHistory = function (core, navigation, { openDialog, destinati
     if (!append) target.replaceChildren();
     if (!append && !result.hits.length) target.append(node('p', 'memory-empty', '覆盖范围内没有找到这段原文。'));
     for (const hit of result.hits) {
-      const row = button('', () => void showOriginal(hit.documentId, hit.offset, false, row), 'memory-row');
-      row.append(node('span', 'memory-row-text', hit.volume ? hit.title.replace(/\.md$/u, '') : hit.excerpt),
-        node('span', 'memory-row-meta', `${hit.date} · ${hit.kind === 'turn' ? '回合副本' : hit.volume ? '会话归档 · ' + hit.volume.label + ' · ' + hit.volume.turns + ' 轮' : '归档文件 · ' + hit.title}${hit.truncated ? ' · 记录可能截断' : ''}`));
+      const row = button('', () => void showOriginal(hit.documentId, hit.offset, false, row, hit.contentHash), 'memory-row');
+      const match = hit.identifierMatch === 'exact' ? '精确匹配 · ' : hit.identifierMatch === 'similar' ? '近似匹配 · ' : '';
+      row.append(node('span', 'memory-row-text', hit.volume && !match ? hit.title.replace(/\.md$/u, '') : hit.excerpt),
+        node('span', 'memory-row-meta', `${match}${hit.date} · ${hit.kind === 'turn' ? '回合副本' : hit.volume ? '会话归档 · ' + hit.volume.label + ' · ' + hit.volume.turns + ' 轮' : '归档文件 · ' + hit.title}${hit.truncated ? ' · 记录可能截断' : ''}`));
       target.append(row);
     }
     state.nextPage = result.nextCursor ?? null;
     updatePaging();
   }
 
-  async function showOriginal(documentId, offset = 0, append = false, row) {
+  async function showOriginal(documentId, offset = 0, append = false, row, contentHash) {
     if (!viewAvailable() || !state.listing) return;
     cancelSearch();
     const ticket = ++state.originalGeneration, view = state.generation;
     if (row) state.historyAnchor = rowAnchor(row);
     try {
-      const result = await request('expand', { documentId, offset, maxChars: 2500 }, state.listing.location);
+      const result = await request('expand', { documentId, offset, maxChars: 2500, contentHash }, state.listing.location);
       if (ticket !== state.originalGeneration || view !== state.generation || state.tab !== 'history') return;
+      if (result.documentId !== documentId || result.offset !== offset || (contentHash && contentHash !== result.contentHash))
+        throw new Error('原文版本或位置已变化，请重新查找。');
       const target = el('memory-original'); target.hidden = false;
       if (!append) {
         target.replaceChildren();
         const heading = detailHeader(target, result.kind === 'turn' ? '回合副本' : result.title || '归档文件', state.historyAnchor);
         target.append(node('p', 'memory-row-meta', [result.date, result.volume ? '会话归档 · ' + result.volume.label + ' · ' + result.volume.turns + ' 轮' : result.kind === 'archive' ? '归档文件' : '', '只读'].filter(Boolean).join(' · ')));
-        if (offset) target.append(button('从头查看', () => void showOriginal(documentId)));
+        if (offset) target.append(button('从头查看', () => void showOriginal(documentId, 0, false, row, result.contentHash)));
         if (result.truncated) target.append(node('p', 'memory-boundary', '这份文字副本可能截断，以下仅为当时保存的内容。'));
         target.append(node('pre', 'memory-source', result.text));
         focusDetail(heading);
       } else target.querySelector('.memory-source').textContent += result.text;
       target.querySelector('.memory-expand-more')?.remove();
-      if (result.nextOffset !== null) target.append(button('继续展开', () => void showOriginal(documentId, result.nextOffset, true), 'button memory-expand-more'));
-    } catch (error) { if (ticket === state.originalGeneration && view === state.generation) status(error.message || '原文不可用。', true); }
+      if (result.nextOffset !== null) {
+        if (result.kind === 'archive' && !result.contentHash) target.append(node('p', 'memory-boundary', '旧版服务未提供归档版本，无法安全续页。'));
+        else target.append(button('继续展开', () => void showOriginal(documentId, result.nextOffset, true, row, result.contentHash), 'button memory-expand-more'));
+      }
+      status('');
+    } catch (error) {
+      if (ticket !== state.originalGeneration || view !== state.generation || state.tab !== 'history') return;
+      const message = error.message || '原文不可用。';
+      status(message, true);
+      if (append) {
+        const target = el('memory-original');
+        target.querySelector('.memory-expand-more')?.replaceWith(
+          node('p', 'memory-boundary', message + ' 已停止续页，以上内容来自先前打开的版本。'),
+          button('从头打开最新原文', () => void showOriginal(documentId, 0, false, row), 'button memory-reopen'));
+      }
+    }
   }
 
   const rerankReasons = {
@@ -86,6 +103,95 @@ window.createMemoryHistory = function (core, navigation, { openDialog, destinati
     }
   }
 
+  function renderBasis(target, basis) {
+    const unavailable = {
+      unversioned: '旧记录未保存当时的修订号，无法核对当时的正文。',
+      forgotten: '这条记忆已遗忘，当时的正文和引文已清除。',
+      unavailable: '找不到当时版本，无法还原此次依据。',
+    };
+    if (basis.state !== 'ready') {
+      target.append(node('p', 'memory-boundary', unavailable[basis.state] || unavailable.unavailable));
+      return;
+    }
+    const { atRecall, current, evidence } = basis;
+    const versions = node('div', 'memory-basis-versions');
+    for (const [label, text] of [
+      ['当时第 ' + atRecall.revision + ' 版', atRecall.text],
+      ['现行第 ' + current.revision + ' 版', current.deleted ? '已退出召回' : current.text],
+    ]) {
+      const column = node('div', 'memory-basis-column');
+      column.append(node('strong', '', label), node('p', 'memory-version-text', text));
+      versions.append(column);
+    }
+    target.append(versions);
+    if (basis.truncated || basis.projected) target.append(node('p', 'memory-row-meta',
+      '此处展示版本原文。当时的上下文' + (basis.projected ? '经过整理' : '') + (basis.truncated ? '有截短' : '') + '。'));
+    if (!current.deleted && current.revision !== atRecall.revision) {
+      target.append(compareTexts(atRecall.text, current.text, '对比当时与现行正文'));
+    }
+    if (!evidence || basis.evidenceIncomplete) target.append(node('p', 'memory-boundary', '当时未完整记录引文标识，无法补查缺失的原句。'));
+    else if (!evidence.length) target.append(node('p', 'memory-row-meta', '服务生成的上下文未为此项附加引文。'));
+    if (basis.evidenceTruncated) target.append(node('p', 'memory-row-meta', '当时的引文有截短，以下展示对应的完整来源原句。'));
+    for (const proof of evidence ?? []) {
+      if (proof.status !== 'verified') {
+        target.append(node('p', 'memory-boundary', proof.status === 'mismatch' ? '当时引用的来源与存档不一致，已停用。' : '当时引用的原句在当前范围内不可用。'));
+        continue;
+      }
+      const check = { submitted: '已核对提交文本，尚无回合存档', archived: '已与存档核对', quote_only: '旧记录仅核对过引文' };
+      target.append(node('p', 'memory-row-meta', '当时引用的' + (proof.speaker === 'assistant' ? '助手' : '用户') + '原句 · ' + check[proof.sourceCheck]),
+        node('blockquote', 'memory-quote', proof.quote));
+      if (proof.documentId && proof.sourceScope && core.sameScope(proof.sourceScope, state.activeScope)) {
+        target.append(button('查看这轮原文', async () => {
+          if (!viewAvailable() || !target.isConnected) return;
+          selectTab('history');
+          if (await loadView() === state.generation && state.tab === 'history') await showOriginal(proof.documentId);
+        }));
+      }
+    }
+    if (!current.deleted) target.append(button('打开现行记忆', () => {
+      if (!viewAvailable() || !target.isConnected) return;
+      selectTab('facts');
+      void loadView(basis.key);
+    }, 'button memory-basis-current'));
+  }
+
+  function selection(trace, row) {
+    const item = node('section', 'memory-selection'), header = node('div', 'memory-basis-header');
+    const text = node('div', 'memory-basis-caption');
+    text.append(node('span', 'memory-key', row.key));
+    if (row.revision) text.append(node('span', 'memory-row-meta', '第 ' + row.revision + ' 版'));
+    header.append(text); item.append(header);
+    if (row.forgotten || !row.revision) {
+      item.append(node('p', 'memory-row-meta', row.forgotten ? '记忆已遗忘，依据已清除。' : '旧记录缺少修订号，无法定位当时版本。'));
+      return item;
+    }
+    const body = node('div', 'memory-basis');
+    body.hidden = true;
+    const toggle = button('查看当时依据', async () => {
+      if (!viewAvailable() || !item.isConnected) return;
+      body.replaceChildren();
+      body.hidden = !body.hidden;
+      toggle.setAttribute('aria-expanded', String(!body.hidden));
+      toggle.textContent = body.hidden ? '查看当时依据' : '收起依据';
+      if (body.hidden) return;
+      const view = state.generation;
+      toggle.disabled = true;
+      body.append(node('p', 'memory-row-meta', '正在核对当时版本…'));
+      try {
+        const basis = await request('recallBasis', { traceId: trace.id, key: row.key }, state.listing.location);
+        if (!item.isConnected || view !== state.generation || state.tab !== 'recalls' || !viewAvailable()) return;
+        body.replaceChildren();
+        renderBasis(body, basis);
+      } catch {
+        if (item.isConnected && view === state.generation) body.replaceChildren(node('p', 'memory-boundary',
+          '无法读取当时依据。记录可能已过期，请刷新召回记录并确认服务已更新。'));
+      } finally { toggle.disabled = false; }
+    }, 'button memory-basis-toggle');
+    toggle.setAttribute('aria-expanded', 'false');
+    header.append(toggle); item.append(body);
+    return item;
+  }
+
   function showRecall(trace, response) {
     const target = el('memory-recalls'), record = node('article', 'library-record');
     el('memory-recall-tools').hidden = true;
@@ -107,11 +213,12 @@ window.createMemoryHistory = function (core, navigation, { openDialog, destinati
           node('p', 'memory-version-text', item.text));
       }
       if (!count) record.append(node('p', 'memory-version-text', '没有查到相关记忆。'));
-    } else {
-      const selected = trace.candidates.filter(row => row.selected);
-      for (const row of selected) record.append(node('p', 'memory-key', row.key));
-      record.append(node('p', 'memory-row-meta', selected.length ? '记录保存了当时入选的记忆标识。' : '这次没有温层记忆入选。'));
     }
+    const picked = trace.candidates.filter(row => row.selected);
+    if (response && picked.length) record.append(node('h4', '', '当时入选的温层记忆'));
+    if (picked.length) record.append(node('p', 'memory-row-meta', '仅记录服务端的入选结果。宿主可能重新排版或截短，无法据此判断模型实际看到了什么。'));
+    else if (!response) record.append(node('p', 'memory-row-meta', '这次没有温层记忆入选。'));
+    for (const row of picked) record.append(selection(trace, row));
     const block = node('details', 'library-disclosure memory-trace');
     block.append(node('summary', '', '检索详情'));
     // Construct the shareable value from numbers only. The full trace also

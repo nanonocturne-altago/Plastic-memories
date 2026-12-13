@@ -57,7 +57,10 @@ function selectRows(rows, charLimit, itemLimit, diagnostics, attachEvidence, rea
     selected.push(result);
     accepted.push(row);
     remaining -= count(safeReminderText(shortened)) + overhead;
-    Object.assign(entry, { reason, selected: true, truncated: shortened !== text });
+    // A story rule or a topic witness can supply a row outside the ranked pool.
+    // Use the revision of the row we actually selected on every path.
+    Object.assign(entry, { reason, selected: true, revision: result.revision, truncated: shortened !== text });
+    if (row.witness || result.sourceProjection || row.text !== entry.row.text) entry.projected = true;
   }
   return selected;
 }
@@ -325,6 +328,10 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   if (timelineGuidance) lines.push(timelineGuidance);
   let evidenceBudget = budget.evidenceChars;
   const display = row => {
+    // Record only evidence rendered into the service context. The host can
+    // subsequently reformat or clip it. Never copy the quotes into the trace.
+    const entry = diagnostics.get(row.key);
+    entry.evidenceIds = [];
     const text = rowLabel(row) + safeReminderText(row.text);
     if (scope.mode !== 'roleplay' && !['event', 'open_thread', 'relationship'].includes(row.kind)) return text;
     const excerpts = [];
@@ -339,6 +346,9 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
       const excerpt = count(quote) > limit ? `${clip(quote, limit - 1)}…` : quote;
       const line = `  ${who}证据「${excerpt}」`;
       excerpts.push(line);
+      if (source.evidenceId) entry.evidenceIds.push(source.evidenceId);
+      else entry.evidenceIncomplete = true;
+      if (excerpt !== quote) entry.evidenceTruncated = true;
       evidenceBudget -= count(line) + 1;
     }
     return [text, ...excerpts].join('\n');

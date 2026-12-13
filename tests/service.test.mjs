@@ -107,7 +107,7 @@ test('会话、身份、中文召回、修订和分日冷档通过正常 HTTP �
   assert.equal((await call('/v1/status', null, { authenticated: false })).status, 401);
   assert.equal((await call('/v1/status')).body.vector.state, 'disabled');
   assert.deepEqual((await call('/v1/remember', food)).body, { key: food.key, revision: 1, changed: true });
-  const revise = { ...food, text: '我喜欢桃子酸奶', requestId: 'r2' };
+  const revise = { ...food, text: '我喜欢桃子酸奶', requestId: 'r2', expectedRevision: 1 };
   assert.equal((await call('/v1/remember', revise)).body.revision, 2);
   assert.equal((await call('/v1/remember', food)).body.revision, 1);
   assert.equal((await call('/v1/remember', { ...food, text: '不同内容' })).status, 409);
@@ -139,7 +139,7 @@ test('会话、身份、中文召回、修订和分日冷档通过正常 HTTP �
   assert.equal((await reopened.call(day)).body.markdown, `${markdown}\n`);
   const saved = await reopened.call('/v1/turns?sessionId=session-test&turnId=5');
   assert.equal(saved.body.assistant_text, turn.assistant);
-  assert.equal((await reopened.call('/v1/forget', { requestId: 'r4', key: food.key })).body.changed, true);
+  assert.equal((await reopened.call('/v1/forget', { requestId: 'r4', key: food.key, expectedRevision: 2 })).body.changed, true);
   assert.equal((await reopened.call('/v1/remember', { ...extracted, requestId: 'extract-3' })).body.changed, false);
   assert.equal((await reopened.call('/v1/context', { query: '桃子酸奶' })).body.memories.length, 0);
 });
@@ -406,7 +406,7 @@ test('一次性 Qdrant 服务完成向量召回、断线降级、恢复补写和
   assert.deepEqual(snapshots.result, []);
 
   embeddingsAvailable = false;
-  const revise = { ...food, requestId: 'r2', text: '更喜欢冰红茶' };
+  const revise = { ...food, requestId: 'r2', text: '更喜欢冰红茶', expectedRevision: 1 };
   await call('/v1/remember', revise);
   const fallback = (await call('/v1/context', { query: '哪种冰红茶' })).body;
   assert.equal(fallback.mode, 'keyword');
@@ -425,7 +425,7 @@ test('一次性 Qdrant 服务完成向量召回、断线降级、恢复补写和
   await indexed();
   assert.deepEqual(await states(), ['ready', 'ready']);
   assert.equal((await call('/v1/context', { query: '餐后甜点' })).body.memories.length, 0);
-  await call('/v1/forget', { key: food.key, requestId: 'r3' });
+  await call('/v1/forget', { key: food.key, requestId: 'r3', expectedRevision: 2 });
   await indexed();
   const collectionInfo = await fetch(`${address}/collections/${vector.collection}`).then(res => res.json());
   assert.equal(collectionInfo.result.points_count, 0);

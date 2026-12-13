@@ -117,6 +117,10 @@ window.createMemoryFacts = function (core, navigation, dialogs, { kinds, selectT
         const controls = node('div', 'memory-filters'); controls.append(mode, world, timeline, classify); target.append(controls);
       } else renderEditor(target, current, key);
       target.append(metadata);
+      if (!current.deleted && state.loadedVersions[0]?.evidence.some(e => e.status === 'mismatch')) {
+        const effect = current.origin === 'dsh-extracted' ? '已暂停自动召回这条记忆。' : '已保留人工确认的正文。';
+        target.append(node('p', 'memory-boundary', '引文来源与存档不一致。' + effect + '请在版本记录中核对。'));
+      }
       if (detail.manualUndo && !current.deleted) {
         const undo = button(detail.manualUndo === 'manual_add' ? '撤回这条补记' : '撤回上次更正', () =>
           void previewUndo(detail, key));
@@ -132,6 +136,8 @@ window.createMemoryFacts = function (core, navigation, dialogs, { kinds, selectT
           block.append(compareTexts(base.text, candidate.text, '对比候选与第 ' + base.revision + ' 版'));
         }
         if (candidate.evidence) block.append(node('blockquote', 'memory-quote', candidate.evidence));
+        const mismatch = candidate.evidenceStatus === 'mismatch';
+        if (mismatch) block.append(node('p', 'memory-boundary', '引文来源与存档不一致，无法采纳这条候选。'));
         if (candidate.status !== 'pending' || candidate.baseRevision !== current.revision) {
           block.append(node('p', 'memory-row-meta', '当前版本已变化，此候选仅供查阅。'));
         } else {
@@ -146,7 +152,8 @@ window.createMemoryFacts = function (core, navigation, dialogs, { kinds, selectT
           };
           const accept = button('采纳更正', () => resolve(true), 'button primary');
           const reject = button('保留原记忆', () => resolve(false));
-          controls.append(accept, reject); block.append(controls);
+          if (!mismatch) controls.append(accept);
+          controls.append(reject); block.append(controls);
         }
         target.append(block);
       }
@@ -172,8 +179,18 @@ window.createMemoryFacts = function (core, navigation, dialogs, { kinds, selectT
         if (!version.evidence.length && !version.deleted) block.append(node('p', 'memory-row-meta', '未保存原句证据。'));
         for (const evidence of version.evidence) {
           if (evidence.quote) block.append(node('blockquote', 'memory-quote', evidence.quote));
-          const label = evidence.status === 'verified' ? `已核对${evidence.speaker === 'assistant' ? '助手' : '用户'}原句` : evidence.status === 'confirmed' ? '手动确认，未附原句' : '旧记录未保留原句';
-          block.append(node('p', 'memory-row-meta', label));
+          const speaker = evidence.speaker === 'assistant' ? '助手' : '用户';
+          let label = '旧记录未保留原句';
+          if (evidence.status === 'confirmed') label = '手动确认，未附原句';
+          if (evidence.status === 'verified') {
+            if (evidence.sourceCheck === 'submitted') label = `已核对提交的${speaker}原句，尚无回合存档。`;
+            else if (evidence.sourceCheck === 'quote_only') label = `存档中有这句${speaker}原话，旧记录无法比对整段发言。`;
+            else if (evidence.sourceCheck === 'archived') label = `已与存档核对${speaker}原句和整段发言。`;
+            else label = `已核对${speaker}原句，旧版服务未提供存档核对结果。`;
+            if (evidence.quoteRange === null) label += '这句话出现多次，无法确定具体位置。';
+          }
+          if (evidence.status === 'mismatch') label = `${speaker}引文来源与存档不一致，已停用这条引文。`;
+          block.append(node('p', evidence.status === 'mismatch' ? 'memory-boundary' : 'memory-row-meta', label));
           if (evidence.documentId && evidence.sourceScope && !sameScope(evidence.sourceScope, state.activeScope)) {
             block.append(node('p', 'memory-boundary', '该证据的整轮原文仍在原范围，请切换到对应范围的历史原文查看。'));
           } else if (evidence.documentId) block.append(button('查看这轮原文', async () => {
@@ -223,7 +240,8 @@ window.createMemoryFacts = function (core, navigation, dialogs, { kinds, selectT
           const choice = node('select'); choice.id = 'memory-review-choice';
           const choiceLabel = node('label', 'memory-edit-label', '处理方式'); choiceLabel.htmlFor = choice.id;
           choice.add(new Option('确认为长期事实', 'accept')); choice.add(new Option('丢弃候选', 'discard'));
-          if (review.quotes.length) body.append(node('p', 'memory-edit-label', '依据原句'));
+          if (review.sourceMismatch) body.append(node('p', 'memory-boundary', '引文来源与存档不一致，请独立核对。确认后只保存人工正文。'));
+          if (review.quotes.length) body.append(node('p', 'memory-edit-label', review.sourceMismatch ? '待核对引文' : '依据原句'));
           for (const q of review.quotes) body.append(node('blockquote', 'memory-quote', (q.speaker === 'assistant' ? '搭子' : '用户') + ' · ' + q.quote));
           const original = node('p', 'memory-version-text', review.text); original.hidden = true;
           choice.onchange = () => {
@@ -243,7 +261,7 @@ window.createMemoryFacts = function (core, navigation, dialogs, { kinds, selectT
             afterSave: () => { if (view === state.generation) return loadView(); } });
         }
         const row = button('', reviewDialog, 'memory-row');
-        row.append(node('span', 'memory-row-text', review.text), node('span', 'memory-row-meta', '核对原句'));
+        row.append(node('span', 'memory-row-text', review.text), node('span', 'memory-row-meta', review.sourceMismatch ? '来源不一致' : '核对原句'));
         rows.append(row);
       }
       reviewItems.replaceChildren(rows);

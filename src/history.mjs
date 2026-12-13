@@ -1,7 +1,7 @@
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { dayOffset, localDate, localTimestamp, systemTimeZone } from './date.mjs';
-import { historyId } from './history-store.mjs';
+import { historyId, historyIdentifier, identifierPosition } from './history-store.mjs';
 import { recallTerms, tailPhrases, terms } from './text.mjs';
 import { legacyScope, realScope, scopeKey } from '../dsh/scope.mjs';
 
@@ -9,12 +9,15 @@ export class HistoryError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-function readSearchCursor(cursor, fingerprint, query) {
+function readSearchCursor(cursor, fingerprint, query, code) {
   if (cursor == null) return undefined;
   try {
     if (!/^[A-Za-z0-9_-]+$/.test(cursor)) throw new Error();
     const after = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-    if (after.fingerprint !== fingerprint || !(query.trim() ? ['fts', 'literal'] : ['recent']).includes(after.order)
+    const orders = query.trim() ? ['fts', 'literal'] : ['recent'];
+    if (code) orders.push('identifier');
+    if (after.fingerprint !== fingerprint || !orders.includes(after.order)
+        || (after.order === 'identifier' && after.rank !== 0)
         || (after.order === 'fts' && !terms(query).length)
         || typeof after.id !== 'string' || !/^[a-f0-9]{64}$/.test(after.id)
         || typeof after.eventAt !== 'string' || !Number.isFinite(Date.parse(after.eventAt)) || !Number.isFinite(after.rank)) {
@@ -28,7 +31,7 @@ const maxArchiveBytes = 2 * 1024 * 1024;
 export const conversationPageChars = 8000;
 const conversationsPath = 'contexts/real/conversations';
 const archivePagePath = /^contexts\/real\/conversations\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/([a-f0-9]{64})\/(\d{4}-\d{2}-\d{2})-(\d{6,})\.md$/;
-const source = (row, volume) => ({ documentId: row.id, kind: row.kind, title: row.title,
+const source = (row, volume) => ({ documentId: row.id, contentHash: row.content_hash, kind: row.kind, title: row.title,
   date: row.date, eventAt: row.event_at, sessionId: row.session_id, turnId: row.turn_id,
   path: row.source_path, ...(volume ? { volume } : {}), truncated: Boolean(row.truncated) });
 
@@ -55,7 +58,11 @@ function excerpt(text, query, max = 320, focus) {
     if (found > hits) { best = at; hits = found; }
   }
   const anchor = focus ? lower.indexOf(focus.toLowerCase()) : -1;
-  const start = Math.max(0, Array.from(text.slice(0, anchor >= 0 ? anchor : best)).length - 60);
+  return excerptAt(text, anchor >= 0 ? anchor : best, max);
+}
+
+function excerptAt(text, position, max = 320) {
+  const start = Math.max(0, Array.from(text.slice(0, position)).length - 60);
   const chars = Array.from(text), end = Math.min(chars.length, start + max);
   return { text: `${start ? '…' : ''}${chars.slice(start, end).join('')}${end < chars.length ? '…' : ''}`, offset: start };
 }
@@ -130,7 +137,7 @@ export function createHistoryService(config, store) {
           const volume = store.volumes?.describe(path);
           if (!stat.isFile() || (!volume && stat.size > maxArchiveBytes)) { skipped++; continue; }
           ids.add(id);
-          const signature = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+          const signature = `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`;
           const candidate = /\d{4}-\d{2}-\d{2}/.exec(path)?.[0];
           const declaredDay = candidate && Number.isFinite(Date.parse(candidate))
             && new Date(`${candidate}T00:00:00Z`).toISOString().slice(0, 10) === candidate ? candidate : null;
@@ -248,13 +255,18 @@ export function createHistoryService(config, store) {
       // When a mounted archive cannot be read completely, do not present a cached
       // document as if its source had just been checked.
       const searchKind = archiveStatus.available ? kind : (kind === 'archive' ? 'unavailable' : 'turn');
-      const fingerprint = historyId(store.id, scopeKey(scope), query, date, searchKind, systemTimeZone());
-      const after = readSearchCursor(cursor, fingerprint, query);
+      const code = historyIdentifier(query);
+      // An old FTS-only cursor cannot resume the new two-part ordering.
+      const fingerprint = historyId(store.id, scopeKey(scope), query, date, searchKind, systemTimeZone(),
+        ...(code ? ['identifier-v1'] : []));
+      const after = readSearchCursor(cursor, fingerprint, query, code);
       const rows = store.history.search(query, { date, kind: searchKind, limit: limit + 1, scope, after });
       const page = rows.slice(0, limit);
       const hits = page.map(row => {
-        const snippet = excerpt(row.text, query);
-        return { ...source(row, row.source_path && store.volumes?.describe(row.source_path)), excerpt: snippet.text, offset: snippet.offset };
+        const exact = row.search_order === 'identifier';
+        const snippet = exact ? excerptAt(row.text, identifierPosition(row.text, code)) : excerpt(row.text, query);
+        return { ...source(row, row.source_path && store.volumes?.describe(row.source_path)), excerpt: snippet.text, offset: snippet.offset,
+          ...(code ? { identifierMatch: exact ? 'exact' : 'similar' } : {}) };
       });
       const last = page.at(-1);
       const nextCursor = rows.length > limit ? Buffer.from(JSON.stringify({ fingerprint, order: last.search_order,
@@ -265,12 +277,20 @@ export function createHistoryService(config, store) {
           earliestOffset: dayOffset(coverage.earliest), latestOffset: dayOffset(coverage.latest) },
         boundary: '仅检索已保存的文字副本和当前冷档；未保存、已截断或未导入的历史不在覆盖范围。' };
     },
-    async expand({ documentId, offset = 0, maxChars = 2500, scope = realScope }) {
+    async expand({ documentId, contentHash, offset = 0, maxChars = 2500, scope = realScope }) {
       await refresh();
       const row = store.history.get(documentId);
       if (!row || row.scope_key !== scopeKey(scope) || (row.kind === 'archive' && !archiveStatus.available)) throw new HistoryError(404, '原文不可用或不在当前记忆模式。');
+      if (contentHash !== undefined) {
+        if (typeof contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(contentHash)) throw new HistoryError(400, '原文版本 contentHash 无效。');
+        // Verify the same immutable row we slice below. A replacement may be
+        // shorter than the old offset, but a version conflict still comes first.
+        if (contentHash !== row.content_hash) throw new HistoryError(409, '原文版本已变化，请重新查找并打开最新原文。');
+      }
       const chars = Array.from(row.text);
       if (offset > chars.length) throw new HistoryError(400, '展开位置超出原文范围。');
+      if (row.kind === 'archive' && offset > 0 && contentHash === undefined)
+        throw new HistoryError(409, '分段展开归档需要上一页或搜索结果中的 contentHash，请从头重新打开。');
       const end = Math.min(chars.length, offset + maxChars);
       return { ...source(row, row.source_path && store.volumes?.describe(row.source_path)), text: chars.slice(offset, end).join(''), offset,
         nextOffset: end < chars.length ? end : null, totalChars: chars.length,

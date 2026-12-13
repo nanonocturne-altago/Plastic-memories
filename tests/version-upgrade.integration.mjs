@@ -7,7 +7,7 @@ import { startMemory, tempDir } from './helpers.mjs';
 
 test('旧构建升级后保留多池记忆、证据和遗忘状态，按库版本验证回退', async t => {
   const previous = process.env.FISH_MEMORY_TEST_PREVIOUS_SOURCE;
-  assert(previous, '设置 FISH_MEMORY_TEST_PREVIOUS_SOURCE 为 0.4.1 源码目录');
+  assert(previous, '设置 FISH_MEMORY_TEST_PREVIOUS_SOURCE 为修复前源码目录');
   const old = await import(pathToFileURL(join(previous, 'tests/helpers.mjs')));
   const dir = await tempDir();
   const scope = { mode: 'roleplay', worldId: 'harbor', timelineId: 'main' };
@@ -37,9 +37,9 @@ test('旧构建升级后保留多池记忆、证据和遗忘状态，按库版�
 
   const upgraded = await startMemory(t, dir, settings);
   const status = (await upgraded.call('/v1/status')).body;
-  assert.equal(status.program.version, '0.5.0');
-  assert.equal(status.schemaVersion, 4);
-  assert([3, 4].includes(initialStatus.schemaVersion));
+  assert.equal(status.program.version, '0.6.1');
+  assert.equal(status.schemaVersion, 5);
+  assert([3, 4, 5].includes(initialStatus.schemaVersion));
   assert.deepEqual((await upgraded.call('/v1/pools')).body.pools.map(pool => [pool.name, pool.storeId]), pools);
   const details = await Promise.all(scopes.map(options => readDetail(upgraded, options)));
   // New metadata is permitted. Fields from the original release must survive.
@@ -58,7 +58,7 @@ test('旧构建升级后保留多池记忆、证据和遗忘状态，按库版�
     const restored = await tempDir();
     for (const subdir of ['', 'pools/second']) {
       const folder = join(dir, subdir, 'migration-backups');
-      const snapshots = (await readdir(folder)).filter(name => name.startsWith('before-schema-4-'));
+      const snapshots = (await readdir(folder)).filter(name => name.startsWith(`before-schema-${status.schemaVersion}-`));
       assert.equal(snapshots.length, 1);
       await mkdir(join(restored, subdir), { recursive: true });
       await copyFile(join(folder, snapshots[0]), join(restored, subdir, 'fish-memory.sqlite'));

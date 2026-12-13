@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHistoryStore, turnDocument } from './history-store.mjs';
 import { projectProperty, userAssertions } from '../dsh/memory-contract.mjs';
 
-export const schemaVersion = 4;
+export const schemaVersion = 5;
 
 export function factSlot(text, kind, pack) {
   const property = kind === 'fact' && projectProperty(text, pack);
@@ -165,6 +165,20 @@ export function migrateStore(db, path, pack) {
       db.exec(`UPDATE ${table} SET logical_key=${key} WHERE logical_key=''`);
     }
     add('memory_evidence', 'speaker', "TEXT NOT NULL DEFAULT 'user'");
+    add('memory_evidence', 'source_hash', 'TEXT');
+    add('memory_evidence', 'source_scope_key', 'TEXT');
+    if (existing && from < 5) {
+      // A v4 quote can be checked against an archived speaker, but their original
+      // submission hash cannot be reconstructed from a later turn.
+      db.exec(`UPDATE memory_evidence AS e SET source_scope_key=(
+          SELECT r.scope_key FROM memory_revisions r WHERE r.memory_key=e.memory_key AND r.revision=e.revision)
+        WHERE e.status='verified' AND e.source_scope_key IS NULL;
+        UPDATE memory_evidence AS e SET status='mismatch' FROM turns AS t
+        WHERE e.status='verified' AND t.session_id=e.session_id AND t.turn_id=e.turn_id
+          AND (t.scope_key IS NOT e.source_scope_key OR NOT coalesce(length(e.quote),0)
+            OR e.speaker NOT IN ('user','assistant')
+            OR instr(CASE e.speaker WHEN 'user' THEN t.user_text ELSE t.assistant_text END,e.quote)=0);`);
+    }
     add('memory_conflicts', 'evidence_json', "TEXT NOT NULL DEFAULT '[]'");
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS memory_context_key ON memories(scope_key,logical_key)');
     db.exec('CREATE INDEX IF NOT EXISTS history_context ON history_documents(scope_key,event_at)');
@@ -197,9 +211,11 @@ export function migrateStore(db, path, pack) {
           AND r.revision=m.revision AND r.action='remember') AND NOT EXISTS (SELECT 1 FROM memories peer
           WHERE peer.scope_key=m.scope_key AND peer.fact_slot=m.fact_slot AND peer.deleted=0 AND peer.key<>m.key
             AND peer.event_at>=m.event_at)))`);
-    // The persistent view keeps older installations readable. A disabled pack
-    // uses ordinary live rows on this connection, regardless of saved slot hashes.
-    if (!pack) db.exec('CREATE TEMP VIEW recallable_memories AS SELECT * FROM main.memories WHERE deleted=0');
+    // With no domain pack, ignore saved slot hashes. In both modes quarantine
+    // inconsistent automatic claims without erasing the user's audit history.
+    db.exec(`CREATE TEMP VIEW recallable_memories AS SELECT m.* FROM main.${pack ? 'recallable_memories' : 'memories'} m
+      WHERE m.deleted=0 AND (m.origin<>'dsh-extracted' OR NOT EXISTS (
+        SELECT 1 FROM memory_evidence e WHERE e.memory_key=m.key AND e.revision=m.revision AND e.status='mismatch'))`);
     if (backup) db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('migration_backup', backup);
     if (from < schemaVersion) db.exec(`PRAGMA user_version=${schemaVersion}`);
     db.exec('COMMIT');

@@ -1,12 +1,14 @@
 # Plastic memories
 
+**0.6.1 · Build 96** 支持按完整编号查找历史原文。输入 `ORD-2026-8841-v2` 时，精确匹配会排在近似结果之前。查看召回记录时，也可以核对当时实际使用的引文和修订版本。
+
 **一个方便所有用户查看、整理和备份聊天记忆的控制台。** 当助手把一件事记反了，或把故事里的约定带进现实，你可以找到它记下的那一条，核对双方原话，修正内容，再查看下次对话召回了什么。
 
 **本项目采用 MIT 许可证，个人与商业用途均可免费使用。** 原创代码自 Build 92 起统一按 [MIT](LICENSE) 授权，允许修改、再分发与私有部署，只需保留版权与许可声明。
 
-项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。0.5.x 为兼容已有安装沿用历史包名 `fish-buddy-memory`（服务）和 `dsh-fish-buddy-memory`（DSH 插件），本项目与 Yuuyuko-uu 维护的同类项目相互独立。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
+项目早期使用 `fish-buddy-memory` 作为构建名称，后来更名为 **Plastic memories**。为兼容已有安装，记忆服务和 DSH 插件沿用历史包名 `fish-buddy-memory` 和 `dsh-fish-buddy-memory`。本项目与 Yuuyuko-uu 维护的同类项目相互独立。看到 `fish-buddy-memory.json` 时，请保留原文件名，宿主会按这个名称读取配置。
 
-[下载 Build 94 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build94) · [更新历史](UPDATE_HISTORY.md) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
+[下载 0.6.1 Build 96 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build96) · [更新历史](UPDATE_HISTORY.md) · [安装](#安装) · [MCP 客户端接入](#mcp-客户端接入) · [第一次连接](#第一次连接) · [管理记忆](#管理记忆) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试) · [引用与鸣谢](#引用与鸣谢)
 
 ![Build 90 网页控制台的记忆库，显示当前浏览范围、四个标签页、候选和长期记忆列表](docs/images/memories.png)
 
@@ -14,7 +16,7 @@
 
 ## 安装
 
-在 Build 94 的 Release 附件中选择适合本机的安装包，并下载同页的 `SHA256SUMS.txt`。[Build 94 下载页](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build94)
+从 [Build 96 下载页](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build96) 选择适合本机的安装包，并下载同页的 `SHA256SUMS.txt`。从旧版升级前请先[备份记忆和配置](#备份与恢复)，并同步更新服务和 DSH 插件。
 
 | 使用环境 | 下载或准备 | 启动方式 |
 | --- | --- | --- |
@@ -64,10 +66,10 @@
 下载后可在终端计算 DMG 的 SHA-256，与 `SHA256SUMS.txt` 中同名文件的一行比对。
 
 ```sh
-shasum -a 256 Plastic-memories-0.5.0-build94-macos-arm64-test.dmg
+shasum -a 256 Plastic-memories-0.6.1-build96-macos-arm64-test.dmg
 ```
 
-双击 DMG，把「Plastic memories」拖入「应用程序」，再从那里打开。本预发布版使用临时签名，尚未经过 Apple 公证。如果首次打开被拦截，请确认文件来源与校验值，关闭提醒，再到「系统设置 → 隐私与安全性」找到 Plastic memories，点「仍要打开」并确认。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
+打开 DMG，把「Plastic memories」拖入「应用程序」，并将「Plastic memories 服务」复制到本机可写目录。本预发布版使用临时签名，尚未经过 Apple 公证。如果首次打开被拦截，请先确认文件来源与校验值。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
 
 要让 Mac 托管记忆服务，在「服务与存储」选择本机 Node.js 或 Docker Compose，点击「保存并启动」。首次启动时选择已从 DMG 复制到本机可写位置的「Plastic memories 服务」目录。之后可在这一页查看日志、保存配置和关闭服务。
 
@@ -142,7 +144,9 @@ dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 
 ## 管理记忆
 
-在「记忆库 → 历史原文」选择「归档文件」可查看会话卷。打开「保存文字副本」后，同一会话的回合持续写入同一份 Markdown。宿主能报告压缩范围时按实际压缩的完整回合分卷，其他宿主每满 100 轮封卷。日期筛选、覆盖范围和会话卷采用记忆服务所在系统的时区。日期旁仅显示 UTC 偏移，卷内各回合带有当时的偏移。列表和详情显示卷号、状态及轮数。现实和各剧情线分别归档。
+在「记忆库 → 历史原文」查编号时，单独输入完整编号并保留大小写和分隔符。例如搜索 `ash-r42-upper`，原样出现的记录排在 `ash_r42_upper` 等近似结果前面。点开精确匹配可直接核对编号所在段落。同一编号的多条记录按时间从新到旧排列，判断哪次更正生效仍需看原文。
+
+选择「归档文件」可查看会话卷。打开「保存文字副本」后，同一会话的回合持续写入同一份 Markdown。宿主能报告压缩范围时按实际压缩的完整回合分卷，其他宿主每满 100 轮封卷。日期筛选、覆盖范围和会话卷采用记忆服务所在系统的时区。日期旁仅显示 UTC 偏移，卷内各回合带有当时的偏移。列表和详情显示卷号、状态及轮数。现实和各剧情线分别归档。
 
 从长期记忆详情展开「版本记录」可查看最近两版和原句证据，点「对比」能逐处查看改动。候选会标出提取时依据的版本。需要跨页比较时，先点「更早版本」。勾选「按日期分组」可按系统日期浏览当前查找结果，日期旁的计数说明已加载的范围。召回记录的「复制诊断摘要」只复制候选数、选中数和耗时三项。
 
@@ -153,7 +157,7 @@ dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 | 查清助手记住了什么 | 在「记忆库」选择池和范围，搜索关键词。打开条目可查看正文、修订记录和已有证据 |
 | 补上一段漏记的经历 | 在「长期记忆」点「补记一条」，选择类型、填写内容，在「保存补记」旁核对记忆池和现实／剧情线 |
 | 更正一条记反的约定 | 打开原条目，在详情核对说话者和原句，再保存更正。详情可以撤回上次更正，或撤回整条补记 |
-| 排查为什么想起这件事 | 在「召回记录」查看本次查询的命中项与实际使用的策略。在「历史原文」按关键词或日期回查已保存的文本 |
+| 排查为什么想起这件事 | 在「召回记录」选择一次查询，点「查看当时依据」核对当时版本、来源原句和现行正文。需要更正时点「打开现行记忆」 |
 | 调整召回 | 在「模型与召回」设置关键词或混合检索。混合检索合并关键词和向量候选，可再由对话 API 或兼容的本地重排模型判别 |
 | 记录共同经历和关系 | 在绑定会话启用自动提取。系统从双方发言中提取偏好、共同经历、约定和关系，保留核对过的引文及说话者 |
 | 理解概览状态 | 悬停状态灯可查看原因。服务与向量库、会话绑定、事实提取分别检查。自动提取成功后会更新提取状态 |
@@ -167,6 +171,10 @@ dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 在「概览 → 记忆层」可按当前池和现实／剧情范围打开 L3a 原文档案和 L3b 认识页。L3a 分列文字副本、Markdown 归档和所选会话上报的两项权限。L3b 可分别查看已生效内容、待审核草稿和失效引用。审核、撤销或更正来源后，返回概览即可核对变化。聊天仅读取仍获授权且依据有效的生效段落。
 
 ## 备份与恢复
+
+**0.6.1 升级说明**　从 0.6.0 Build 95 升级沿用 SQLite Schema 5。打开更早的低版本库时，各池先在 `migration-backups/` 中写入并校验快照，再升级到 Schema 5。回退到不支持 Schema 5 的旧程序前，请停服并恢复对应的升级前快照。快照不包含升级后的修改。
+
+通过 HTTP、DSH 或 MCP 修改或遗忘已有记忆时，先核对当前内容，再提交同一记忆池和范围内的修订号 `expectedRevision`。新建可填 0 或省略。冲突后需要重新核对。[接口说明](docs/technical-reference.md)
 
 在「导出与备份」可分别备份服务配置、DSH 配置、记忆数据库、Markdown 冷档和向量快照。「全量备份」把所有记忆池打进一个 ZIP。备份可能含会话内容和服务凭据，请保存在你控制的位置。
 
@@ -182,7 +190,7 @@ npm test                  # 服务、记忆范围、备份与恢复
 node --test tests/chinese-short-queries.test.mjs  # 单独复现默认与实验召回的对照
 npm run test:compose      # 需要 Docker，使用独立 Compose 项目和临时卷
 npm run build:macos       # 需要 Mac 和 Xcode 命令行工具
-python3 scripts/build-macos-test-dmg.py 0.5.0  # 按指定版本构建并校验 Mac 测试镜像
+python3 scripts/build-macos-test-dmg.py 0.6.1  # 按指定版本构建并校验 Mac 测试镜像
 python3 scripts/build-windows-portable.py --edition web       # 默认浏览器 GUI，Windows x64
 python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 窗口，Windows x64
 ```
@@ -195,18 +203,18 @@ Plastic memories 原创代码采用 [MIT 许可证](LICENSE)，允许商用、�
 
 Build 90、91 与 Build 92 及以后均按 MIT 授权，先前按 MIT 发放的授权继续有效。第三方组件各自遵循原许可。 如果你在自己的项目、文章或视频里用到了 Plastic memories，欢迎提一句项目名，并附上[项目链接](https://github.com/nanonocturne-altago/Plastic-memories)。随包组件各自的许可和来源见[第三方来源与鸣谢](ACKNOWLEDGMENTS.md)。
 
-引用 Build 94 可写为 **nanonocturne-altago (2026). Plastic memories (0.5.0, Build 94) [Software].** 这一引用适用于 macOS 和两个 Windows 发行包。复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 94 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build94)
+引用当前版本可写为 **nanonocturne-altago (2026). Plastic memories (0.6.1, Build 96) [Software].** 复现实验时，请记录实际构建、宿主、模型及原文读取设置。[机器可读引用](CITATION.cff) · [Build 96 发行记录](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build96)
 
 <details>
 <summary>复制 BibTeX 引用</summary>
 
 ```bibtex
-@software{plastic_memories_build94,
+@software{plastic_memories_build96,
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
-  version = {0.5.0-build94},
+  version = {0.6.1-build96},
   year    = {2026},
-  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.5.0-build94}
+  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build96}
 }
 ```
 

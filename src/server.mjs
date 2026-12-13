@@ -22,6 +22,7 @@ import { readStageSessions } from './stage-sessions.mjs';
 import { LexiconError } from './query-lexicon-store.mjs';
 import { queryLexiconAction } from './query-lexicon-api.mjs';
 import { readProgramBuild } from './program.mjs';
+import { sourceHash } from './store.mjs';
 
 const maxBodyBytes = 72 * 1024;
 const kinds = new Set(memoryKinds);
@@ -150,8 +151,9 @@ function evidenceInput(body, sessionId, turnId, store, scope) {
       if (!source?.includes(quote) || !original.includes(quote)) {
         throw new HttpError(400, '原句证据必须逐字出现在对应发言方的原文中');
       }
+      if (!original.includes(source)) throw new HttpError(400, '提交的发言与已保存的回合不一致。');
       if (body.origin === 'dsh-extracted' && !evidenceInScope(scope, original, quote)) throw new HttpError(400, '这段引文属于假设、剧情或当前模式之外的资料');
-      return { speaker: entry.speaker, quote, status: 'verified', sourceHash: createHash('sha256').update(original).digest('hex') };
+      return { speaker: entry.speaker, quote, status: 'verified', sourceHash: sourceHash(original) };
     });
     return { evidence };
   }
@@ -159,9 +161,9 @@ function evidenceInput(body, sessionId, turnId, store, scope) {
   const source = body.sourceText === undefined ? saved?.user_text : string(body.sourceText, 'sourceText', limits.turnText);
   if (!source || !source.includes(quote)) throw new HttpError(400, '原句证据必须逐字出现在用户原文中');
   const original = saved?.user_text ?? source;
-  if (!original.includes(quote)) throw new HttpError(400, '原句证据与该回合已保存的用户原文不符');
+  if (!original.includes(source)) throw new HttpError(400, '原句证据与该回合已保存的用户原文不符');
   if (body.origin === 'dsh-extracted' && !evidenceInScope(scope, original, quote)) throw new HttpError(400, '这段引文属于假设、剧情或当前模式之外的资料');
-  return { evidence: { quote, status: 'verified', sourceHash: createHash('sha256').update(original).digest('hex') } };
+  return { evidence: { quote, status: 'verified', sourceHash: sourceHash(original) } };
 }
 
 function send(response, status, body) {
@@ -202,7 +204,9 @@ function civilDate(value) {
 function recordResult(response, result) {
   if (result.conflict) throw new HttpError(409, '请求 ID 已用于另一份内容');
   if (result.ambiguousDecision) throw new HttpError(409, '同一项目属性存在多条现行事实，请先核对修订。');
+  if (result.sourceMismatch) throw new HttpError(422, '引文来源与存档不一致，不能采纳这条候选。');
   if (result.objectMismatch) throw new HttpError(422, '引文与候选的对象、属性、值或状态不一致。');
+  if (result.revisionRequired) throw new HttpError(409, '更改或遗忘已有记忆需要 expectedRevision，请先核对当前内容和修订号。');
   if (result.precondition) throw new HttpError(409, '记忆或候选已更新，请刷新后重试');
   if (result.missing) throw new HttpError(404, '未找到可用的记忆或版本');
   send(response, result.pendingObjectReview ? 202 : 200, result);
@@ -556,6 +560,11 @@ async function routePool(request, response, { pathname, searchParams, method, co
     return send(response, 200, detail);
   }
   if (pathname === '/v1/recalls' && method === 'GET') return send(response, 200, { traces: store.traces(scope) });
+  if (pathname === '/v1/recalls/basis' && method === 'GET') {
+    const basis = store.recallBasis(id(searchParams.get('traceId'), 'traceId'), id(searchParams.get('key'), 'key'), scope);
+    if (!basis) throw new HttpError(404, '未找到当前范围的召回记录或入选项，记录可能已过期。');
+    return send(response, 200, basis);
+  }
   if (pathname === '/v1/manual-memory' && method === 'POST') {
     const body = await readJson(request);
     const requestId = id(body.requestId, 'requestId');
@@ -603,7 +612,7 @@ async function routePool(request, response, { pathname, searchParams, method, co
     const body = await readJson(request);
     const documentId = id(body.documentId, 'documentId');
     if (!/^[a-f0-9]{64}$/.test(documentId)) throw new HttpError(400, '原文 ID 无效');
-    return send(response, 200, await history.expand({ documentId,
+    return send(response, 200, await history.expand({ documentId, contentHash: body.contentHash,
       offset: integer(body.offset, 'offset', 0, Number.MAX_SAFE_INTEGER, 0), maxChars: integer(body.maxChars, 'maxChars', 100, 6000, 2500), scope }));
   }
   if (pathname === '/v1/embedding-check' && method === 'POST') {

@@ -4,24 +4,24 @@ import { join } from 'node:path';
 import { apply } from '../dsh/index.mjs';
 import { startMemory, tempDir, token } from './helpers.mjs';
 
-export async function bindChat(t, realOnly, { service, pool, id = 'bound-chat' } = {}) {
+export async function bindChat(t, realOnly, { service, pool, id = 'bound-chat', prepareCall, allowHistoryRead = false } = {}) {
   const dir = await tempDir();
   service ??= await startMemory(t, dir);
   const configFile = join(dir, 'dsh.json');
-  await writeFile(configFile, JSON.stringify({ serviceUrl: service.base, token, sessionIds: [id],
+  await writeFile(configFile, JSON.stringify({ serviceUrl: service.base, token, sessionIds: [id], allowHistoryRead,
     ...(pool ? { pools: [{ name: pool, sessionIds: [id] }] } : {}), extraction: { enabled: false } }));
-  const hooks = new Map(), prompts = new Map(), tools = [{ name: 'clock' }];
+  const hooks = new Map(), prompts = new Map(), handlers = new Map(), tools = [{ name: 'clock' }];
   const session = { id, surface: { nodes: [] } };
-  const agent = { id, session, ctx: {
+  const agent = { id, session, model: { current: () => ({}) }, ctx: {
     systemPrompt: { context(entry) { prompts.set(entry.name, entry.text); return () => {}; } },
-    tools: { register(tool) { tools.push({ name: tool.name }); return () => {}; } },
+    tools: { register(tool) { handlers.set(tool.name, tool); tools.push({ name: tool.name }); return () => {}; } },
   } };
   const previous = { FISH_MEMORY_DSH_CONFIG: process.env.FISH_MEMORY_DSH_CONFIG, FISH_MEMORY_REAL_ONLY: process.env.FISH_MEMORY_REAL_ONLY };
   try {
     process.env.FISH_MEMORY_DSH_CONFIG = configFile;
     process.env.FISH_MEMORY_REAL_ONLY = realOnly ? '1' : '0';
     apply({ agents: new Map([[id, agent]]), on: (name, fn) => hooks.set(name, fn), effect: fn => t.after(fn()),
-      logger: { warn: msg => t.diagnostic(msg) }, llm: { stream: request => request } });
+      logger: { warn: msg => t.diagnostic(msg) }, llm: { prepareCall, stream: request => request } });
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -29,7 +29,7 @@ export async function bindChat(t, realOnly, { service, pool, id = 'bound-chat' }
   }
 
   let turn = 0;
-  async function chat(text) {
+  async function chat(text, onTools) {
     const step = { agent, turn: ++turn, step: 1, signal: AbortSignal.timeout(5000) };
     const emit = (type, data, extra) => hooks.get('session/event')(session, { type, data, ...extra });
     emit('turn/start', { turn });
@@ -45,6 +45,7 @@ export async function bindChat(t, realOnly, { service, pool, id = 'bound-chat' }
       messages: [message, { role: 'user', content: [{ type: 'text', text: context }] }] };
     const sent = hooks.get('llm/stream')(request, () => request);
     assert.deepEqual(sent.messages, request.messages);
+    if (onTools) await onTools(handlers, agent);
     emit('step/end', { turn, step: 1 });
     emit('turn/end', { turn, reason: { kind: 'completed' } });
     return { context, tools: sent.tools.map(tool => tool.name), system: sent.system };

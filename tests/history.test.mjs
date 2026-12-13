@@ -1,10 +1,72 @@
 import { strict as assert } from 'node:assert';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createHistoryService } from '../src/history.mjs';
 import { historyId } from '../src/history-store.mjs';
 import { tempDir, startMemory } from './helpers.mjs';
+import { bindChat } from './chat-fixture.mjs';
+
+test('归档分页锁定搜索或首页的版本，同长度改写、缩短和过期续页均不返回新版片段', async t => {
+  const dir = await tempDir(), { call } = await startMemory(t, dir);
+  const folder = join(dir, 'archive', 'contexts', 'real');
+  await mkdir(folder, { recursive: true });
+  const file = join(folder, '2026-12-01.md');
+  const before = '旧海图' + '🌊'.repeat(150) + '甲'.repeat(50);
+  const stamp = new Date('2026-12-01T08:00:00Z');
+  await writeFile(file, before);
+  await utimes(file, stamp, stamp);
+  const search = await call('/v1/history/search', { query: '旧海图', kind: 'archive' });
+  const { documentId, contentHash } = search.body.hits[0];
+  assert.match(contentHash, /^[0-9a-f]{64}$/);
+  const expand = (args = {}, options) => call('/v1/history/expand', { documentId, maxChars: 100, ...args }, options);
+  const first = (await expand()).body;
+  assert.equal(first.contentHash, contentHash);
+  assert.equal(first.nextOffset, 100);
+  const page = { contentHash, offset: first.nextOffset };
+  const second = (await expand(page)).body;
+  assert.equal(second.contentHash, contentHash);
+  const last = (await expand({ ...page, offset: second.nextOffset })).body;
+  assert.equal(first.text + second.text + last.text, before);
+  assert.equal(last.nextOffset, null);
+  assert.equal((await expand({ offset: first.nextOffset })).status, 409);
+  assert.equal((await expand({ contentHash: 'malformed' })).status, 400);
+  assert.equal((await expand(page, { headers: { 'x-fish-memory-context': JSON.stringify({ mode: 'roleplay', worldId: 'w', timelineId: 't' }) } })).status, 404);
+  await writeFile(file, before.replaceAll('甲', '乙'));
+  await utimes(file, stamp, stamp);
+  for (const args of [{ contentHash }, page]) {
+    const response = await expand(args);
+    assert.equal(response.status, 409);
+    assert.equal(response.body.text, undefined);
+  }
+  assert.notEqual((await expand()).body.contentHash, contentHash);
+  await writeFile(file, '新版本');
+  assert.equal((await expand(page)).status, 409);
+  assert.equal((await expand()).body.text, '新版本');
+});
+
+test('DSH 使用同轮首次搜索的版本，文件变化后禁止默默接续新页', async t => {
+  const dir = await tempDir(), service = await startMemory(t, dir);
+  const { chat } = await bindChat(t, false, { service, allowHistoryRead: true });
+  const folder = join(dir, 'archive', 'contexts', 'real');
+  await mkdir(folder, { recursive: true });
+  const file = join(folder, '2026-12-01.md');
+  await writeFile(file, '旧海图' + '甲'.repeat(210));
+  await chat('请查一下旧海图的原文。', async (tools, agent) => {
+    const invoke = (name, args) => tools.get(name).execute(args, { agent, callId: name, signal: AbortSignal.timeout(3000) });
+    const hit = JSON.parse(await invoke('fish_search_history', { query: '旧海图' })).hits[0];
+    const args = { documentId: hit.documentId, maxChars: 100 };
+    const first = JSON.parse(await invoke('fish_expand', args));
+    assert.equal(first.contentHash, hit.contentHash);
+    await writeFile(file, '新海图' + '乙'.repeat(215));
+    const next = await invoke('fish_expand', { ...args, offset: first.nextOffset });
+    assert.match(next, /停止拼接/);
+    assert.doesNotMatch(next, /乙/);
+    const fresh = JSON.parse(await invoke('fish_search_history', { query: '新海图' })).hits[0];
+    assert.notEqual(fresh.contentHash, first.contentHash);
+    assert.match(JSON.parse(await invoke('fish_expand', { ...args, contentHash: fresh.contentHash })).text, /^新海图/);
+  });
+});
 
 test('冷档召回丢弃越界分数，正常分数仍能读回同一页', async () => {
   const archiveDir = await tempDir();

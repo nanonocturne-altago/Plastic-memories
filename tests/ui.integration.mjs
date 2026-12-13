@@ -720,6 +720,120 @@ test('Chrome 界面完成更正、采纳、恢复、原文查阅与召回解释�
   } finally { await browser.close(); }
 });
 
+test('召回依据精确定位当次引文，可核对现行正文，归档变更时停止续页', { timeout: 45000 }, async t => {
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const dir = await tempDir(), paired = join(dir, 'paired.json');
+  const memory = await startMemory(t, join(dir, 'data'));
+  await writeFile(paired, JSON.stringify({ serviceUrl: memory.base, token, sessionIds: ['fixture'] }));
+  const key = 'visit', text = '用户参观了青瓷展览。', sessionId = 'fixture';
+  const quote = '周六我参观了青瓷展览。', other = '我确实去看过青瓷展览。';
+  async function add(user, expectedRevision) {
+    const turnId = 'proof-' + expectedRevision;
+    await memory.call('/v1/turns', { sessionId, turnId, user, assistant: '收到。' });
+    const result = await memory.call('/v1/remember', { key, text, kind: 'event', metadata: { subject: 'user' },
+      sessionId, turnId, expectedRevision, requestId: turnId, evidence: [{ speaker: 'user', quote: user }] });
+    assert.equal(result.body.revision, 1);
+  }
+  await add(quote, 0);
+  const { trace } = (await memory.call('/v1/context', { query: '青瓷展览' })).body;
+  await add(other, 1);
+  const current = '用户参观的是陶器展览。';
+  assert.equal((await memory.call('/v1/manual-memory', { key, action: 'correct', requestId: 'edit',
+    expectedRevision: 1, text: current })).body.revision, 2);
+  const folder = join(dir, 'data', 'archive', 'contexts', 'real'), file = join(folder, '2026-12-03.md');
+  await mkdir(folder, { recursive: true });
+  await writeFile(file, '旧海图' + '甲'.repeat(3000));
+  const setup = await startSetup(t, dir, paired);
+  const browser = await puppeteer.launch({ executablePath: process.env.FISH_MEMORY_TEST_CHROME
+    || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true,
+    args: ['--no-first-run', '--disable-background-networking', '--disable-extensions'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage(), errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.goto(setup.base, { waitUntil: 'networkidle0' });
+  await page.click('.nav-item[data-go=memories]');
+  async function openBasis() {
+    await page.click('#memory-tab-recalls');
+    const entry = '[data-trace="' + trace.id + '"]';
+    await page.waitForSelector(entry, { visible: true });
+    await page.click(entry);
+    assert.equal(await page.$('.memory-basis-column'), null);
+    await page.click('.memory-basis-toggle');
+    await page.waitForSelector('.memory-basis-current', { visible: true });
+    assert.deepEqual(await page.$$eval('.memory-basis-column p', rows => rows.map(e => e.textContent)), [text, current]);
+    assert.deepEqual(await page.$$eval('.memory-basis .memory-quote', rows => rows.map(e => e.textContent)), [quote]);
+  }
+  await openBasis();
+  await page.click('.memory-basis .memory-diff summary');
+  await page.waitForSelector('.memory-basis ins');
+  await page.setViewport({ width: 390, height: 840 });
+  assert(await page.$eval('.memory-selection', item => item.scrollWidth <= item.clientWidth + 1));
+  await page.click('.memory-basis-current');
+  await page.waitForFunction(text => document.querySelector('.memory-current-text')?.textContent === text, {}, current);
+  await page.waitForSelector('#memory-correct');
+  await openBasis();
+  await page.click('.memory-basis > button:not(.memory-basis-current)');
+  await page.waitForFunction(q => document.querySelector('.memory-source')?.textContent.includes(q), {}, quote);
+  await page.click('#memory-original > button:first-child');
+  await page.type('#memory-history-query', '旧海图');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#memory-history-list')?.textContent.includes('旧海图')
+    && document.querySelectorAll('#memory-history-list .memory-row').length === 1);
+  await page.click('#memory-history-list .memory-row');
+  await page.waitForSelector('.memory-expand-more', { visible: true });
+  const oldPage = await page.$eval('.memory-source', e => e.textContent);
+  await writeFile(file, '新海图' + '乙'.repeat(3100));
+  await page.click('.memory-expand-more');
+  await page.waitForSelector('.memory-reopen', { visible: true });
+  assert.equal(await page.$eval('.memory-source', e => e.textContent), oldPage);
+  await page.click('.memory-reopen');
+  await page.waitForFunction(() => document.querySelector('.memory-source')?.textContent.startsWith('新海图'));
+  await page.click('.memory-expand-more');
+  await page.waitForFunction(() => !document.querySelector('.memory-expand-more'));
+  assert.equal(await page.$eval('.memory-source', e => e.textContent), '新海图' + '乙'.repeat(3100));
+  assert.deepEqual(errors, []);
+});
+
+test('控制台仅允许打开核对过的回合，错引候选仍可拒绝', { timeout: 45000 }, async t => {
+  const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
+  const dir = await tempDir(), paired = join(dir, 'paired.json');
+  const memory = await startMemory(t, join(dir, 'data'));
+  await writeFile(paired, JSON.stringify({ serviceUrl: memory.base, token, sessionIds: ['fixture'] }));
+  const sessionId = 'fixture';
+  for (const [key, drink] of [['match', '红茶'], ['different', '乌龙茶'], ['pending', '茉莉花茶']]) {
+    const quote = '我喜欢' + drink + '。';
+    if (key === 'pending') await memory.call('/v1/remember', { requestId: 'base', key,
+      text: '用户喜欢绿茶。', kind: 'preference', eventAt: '2026-11-01T00:00:00Z' });
+    const response = await memory.call('/v1/remember', { requestId: key, key, sessionId, turnId: key,
+      text: '用户喜欢' + drink + '。', kind: 'preference', origin: 'dsh-extracted',
+      evidence: quote, sourceText: quote, eventAt: '2026-11-03T00:00:00Z' });
+    assert.equal(response.status, 200);
+    assert.equal((await memory.call('/v1/turns', { sessionId, turnId: key,
+      user: key === 'match' ? quote : '假如' + quote, assistant: '收到。' })).status, 200);
+  }
+  const setup = await startSetup(t, dir, paired);
+  const browser = await puppeteer.launch({ executablePath: process.env.FISH_MEMORY_TEST_CHROME
+    || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true,
+    args: ['--no-first-run', '--disable-background-networking', '--disable-extensions'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(setup.base, { waitUntil: 'networkidle0' });
+  await page.click('.nav-item[data-go=memories]');
+  for (const [key, expected] of [['different', '已暂停自动召回'], ['match', '已与存档核对'], ['pending', '无法采纳']]) {
+    const selector = '#memory-list [data-key="' + key + '"]';
+    await page.waitForSelector(selector, { visible: true });
+    await page.click(selector);
+    await page.waitForFunction(text => document.querySelector('#memory-detail')?.textContent.includes(text), {}, expected);
+    const actions = await page.$$eval('#memory-detail button', rows => rows.map(row => row.textContent));
+    assert.equal(actions.includes('查看这轮原文'), key === 'match');
+    if (key === 'pending') {
+      assert(!actions.includes('采纳更正'));
+      assert(actions.includes('保留原记忆'));
+    }
+    await page.click('#memory-detail > button:first-child');
+  }
+});
+
 test('跨页修订、外部遗忘及短查询开关经控制台生效', { timeout: 60000 }, async t => {
   const { default: puppeteer } = await import(pathToFileURL(process.env.FISH_MEMORY_TEST_BROWSER_MODULE));
   const dir = await tempDir();
@@ -807,9 +921,9 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
       eventAt: index % 2 ? '2026-11-01T15:59:59Z' : '2026-11-01T16:00:00Z',
       text: `记忆详情测试 ${index}${index === 15 ? ' blueonly' : ''}` });
   }
-  const longUser = '开头页签' + '春'.repeat(650) + '琥珀灯标' + '秋'.repeat(2480) + '结束页签 viewhistory';
+  const longUser = '开头页签' + '春'.repeat(650) + '琥珀灯标' + '秋'.repeat(2480) + '结束页签 viewhistory ash-r42-upper';
   for (let index = 0; index < 23; index++) {
-    await memory.call('/v1/turns', { sessionId: 'view', turnId: String(index + 1), user: index === 0 ? longUser : '历史原文分页 viewhistory',
+    await memory.call('/v1/turns', { sessionId: 'view', turnId: String(index + 1), user: index === 0 ? longUser : '历史原文分页 viewhistory ash_r42_upper',
       assistant: '收到', eventAt: '2026-11-22T05:00:00Z' });
   }
   const setup = await startSetup(t, dir, paired);
@@ -965,6 +1079,14 @@ test('记忆工作区保留查找条件和更正草稿，详情可返回，历�
       });
       assert(aligned, `宽度 ${width} 下，覆盖统计和归档说明的每一行都应对齐并保留左右边距`);
     }
+    await edit('#memory-history-query', 'ash-r42-upper');
+    await page.waitForFunction(() => document.querySelector('#memory-history-list .memory-row-meta')?.textContent.includes('精确匹配'));
+    assert.match(await page.$eval(history, row => row.textContent), /ash-r42-upper/);
+    assert.match(await page.$eval('#memory-history-list .memory-row:nth-child(2)', row => row.textContent), /近似匹配/);
+    await page.click(history);
+    await page.waitForFunction(() => document.querySelector('.memory-source')?.textContent.includes('ash-r42-upper'));
+    assert.doesNotMatch(await page.$eval('.memory-source', e => e.textContent), /开头页签/);
+    await page.click('#memory-original > button:first-child');
     await edit('#memory-history-query', '琥珀灯标');
     await count(history, 1);
     await page.click(history);

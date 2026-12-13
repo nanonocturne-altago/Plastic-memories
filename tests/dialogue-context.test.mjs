@@ -158,7 +158,7 @@ test('同键/同请求在现实、世界和剧情线中独立，原文与冷档�
   }
   assert.equal((await scoped(real)('/v1/turns?sessionId=one-session&turnId=rp')).status, 404);
   assert.equal((await call('/v1/memories', undefined, { headers: { 'x-fish-memory-context': '{broken' } })).status, 400);
-  assert.equal((await scoped(sea)('/v1/forget', { requestId: 'forget', key: 'preference.yogurt' })).status, 200);
+  assert.equal((await scoped(sea)('/v1/forget', { requestId: 'forget', key: 'preference.yogurt', expectedRevision: 1 })).status, 200);
   assert.equal((await scoped(real)('/v1/memory?key=preference.yogurt')).body.current.deleted, false);
   assert.equal((await scoped(other)('/v1/memory?key=preference.yogurt')).body.current.deleted, false);
 });
@@ -176,7 +176,7 @@ test('不可信向量候选也不能越界，完成约定退出提醒，提议�
     metadata: { status: 'proposed' } });
   assert.match((await buildContext('明天聊天的提议', { identityPath: join(dir, 'none') }, store, fakeIndex, null, sea)).context, /待确认提议/);
   assert.equal((await buildContext('', { identityPath: join(dir, 'none') }, store, fakeIndex, null, sea)).openThreads.length, 0);
-  store.remember({ requestId: 'complete', key: 'promise.chat', text: '已完成这次聊天', kind: 'open_thread', importance: 0.5, scope: sea, metadata: { status: 'completed' } });
+  store.remember({ requestId: 'complete', key: 'promise.chat', expectedRevision: 1, text: '已完成这次聊天', kind: 'open_thread', importance: 0.5, scope: sea, metadata: { status: 'completed' } });
   assert.equal(store.threads(sea).length, 0);
 });
 
@@ -208,7 +208,7 @@ test('双边证据经服务核对后经历候选、采纳、恢复和遗忘；�
       evidence: [quote('user', '我们在灯塔避雨')] });
   }
   assert.equal((await request('/v1/memories?kind=event')).body.items.length, 2);
-  await request('/v1/forget', { requestId: 'forget', key: base.key });
+  await request('/v1/forget', { requestId: 'forget', key: base.key, expectedRevision: 3 });
   detail = (await request('/v1/memory?key=relationship.address')).body;
   assert(detail.versions.every(row => row.text === '' && row.evidence.length === 0));
   assert(detail.conflicts.every(row => row.text === '' && row.evidenceSources.length === 0));

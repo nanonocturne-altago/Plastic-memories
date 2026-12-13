@@ -26,7 +26,7 @@ FISH_MEMORY_TOKEN = "替换为本机记忆服务令牌"
 
 **池和范围。** `FISH_MEMORY_POOL` 指定默认池，每次调用可用 `pool` 选择其他已创建的池。省略两者时使用服务默认池，原默认池已删除时需显式选池。`scope` 默认为 `{"mode":"real"}`，剧情示例为 `{"mode":"roleplay","worldId":"garden","timelineId":"main"}`，可另加 `characterId`。服务按选定的池和范围读写。
 
-**读写与原文。** 默认允许写入和遗忘，设置 `FISH_MEMORY_ALLOW_WRITE=0` 可切为只读。遗忘须提供详情中的当前 `expectedRevision`。需要安全重试的写操作，请预先指定并复用相同的 `requestId`。普通召回读取长期记忆及其附带证据；单独搜索历史原文需显式设置 `FISH_MEMORY_ALLOW_HISTORY_READ=1`。认识页工具只返回当前生效段落。修改这些环境变量后重启客户端的 MCP 服务。
+**读写与原文。** 默认允许写入和遗忘，设置 `FISH_MEMORY_ALLOW_WRITE=0` 可切为只读。`memory_remember` 新建时可省略 `expectedRevision`。更新或使用 `memory_forget` 前，先在 `memory_detail` 核对正文，将 `current.revision` 作为 `expectedRevision` 提交。原请求重试复用相同的 `requestId` 和参数。遇到 409 时重新核对内容，确认后用新请求 ID 操作。普通召回读取长期记忆及其可用证据。单独搜索历史原文需显式设置 `FISH_MEMORY_ALLOW_HISTORY_READ=1`。认识页工具只返回当前生效段落。修改这些环境变量后重启客户端的 MCP 服务。
 
 ## 让本地 Agent 评估运行机器
 

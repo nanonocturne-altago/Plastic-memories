@@ -28,6 +28,13 @@ test('自动复核使用原始事件时间，异键并发、人工改动与已�
     origin:'dsh-extracted',eventAt:time,sessionId:'test',turnId:String(n),sources:{user:source},evidence:[{speaker:'user',quote:source}] });
   const approve = id => call('/v1/auto-review', { id });
   const when = '2026-10-01T01:00:00.000Z', next = '2026-10-02T01:00:00.000Z';
+  const invalid = await write('check-source','《岸灯》的首印册数为十二册。',user,when);
+  assert.equal(invalid.body.canAutoReview, true);
+  await call('/v1/turns', { sessionId: 'test', turnId: String(n), user: '假如' + user, assistant: '收到。' });
+  assert.equal((await approve(invalid.body.pendingObjectReview)).status, 422);
+  assert.equal((await call('/v1/memory?key=check-source')).status, 404);
+  assert.equal((await call('/v1/project-page', { action: 'reviews' })).body.reviews[0].sourceMismatch, true);
+  await call('/v1/object-review', { id: invalid.body.pendingObjectReview, discard: true });
   const first = await write('print-old','《岸灯》的首印册数为十二册。',user,when);
   assert.equal(first.body.canAutoReview, true);
   const stale = await write('another-key','《岸灯》的首印量是十二册。',user,when);
@@ -45,11 +52,11 @@ test('自动复核使用原始事件时间，异键并发、人工改动与已�
   const rewrite = await write('third-key','《岸灯》的首印量是十二册。',user,when);
   if (rewrite.body.pendingObjectReview) assert.equal((await approve(rewrite.body.pendingObjectReview)).status,409);
   assert.equal((await call('/v1/memory?key=print-old')).body.current.revision,2);
-  await call('/v1/remember', {requestId:'edit',key:'print-old',text:'《岸灯》的首印量为五十册。',kind:'fact'});
+  await call('/v1/remember', {requestId:'edit',key:'print-old',expectedRevision:2,text:'《岸灯》的首印量为五十册。',kind:'fact'});
   const protectedWrite = await write('try-human','《岸灯》的首印量是十二册。',user,'2027-01-01T00:00:00.000Z');
   assert.ok(!protectedWrite.body.canAutoReview);
   assert.match((await call('/v1/memory?key=print-old')).body.current.text,/五十/);
-  await call('/v1/forget',{requestId:'forget',key:'print-old'});
+  await call('/v1/forget',{requestId:'forget',key:'print-old',expectedRevision:3});
   assert.equal((await write('new-alias','《岸灯》的首印量是十二册。',user,next)).body.changed,false);
 });
 

@@ -203,9 +203,9 @@ export function decisionView(decision, previous, store, scope, pack = publishing
       namedDecisions(line, property.title, pack).get(property.attribute)?.startsWith('withdrawn '));
     if (old) return { text: text + ' 此前用户说明：' + old, evidence: [source], past: old };
   }
-  const previousRow = entry.row.revision > 1 ? store.detail(entry.key, { scope, limit: 2 })?.versions[1] : null;
-  if (!previousRow || previousRow.deleted || previousRow.revision + 1 !== entry.row.revision) return { text, evidence };
-  const oldQuote = userAssertions(previousRow.evidence.filter(e => e.status === 'verified')).find(line => line.includes(subject));
+  const previousRow = store.previousForRecall(entry.key, entry.row.revision, scope);
+  if (!previousRow) return { text, evidence };
+  const oldQuote = userAssertions(previousRow.evidence).find(line => line.includes(subject));
   const oldClause = previousRow.text.split(/[，,。；;]/u).find(part => part.includes(subject));
   let past = oldQuote ?? (previousRow.origin === 'explicit' ? oldClause : '');
   // Some old extractions cited a question. Only use their value if the user's

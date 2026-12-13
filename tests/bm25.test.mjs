@@ -227,7 +227,7 @@ test('旧池升级中断续建、环境开关回切、忘记、两代快照恢�
   t.diagnostic('20 条旧记忆分批续建 ' + Math.round(elapsed) + ' ms，Qdrant storage 基线 ' + before + ' B，阶段采样峰值 ' + peak + ' B');
   assert((await buildContext(query, config, store, index)).context.includes('青铜雨燕'));
   const id = store.id;
-  store.forget({ requestId: 'forget-seed', key: 'seed0', scope: realScope });
+  store.forget({ requestId: 'forget-seed', key: 'seed0', expectedRevision: 1, scope: realScope });
   assert(!(await buildContext(query, config, store, index)).context.includes('青铜雨燕'));
   await index.sync();
   await index.close(); index = makeIndex({ qdrantBm25: false });

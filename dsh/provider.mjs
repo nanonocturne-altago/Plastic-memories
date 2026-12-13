@@ -101,6 +101,7 @@ export function createFishMemoryProvider({ serviceUrl, token, getBinding, reques
     async remember({ source, ...fact }, { signal } = {}) {
       const binding = await bindingFor(source, signal);
       if (!binding) throw new Error('当前会话尚未绑定记忆池');
+      if (fact.origin !== 'dsh-extracted') fact.expectedRevision ??= 0;
       return call('remember', binding, { signal, body: { ...fact, sessionId: source.sessionId ?? undefined } });
     },
     async recordCompaction({ source, compactionId, eventAt, shadowedSeqs }, { signal } = {}) {

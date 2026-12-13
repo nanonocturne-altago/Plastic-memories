@@ -5,6 +5,36 @@ import { legacyScope, realScope, scopeKey } from '../dsh/scope.mjs';
 
 export const historyId = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
+// Only a standalone identifier changes the search order. Keep ordinary
+// questions on the existing FTS path, and fit the whole code in one excerpt.
+export function historyIdentifier(query) {
+  const code = query.trim();
+  return code.length >= 2 && code.length <= 256 && /[0-9._-]/.test(code)
+    && /^[a-zA-Z0-9]+(?:[._-][a-zA-Z0-9]+)*$/.test(code) ? code : null;
+}
+
+export function identifierInteriorTerm(code) {
+  // Only interior segments have two guaranteed separators. Either end can
+  // share a token with adjacent text, for example かなPROJ-1234の記録.
+  const candidates = terms(code.split(/[._-]/).slice(1, -1).join(' '));
+  // Prefer a serial over a common year. Stable sorting keeps the first
+  // equally good term. No usable interior means a scoped literal scan.
+  const priority = term => Number(/\d/.test(term) && !/^(?:19|20)\d{2}$/.test(term));
+  return candidates.sort((a, b) => priority(b) - priority(a) || b.length - a.length)[0];
+}
+
+// Match raw spelling, including case and separators. Adjacent Chinese text
+// and sentence punctuation are boundaries, a joined suffix such as .bak isn't.
+export function identifierPosition(text, code) {
+  const part = /[a-zA-Z0-9_-]/;
+  const joined = (at, step) => part.test(text.charAt(at))
+    || (text[at] === '.' && part.test(text.charAt(at + step)));
+  for (let at = text.indexOf(code); at >= 0; at = text.indexOf(code, at + 1)) {
+    if (!joined(at - 1, -1) && !joined(at + code.length, 1)) return at;
+  }
+  return -1;
+}
+
 export function turnDocument(row) {
   return {
     id: historyId('turn', row.session_id, row.turn_id), kind: 'turn', title: '对话回合',
@@ -17,6 +47,8 @@ export function turnDocument(row) {
 }
 
 export function createHistoryStore(db) {
+  db.function('history_has_identifier', { deterministic: true, directOnly: true },
+    (text, code) => Number(identifierPosition(text, code) >= 0));
   const read = db.prepare('SELECT * FROM history_documents WHERE id = ?');
   const metadata = db.prepare('SELECT context_json,event_at FROM history_documents WHERE id = ?');
   const removeWords = db.prepare('DELETE FROM history_keywords WHERE document_id = ?');
@@ -76,36 +108,50 @@ export function createHistoryStore(db) {
         FROM history_documents WHERE scope_key=?`).get(scopeKey(scope));
     },
     search(query, { date = null, kind = null, limit = 10, scope = realScope, after } = {}) {
+      const code = historyIdentifier(query);
       const match = ftsQuery(terms(query));
       const args = [scopeKey(scope)];
       const filters = ['d.scope_key = ?'];
       if (date) { filters.push('d.date = ?'); args.push(date); }
       if (kind) { filters.push('d.kind = ?'); args.push(kind); }
-      function rows(order) {
+      function rows(order, cursor, count) {
         const where = [...filters], parameters = [...args];
         const fullText = order === 'fts';
-        if (fullText) { where.push('history_keywords MATCH ?'); parameters.push(match); }
-        if (order === 'literal') { where.push("d.text LIKE ? ESCAPE '\\'"); parameters.push(literalLike(query)); }
-        if (after) {
+        const exact = order === 'identifier';
+        const interior = exact && identifierInteriorTerm(code);
+        const useIndex = fullText || interior;
+        if (useIndex) { where.push('history_keywords MATCH ?'); parameters.push(fullText ? match : ftsQuery([interior])); }
+        if (order === 'literal') { where.push("d.text LIKE ? ESCAPE '\\'"); parameters.push(literalLike(code ?? query)); }
+        if (code) {
+          // Only send substring hits across the SQLite/JS boundary. Apply the
+          // same predicate in both directions before LIMIT to avoid duplicates.
+          where.push('(CASE WHEN instr(d.text, ?) THEN history_has_identifier(d.text, ?) ELSE 0 END) = ?');
+          parameters.push(code, code, Number(exact));
+        }
+        if (cursor) {
           const lower = '(d.event_at < ? OR (d.event_at = ? AND d.id > ?))';
           if (fullText) {
             where.push(`(k.rank > ? OR (k.rank = ? AND ${lower}))`);
-            parameters.push(after.rank, after.rank);
+            parameters.push(cursor.rank, cursor.rank);
           } else where.push(lower);
-          parameters.push(after.eventAt, after.eventAt, after.id);
+          parameters.push(cursor.eventAt, cursor.eventAt, cursor.id);
         }
         const rank = fullText ? 'k.rank' : '0';
-        const from = fullText ? 'history_keywords k JOIN history_documents d ON d.id=k.document_id' : 'history_documents d';
+        const from = useIndex ? 'history_keywords k JOIN history_documents d ON d.id=k.document_id' : 'history_documents d';
         return db.prepare(`SELECT d.*, ${rank} AS rank, ? AS search_order FROM ${from}
-          WHERE ${where.join(' AND ')} ORDER BY ${fullText ? 'k.rank, ' : ''}d.event_at DESC, d.id LIMIT ?`).all(order, ...parameters, limit);
+          WHERE ${where.join(' AND ')} ORDER BY ${fullText ? 'k.rank, ' : ''}d.event_at DESC, d.id LIMIT ?`).all(order, ...parameters, count);
       }
-      if (after) return rows(after.order);
-      if (!query.trim()) return rows('recent');
+      if (after && after.order !== 'identifier') return rows(after.order, after, limit);
+      if (!query.trim()) return rows('recent', null, limit);
+      // Once the cursor is in FTS/literal results we never revisit exact hits.
+      const exact = code ? rows('identifier', after, limit) : [];
+      const remaining = limit - exact.length;
+      if (!remaining) return exact;
       if (match) {
-        const hits = rows('fts');
-        if (hits.length) return hits;
+        const hits = rows('fts', null, remaining);
+        if (hits.length || exact.length || after) return exact.concat(hits);
       }
-      return rows('literal');
+      return exact.concat(rows('literal', null, remaining));
     },
   };
 }

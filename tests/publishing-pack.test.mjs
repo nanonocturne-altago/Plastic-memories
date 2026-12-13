@@ -78,7 +78,7 @@ test('关闭后按普通键召回，重新启用时沿用已遗忘事实的旧�
   const off = openStore(path, { publishingCompat: false });
   try {
     assert.deepEqual(new Set(off.keywords(terms('沙洲')).map(row => row.key)), new Set(['one', 'two']));
-    assert.equal(off.forget({ key: 'forgotten', requestId: 'forget' }).changed, true);
+    assert.equal(off.forget({ expectedRevision: 1, key: 'forgotten', requestId: 'forget' }).changed, true);
     assert.equal(write(off, 'three', '《白塔》的首印量为三册。').changed, true);
   } finally { off.close(); }
 

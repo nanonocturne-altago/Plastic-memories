@@ -33,7 +33,7 @@ window.createMemoryViewer = function createMemoryViewer(transport, connection, a
   const navigation = { date, cancelSearch, viewAvailable, updatePaging, rowAnchor, detailHeader, focusDetail };
   const dialogs = window.createMemoryDialogs(core, { destination, kinds, viewAvailable });
   const { openDialog, showSupplement, revisionText } = dialogs;
-  const history = window.createMemoryHistory(core, navigation, { openDialog, destination });
+  const history = window.createMemoryHistory(core, navigation, { openDialog, destination, selectTab, compareTexts: dialogs.compareTexts });
   const { renderHistory, renderRecalls, showOriginal } = history;
   const facts = window.createMemoryFacts(core, navigation, dialogs,
     { kinds, selectTab, showOriginal, mutate, reviewBox, reviewItems, destination });

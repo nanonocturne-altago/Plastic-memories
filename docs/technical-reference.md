@@ -239,7 +239,7 @@ curl -fsS "$base/v1/context" -H "Authorization: Bearer $FISH_MEMORY_TOKEN" \
 curl -fsS "$base/v1/memory?key=preference.ink" -H "Authorization: Bearer $FISH_MEMORY_TOKEN"
 ```
 
-详情返回修订号和已保存的证据。重试写入时沿用原 `requestId` 和请求正文，更正时传入详情中的 `expectedRevision`。宿主可用 `X-Fish-Memory-Pool` 和 `X-Fish-Memory-Context` 明确指定池和范围。召回响应中的 `memories` 与 `openThreads` 都可供对话使用，历史引文有独立的 `historical` 字段。宿主可保留本地 Markdown，并按自己的需要启用服务器归档。
+详情返回修订号和已保存的证据。重试原操作时沿用原 `requestId` 和请求正文。更正和遗忘前核对 `current.text`，把 `current.revision` 作为 `expectedRevision` 提交。宿主可用 `X-Fish-Memory-Pool` 和 `X-Fish-Memory-Context` 明确指定池和范围。召回响应中的 `memories` 与 `openThreads` 都可供对话使用，历史引文有独立的 `historical` 字段。宿主可保留本地 Markdown，并按自己的需要启用服务器归档。
 
 ### 记忆池与会话归属
 
@@ -265,7 +265,7 @@ dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.5.0.tgz
 
 开发态可改用 `link:` 和 `dsh` 目录的绝对路径。接上游鱼搭子挂件时，使用挂件所在的 `desktop` 等 profile，`sessionIds` 取 `fish-buddy-config.json` 的 `会话` 字段对应的完整 ID。
 
-4. 在已绑定的聊天会话里说「帮我记住我喜欢草莓酸奶」。`fish_remember` 确认保存后，再问「我喜欢什么口味的酸奶？」。可以在另一间也列入 `sessionIds` 的会话验证跨会话召回。修订同一个事实应沿用原键。
+4. 在已绑定的聊天会话里说「帮我记住我喜欢草莓酸奶」。`fish_remember` 确认保存后，再问「我喜欢什么口味的酸奶？」。可以在另一间也列入 `sessionIds` 的会话验证跨会话召回。更新和遗忘都要使用 `fish_recall` 核对过的事实键和修订号。
 
 只有允许列表中的会话装载记忆工具，自动召回以纯文本用户消息触发。`fish_forget` 的作用范围是温层。进程环境可用 `FISH_MEMORY_DSH_CONFIG` 指向另一份插件配置。 [DSH 运行时上下文](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/docs/subsystems/system-prompt.md)
 
@@ -306,8 +306,8 @@ dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.5.0.tgz
 | `POST /v1/backup` | `category` 可为 `all`、`service`、`dsh`、`memory`、`archive`、`vectors`，`dshConfig` 用于打包 DSH 设置 | 下载已校验的 ZIP。默认 `all`，响应头含类别、SHA-256 和配置维度。 |
 | `POST /v1/embedding-check` | `{}` | 发起已启用的记忆池的嵌入指纹复核。结果见各池向量状态中的 `embedding.fingerprint`。 |
 | `POST /v1/context` | `{ query, includeArchive? }` | 返回 `context`、`mode`、`reranked`、`memories` 和 `openThreads`。现实范围指定 `includeArchive: true` 可取独立的 `historical` 原文片段。 |
-| `POST /v1/remember` | `{"requestId":"test-1","key":"preference.yogurt","text":"喜欢草莓酸奶","kind":"preference"}` | `kind` 可为 `fact`、`preference`、`event`、`relationship` 或 `open_thread`。可选 `importance`、`eventAt`、`sessionId`、`turnId`。 |
-| `POST /v1/forget` | `{"requestId":"test-2","key":"preference.yogurt"}` | 移除该键的温层事实。 |
+| `POST /v1/remember` | `{"requestId":"test-1","key":"preference.yogurt","text":"喜欢草莓酸奶","kind":"preference","expectedRevision":0}` | `kind` 可为 `fact`、`preference`、`event`、`relationship` 或 `open_thread`。可选 `importance`、`eventAt`、`sessionId`、`turnId`。更新须传现行修订号。 |
+| `POST /v1/forget` | `{"requestId":"test-2","key":"preference.yogurt","expectedRevision":1}` | 仅当当前修订号与已核对的版本一致时移除温层事实。 |
 | `POST /v1/turns` | `{"sessionId":"session-example","turnId":"1","user":"你好","assistant":"你好呀"}` | 可选 `eventAt`。按会话 ID 和回合号去重。 |
 | `GET /v1/turns` | `?sessionId=session-example&turnId=1` | 按 ID 读取一轮文字副本。 |
 | `PUT /v1/archives/2026-11-17` | `{"markdown":"# 今天\n一起完成了第一轮测试。"}` | 保存当天 Markdown 冷档。 |
@@ -330,7 +330,11 @@ curl -fsS http://127.0.0.1:8787/v1/status \
 
 - **已记住**：按关键词查看当前事实、待处理更正、版本和证据。编辑时核对当前修订号；恢复旧版本会创建新修订，保留历史。
 - **历史原文**：搜索已保存回合和 Markdown 冷档，按日期筛选并分页展开。回合按记忆服务所在系统的日期筛选，覆盖范围使用同一日历。结果明确标出索引范围和可能截断的文字副本。不存在的历史不会被补写成原文。
-- **召回记录**：查看最近 50 次召回的选中/落选原因、命中词及向量/重排分；也可输入问题试一次召回。
+  - 将单个编号作为查询，服务在同池、同范围、同类型和日期筛选下，先取完整匹配，再用原来的全文检索或字面检索补足一页。精确项按事件时间降序、文档 ID 升序排列，一份文档只出现一次。同一文档含多个完整匹配时，摘要定位到第一次完整出现的位置。历史原文的排序不裁决现行事实。
+  - 0.6.1 只在完整匹配阶段用合法中间词做 FTS5 初筛。含数字且不属于四位年份 1900 至 2099 的词优先，其次按长度降序、出现顺序选择。例如 `ORD-2026-8841-v2` 选 `8841`。这是启发式规则，实际选择性取决于数据。没有合法中间词时按范围直接核对原文，避免首尾词和相邻的非 ASCII 文字被分到同一词中而漏检。近似项继续沿用原全文排序。
+  - 编号长度为 2 到 256 个 ASCII 字符，由英文字母或数字组成，可用单个 `-`、`_` 或 `.` 连接各段，至少包含一个数字或分隔符。完整匹配区分大小写。紧贴中文、句末句点均可命中，`xash-r42-upper`、`ash-r42-upper-2` 和 `ash-r42-upper.bak` 中的局部字符串不会作为 `ash-r42-upper` 的精确项。普通问句、纯字母词和空查询保持原排序。
+  - 检索编号时，命中项的 `identifierMatch` 取 `exact` 或 `similar`，后者只供查找线索。即使没有精确项，也可能返回近似结果。续页沿用服务返回的游标。升级前保存的编号查询游标需要从第一页重新获取。
+- **召回记录**可查看入选和落选原因、命中词、向量分和重排分，也可输入问题试一次召回。「查看当时依据」按入选版本和证据标识回查，展示当时的版本正文、来源原句与现行正文。需要更正时点「打开现行记忆」，核对最新修订再操作。
 
 平时由已绑定的 Agent 自动整理。「已记住」中的「补记／更正」供用户补漏。保存前显示已应用的池和现实范围，剧情条目还显示世界、剧情线和已选角色。已有条目在原条目上更正；补记会创建独立条目。撤回更正会恢复上一版及其证据，撤回补记会将其移出当前召回。在「包含已忘记」中可以查看和恢复被撤回的补记。允许历史读取时，原聊天仍可用于回答过去说过什么。回答当前情况时以生效的修订为准。
 
@@ -356,7 +360,7 @@ DSH 新增 `fish_search_history`（关键词、日期、覆盖范围）与 `fish
 
 ### 数据迁移与回退
 
-0.2 的 Schema 2 迁移建立了版本与证据。当前 0.3 启动旧 SQLite 库时，仍先在 `migration-backups/` 生成校验过的快照，再事务升级到 Schema 3；范围归类规则见上方 0.3 说明。原存储 ID、事实 ID、修订号、索引状态、幂等回执和遗忘标记保留；已保存回合建立全文索引。多池各自迁移，原池的向量集合归属不变。
+0.2 的 Schema 2 迁移建立了版本与证据，0.3 增加了记忆范围。0.6.0 修订版首次打开旧库时，先在各池的 `migration-backups/` 中写入并校验 `before-schema-5-*.sqlite` 快照，再事务升级到 Schema 5。原存储 ID、事实 ID、修订号、索引状态、幂等回执和遗忘标记保留。已保存回合建立全文索引，各池的向量集合归属不变。
 
 旧版只有最新正文，因此迁入的条目从当时实际保留的版本开始；更早正文和丢失的证据标记为不可用，不生成虚构历史。迁移失败回滚，重复启动不重复迁移；更高 Schema 的库会拒绝打开。需要回退程序时先停止服务，再恢复相应迁移前快照及匹配的旧程序；保留原文件副本，避免把新旧数据库或 WAL 混用。
 
@@ -370,13 +374,24 @@ DSH 新增 `fish_search_history`（关键词、日期、覆盖范围）与 `fish
 | `GET /v1/memories` | `query, kind, status, offset, limit` | 分页查看事实，`status` 为 active/conflicts/deleted/all |
 | `POST /v1/manual-memory` | `action, requestId`；新增另传 `kind, text`，更正另传 `key, expectedRevision, text`，撤回另传 `key, expectedRevision` | 在请求指定的池和范围执行 `add`、`correct` 或 `undo`，修订过期返回 409 |
 | `GET /v1/memory` | `key, offset, limit` | 当前事实、版本、证据和更正候选 |
-| `GET /v1/recalls` | | 最近 50 次召回诊断 |
-| `POST /v1/history/search` | `{ query?, date?, kind?, limit?, cursor? }` | 搜索已保存回合和冷档，返回覆盖范围与原文 ID。用 `nextCursor` 和相同的查询条件请求下一页。 |
-| `POST /v1/history/expand` | `{ documentId, offset?, maxChars? }` | 按字符分页展开原文 |
+| `GET /v1/recalls` | | 当前池保留最近 50 条诊断，按范围过滤后返回 |
+| `GET /v1/recalls/basis` | `traceId, key` | 只读查询该条召回中已入选的温层记忆，返回当时版本、现行版本和当次引文来源 |
+| `POST /v1/history/search` | `{ query?, date?, kind?, limit?, cursor? }` | 命中项含 `documentId`、`contentHash` 和 `offset`。单独查询编号时另含 `identifierMatch`。用 `nextCursor` 和相同查询条件请求下一页搜索结果。 |
+| `POST /v1/history/expand` | `{ documentId, contentHash?, offset?, maxChars? }` | 按 Unicode 码点分页，从非零位置展开冷档必须传 `contentHash` |
 | `POST /v1/restore` | `{ requestId, key, revision, expectedRevision }` | 从已有版本创建新修订 |
 | `POST /v1/conflicts/resolve` | `{ requestId, conflictId, resolution, expectedRevision }` | accept 采纳，reject 保留当前事实 |
 
-`POST /v1/remember` 可选 `evidence` 原句和 `sourceText` 用户原文，需同时提供会话/回合坐标；证据必须逐字出现在原文中，已有回合时还要与已保存的用户文本一致。旧客户端无证据的写入仍兼容，显示其实际证据状态。更正和忘记可传 `expectedRevision` 防止覆盖并发修改；版本不一致返回 409。
+**回查入选依据。** 新记录的入选项保存 `revision` 和 `evidenceIds`。证据标识按服务端生成上下文时实际展示的顺序记录，考虑发言方、条目类型和引文预算，同版后来追加的证据不改变旧记录。诊断中不复制引文正文或提示词。宿主可能再次排版、裁剪或另取资料，记录不能证明宿主最终发出了哪些文字或模型使用了哪一句。
+
+回查接口按服务端保存的记录解析版本和引文。返回 `state=ready` 时，`atRecall` 和 `current` 是版本正文，`projected`、`truncated` 和 `evidenceTruncated` 提示当时是否整理过正文、截短正文或截短引文。`evidence` 为按标识定位的来源原句，空数组表示服务生成的上下文未附引文，`null` 表示旧记录未保存标识。失配引文仅返回状态。版本缺失、记忆已遗忘或原版本不可用时分别返回 `unversioned`、`forgotten` 或 `unavailable`。过期记录、跨范围查询和未入选项返回 404。遗忘会在同一事务中清除相关引文标识，同键新建不会关联到旧记录。
+
+**连续阅读原文。** 搜索命中后用返回的 `contentHash` 展开，也可从位置 0 首次打开并取得版本。后续请求同时传入这个版本和上一页的 `nextOffset`，不要按字节推算位置。展开版本已变或冷档续页缺少版本时返回 409，不返回新片段。请停止拼接，重新查找或从位置 0 打开最新原文。不可变的回合副本仍兼容旧客户端。DSH 工具 `fish_expand` 支持直接传入版本，同轮省略时沿用已知版本。
+
+显式 `POST /v1/remember` 新建可填 `expectedRevision: 0` 或省略。已有键即使只补充证据或已经遗忘，也必须传当前修订号。`POST /v1/forget` 必须传当前修订号。缺失或过期时返回 409，重新核对当前正文后用新 `requestId` 发起新操作。客户端不得自动换版重试。自动提取仍按原有候选规则处理，不能直接覆盖人工确认的事实。
+
+提供 `evidence` 时须同时提供会话和回合 ID。已有存档时，提交的片段须逐字出现在对应发言中，服务以该方整段存档核验。若回合稍后才保存，请在 `sourceText` 或 `sources` 中提供完整发言。服务先保存来源范围和发言的 SHA-256，回合入库时再逐条比对。详情的 `sourceCheck` 区分已核对提交文本（`submitted`）、已核对整段存档（`archived`）和只核对过旧引文（`quote_only`）。在存档中唯一匹配的引文返回相对于该方发言的 `quoteRange`，按 JavaScript UTF-16 下标左闭右开，重复出现时返回 `null`。
+
+来源不符标记为 `status: "mismatch"`，保留引文供管理者核对，禁用原文跳转和该引文的自动引用。现行版本含此类证据的自动提取记忆暂停召回，人工正文继续保留。候选来源不符时无法采纳，仍可拒绝。单独读取历史原文继续受原有授权限制。
 
 ## 验证
 
@@ -391,7 +406,7 @@ DSH 新增 `fish_search_history`（关键词、日期、覆盖范围）与 `fish
 FISH_MEMORY_TEST_BROWSER_MODULE=/absolute/path/to/puppeteer-core.js npm run test:ui
 # 从真实 tgz 创建隔离 DSH profile，使用兼容 Stage 适配器验收。
 FISH_MEMORY_TEST_STAGE_ADAPTER=/absolute/path/to/compatible-stage/app/chat/deepseek.mjs \
-FISH_MEMORY_TEST_DSH_PACKAGE=build/dsh/dsh-fish-buddy-memory-0.5.0.tgz \
+FISH_MEMORY_TEST_DSH_PACKAGE=build/dsh/dsh-fish-buddy-memory-0.6.1.tgz \
 FISH_MEMORY_TEST_QDRANT_BIN=/absolute/path/to/qdrant npm run test:stage
 # 用独立 Compose 项目和空数据卷验收无缓存构建、混合召回、重启及全量备份恢复。
 npm run test:compose
