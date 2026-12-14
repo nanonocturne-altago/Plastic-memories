@@ -1,13 +1,51 @@
 cff-version: 1.2.0
-message: "以下引用对应 Plastic memories 0.6.1 Build 96 预发布版。复现实验时请另记实际使用的构建、宿主、模型与原文读取设置。"
+message: "请按实际使用的版本引用 Plastic memories。此文件对应 0.6.1 Build 97 预发布版。复现检索结果时，请一并记录宿主、模型、BM25 和原文读取设置。第三方组件及设计参考见 ACKNOWLEDGMENTS.md。"
 type: software
 title: "Plastic memories"
 authors:
   - name: "nanonocturne-altago"
     website: "https://github.com/nanonocturne-altago"
-version: "0.6.1-build96"
-date-released: 2026-12-13
+version: "0.6.1-build97"
+date-released: 2026-12-14
 license: MIT
 repository-code: "https://github.com/nanonocturne-altago/Plastic-memories"
-url: "https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build96"
-abstract: "面向所有用户的记忆控制台，用于查看、整理、召回和备份聊天记忆。"
+url: "https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build97"
+abstract: "Plastic memories 是一套聊天记忆服务与控制台。用户可按记忆池和剧情范围检索原文，核对每次召回选中的修订与引文，更正或备份记忆。支持 DeepSeek Harness、MCP 和 HTTP 接入。"
+references:
+  - type: software
+    title: "Basalt-Ledger-KV"
+    authors:
+      - name: "Basalt-Ledger-KV contributors"
+    repository-code: "https://github.com/bishikira/Basalt-Ledger-KV"
+    commit: "dadc380c114e686eeaad4530860c472accceff31"
+    scope: "按完整编号回查原文和核对召回依据的设计参考与对照实验。"
+  - type: software
+    title: "Qdrant"
+    authors:
+      - name: "Qdrant"
+    version: "1.20.3"
+    repository-code: "https://github.com/qdrant/qdrant"
+    scope: "Compose 部署使用的向量检索与多语言 BM25 全文检索服务。"
+  - type: article
+    title: "The Probabilistic Relevance Framework: BM25 and Beyond"
+    authors:
+      - family-names: Robertson
+        given-names: Stephen
+      - family-names: Zaragoza
+        given-names: Hugo
+    journal: "Foundations and Trends in Information Retrieval"
+    year: 2009
+    doi: "10.1561/1500000019"
+    scope: "BM25 排序方法的理论背景。"
+  - type: conference-paper
+    title: "Reciprocal rank fusion outperforms condorcet and individual rank learning methods"
+    authors:
+      - family-names: Cormack
+        given-names: "Gordon V."
+      - family-names: Clarke
+        given-names: "Charles L. A."
+      - family-names: Buettcher
+        given-names: Stefan
+    year: 2009
+    doi: "10.1145/1571941.1572114"
+    scope: "长期记忆与现实会话归档的倒数排名融合（RRF）。"

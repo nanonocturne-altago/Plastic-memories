@@ -1,10 +1,14 @@
-Plastic memories · Windows x64 免安装测试版
+Plastic memories 0.6.1 · Build 97 · Windows x64 免安装测试版
 
 第一次使用
 1. 在 ZIP 文件上点右键 →「全部解压」，选择你有写入权限的位置，例如「文档」。
 2. 名称含 web 的网页 GUI 版请双击「Start Plastic memories.cmd」，用默认浏览器打开。名称含 electron 的桌面版请双击「Plastic memories.exe」，控制台在独立窗口中打开。
 3. 在「服务与存储 → 部署」复制令牌。连接聊天宿主时使用已部署的记忆服务地址。接入 MCP 客户端可在「Agent 会话 → MCP 客户端接入」复制配置。
 4. 网页 GUI 版在使用期间保持命令窗口打开，结束时输入 Q 并回车。Electron 版关闭独立窗口即退出该副本的控制台和记忆服务。
+
+从旧版升级
+先退出旧版，备份整个 profile 文件夹，将副本放到新解压的程序目录，再启动新版。Build 97 沿用 Build 96 的 SQLite Schema 5。
+使用 DeepSeek Harness 时，在「Agent 会话」重新读取本机会话。若旧版漏掉 session- 前缀，核对后按完整 ID 重新绑定，导出 DSH 配置并重启对应宿主。无需给有效的 ACP 会话添加前缀。
 
 数据与设置
 • 首次启动会在旁边创建 profile 文件夹。每一份全新解压的程序会生成自己的随机令牌和独立数据库。
