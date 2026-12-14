@@ -1,5 +1,10 @@
 # 更新历史
 
+## 0.6.1 · Build 97 · 2026-12-14（本地验收）
+
+- 修复 macOS 和网页控制台读取 DeepSeek Harness 会话时丢失 `session-` 前缀的问题。会话列表和手动查找均保留完整 ID。即使 UUID 相同，带前缀的会话与裸 UUID 会话也可分别绑定。
+- 沿用 Schema 5，保留已有绑定。若旧版把带前缀的会话记成短 ID，请在「Agent 会话」重新读取本机会话，核对完整 ID 和记忆池，重新绑定并导出 DSH 配置，重启对应宿主。已正常使用的 ACP 会话无需更改。
+
 ## 0.6.1 · Build 96 · 2026-12-13（预发布版）
 
 [macOS 与 Windows 安装包及 SHA-256 清单](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build96)

@@ -62,7 +62,9 @@ async function readDshJournals() {
   for (const workspace of await entries(root)) {
     if (!workspace.isDirectory()) continue;
     for (const directory of await entries(join(root, workspace.name))) {
-      const sessionId = directory.name.replace(/^session-/, '');
+      // DSH stores the entire session ID as the folder name. Web and headless
+      // use session-<uuid>, while ACP may use the UUID alone. Never merge them.
+      const sessionId = directory.name;
       if (!directory.isDirectory() || !validSessionId.test(sessionId)) continue;
       const folder = join(root, workspace.name, directory.name);
       let updatedAt = null;

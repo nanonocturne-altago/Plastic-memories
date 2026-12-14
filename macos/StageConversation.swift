@@ -59,8 +59,8 @@ struct StageConversation: Sendable {
             guard let properties = try? workspace.resourceValues(forKeys: keys),
                   properties.isDirectory == true, properties.isSymbolicLink != true else { continue }
             for directory in try entries(in: workspace) {
-                let name = directory.lastPathComponent
-                let sessionId = name.hasPrefix("session-") ? String(name.dropFirst("session-".count)) : name
+                // Keep DSH's complete ID. A bare ACP UUID is a distinct session.
+                let sessionId = directory.lastPathComponent
                 guard sessionId.range(of: sessionPattern, options: .regularExpression) != nil,
                       let properties = try? directory.resourceValues(forKeys: keys),
                       properties.isDirectory == true, properties.isSymbolicLink != true else { continue }

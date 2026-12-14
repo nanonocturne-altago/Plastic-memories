@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { findLocalSession, readLocalDshSessions, readStageSessions } from '../src/stage-sessions.mjs';
-import { tempDir } from './helpers.mjs';
+import { startMemory, startSetup, tempDir, token } from './helpers.mjs';
 
 test('会话读取支持显式合并默认与自定义目录，并保留隔离模式', async t => {
   const home = await tempDir();
@@ -44,6 +44,41 @@ test('会话读取支持显式合并默认与自定义目录，并保留隔离�
   const journal = join(env.DSH_HOME, 'sessions', 'workspace', 'session-standalone');
   await mkdir(journal, { recursive: true });
   await writeFile(join(journal, 'session.v4.jsonl.zstd'), 'fixture');
-  assert.deepEqual((await readLocalDshSessions()).map(row => row.sessionId), ['normal-session', 'standalone']);
-  assert.equal((await findLocalSession('standalone')).agentName, 'DSH');
+  assert.deepEqual((await readLocalDshSessions()).map(row => row.sessionId), ['normal-session', 'session-standalone']);
+  assert.equal((await findLocalSession('session-standalone')).agentName, 'DSH');
+  await assert.rejects(findLocalSession('standalone'), /未找到这个本机会话/u);
+});
+
+test('控制台按完整 DSH ID 查找会话，同一 UUID 带前缀和不带前缀时独立列出', async t => {
+  const root = await tempDir();
+  const config = join(root, 'fish-buddy-memory.json');
+  const { base } = await startSetup(t, root, config);
+  const api = (name, args = {}) => fetch(base + '/api/' + name, {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ useInstalled: true, ...args }),
+  });
+  const bare = randomUUID();
+  const full = 'session-' + bare;
+  const journal = async id => {
+    const folder = join(root, 'sessions', 'workspace', id);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'session.v4.jsonl.zstd'), 'fixture');
+  };
+  await journal(full);
+  // First pairing uses the local directory before a DSH configuration exists.
+  const first = await api('lookup-session', { sessionId: full });
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).session.sessionId, full);
+  const memory = await startMemory(t, join(root, 'store'));
+  await writeFile(config, JSON.stringify({ serviceUrl: memory.base, token, sessionIds: [full] }));
+  assert.equal((await api('lookup-session', { sessionId: bare })).status, 400);
+  await journal(bare);
+  const list = await api('local-sessions');
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).sessions.map(row => row.sessionId).sort(), [bare, full].sort());
+  for (const sessionId of [bare, full]) {
+    const found = await api('lookup-session', { sessionId });
+    assert.equal(found.status, 200);
+    assert.equal((await found.json()).session.sessionId, sessionId);
+  }
 });
