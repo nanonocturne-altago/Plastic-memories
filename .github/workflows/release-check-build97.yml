@@ -1,0 +1,240 @@
+name: Build 97 distribution checks
+on:
+  push:
+    branches: [release-check/build97-e39ea25]
+permissions: {}
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - name: Verify packaged distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: '1'
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+
+          repo = "nanonocturne-altago/Plastic-memories"
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          assert os.environ["GITHUB_REF"] == "refs/heads/release-check/build97-e39ea25"
+          meta = {'Plastic-memories-0.6.1-build97-macos-arm64-test.dmg': {'sha': 'f4812d34abcf1a2d1fcb915a08a4bee6dde134f4c653f1b1436544609f03b055', 'size': 62886908, 'old': 'e2b66fe41bb8484306535a96996246ab07032064340f406ef4aa10c45a9d376c', 'patch': 'd57fe60bd99d3683f142d11f442f4e8cdaa6d79313b46950c5724e4ceb5bb7d4'}, 'Plastic-memories-0.6.1-build97-windows-x64-electron-portable.zip': {'sha': '0e2c848ec28a56b2c6b1ed7321ae64bb87a531e1896458ad8dc1a99133ea4825', 'size': 231241836, 'old': 'bd5a4e9b1b7cb66db203f56b3a47512ff63824a11d516199db8ce7bcac23fdbb', 'patch': 'eeba1f32fbd7544c836c25cae3f7b0b39a6e7b0a17584ff5060273a0f6009fe0'}, 'Plastic-memories-0.6.1-build97-windows-x64-web-portable.zip': {'sha': '17fca5eedca7317cd3667a581ea7ea95bcec65b50c4474b76d07fedc618dee81', 'size': 73665743, 'old': 'cb5acca93778c0f2813db630525f69a19ebfdae8a7ebfcfeadc03b5367b85d77', 'patch': 'da6fb2d812856fc755e17373c577250010c1e9d6dd3922627a3c388fd2d7f8d8'}}
+          tag = "v0.6.1-build97"
+          allow_docs = {"SHA256SUMS.txt"}
+          os.chdir(tempfile.mkdtemp())
+          def gh(*args, **kw):
+              return subprocess.run(["gh", *args], check=True, **kw)
+          def get(path):
+              return json.loads(gh("api", "repos/" + repo + "/" + path, capture_output=True).stdout)
+          def draft():
+              rel = get("releases/481889243")
+              assert rel["draft"] and rel["prerelease"] and rel["tag_name"] == tag
+              assert rel["target_commitish"] == "e39ea2557e0c000a74ae6e50a029ff9b3b786147"
+              return {a["name"]: a for a in rel["assets"]}
+          def download(asset, name):
+              with open(name, "wb") as out:
+                  gh("api", "-H", "Accept: application/octet-stream", f"repos/{repo}/releases/assets/{asset['id']}", stdout=out)
+          def digest(name):
+              with open(name, "rb") as f:
+                  return hashlib.file_digest(f, "sha256").hexdigest()
+          old = get("releases/tags/v0.6.1-build96")
+          assert old["id"] == 480545109 and not old["draft"]
+          oldassets = {a["name"]: a for a in old["assets"]}
+          for name, item in meta.items():
+              assets = draft()
+              if name in assets:
+                  assert assets[name]["digest"] == "sha256:" + item["sha"] and assets[name]["size"] == item["size"]
+                  continue
+              base = name.replace("0.6.1-build97", "0.6.1-build96")
+              delta = name + ".zst"
+              download(oldassets[base], base)
+              download(assets[delta], delta)
+              assert digest(base) == item["old"] and digest(delta) == item["patch"]
+              subprocess.run(["zstd", "-q", "--long=29", "-d", "--patch-from=" + base, delta, "-o", name], check=True)
+              assert Path(name).stat().st_size == item["size"] and digest(name) == item["sha"]
+              gh("release", "upload", tag, name, "--repo", repo)
+              print("Uploaded and verified", name, flush=True)
+          assets = draft()
+          for name, item in meta.items():
+              assert assets[name]["digest"] == "sha256:" + item["sha"] and assets[name]["size"] == item["size"]
+          mac_name = next(name for name in meta if name.endswith(".dmg"))
+          download(assets[mac_name], "downloaded.dmg")
+          assert digest("downloaded.dmg") == meta[mac_name]["sha"]
+          assert assets["SHA256SUMS.txt"]["digest"] == "sha256:4e4873e2036699499a5962daf0547cef1eb53c5cd398b0f1c8c757868e7e4014"
+          for name, item in meta.items():
+              delta = name + ".zst"
+              if delta in assets:
+                  assert assets[delta]["digest"] == "sha256:" + item["patch"]
+                  gh("api", "-X", "DELETE", f"repos/{repo}/releases/assets/{assets[delta]['id']}")
+          assert set(draft()) == set(meta) | allow_docs
+
+  windows:
+    needs: assemble
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - name: Verify packaged distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: '1'
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import socket
+          import subprocess
+          import tempfile
+          import time
+          from urllib.request import build_opener, ProxyHandler
+          from zipfile import ZipFile
+
+          repo = "nanonocturne-altago/Plastic-memories"
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          assert os.environ["GITHUB_REF"] == "refs/heads/release-check/build97-e39ea25"
+          meta = {'Plastic-memories-0.6.1-build97-macos-arm64-test.dmg': {'sha': 'f4812d34abcf1a2d1fcb915a08a4bee6dde134f4c653f1b1436544609f03b055', 'size': 62886908, 'old': 'e2b66fe41bb8484306535a96996246ab07032064340f406ef4aa10c45a9d376c', 'patch': 'd57fe60bd99d3683f142d11f442f4e8cdaa6d79313b46950c5724e4ceb5bb7d4'}, 'Plastic-memories-0.6.1-build97-windows-x64-electron-portable.zip': {'sha': '0e2c848ec28a56b2c6b1ed7321ae64bb87a531e1896458ad8dc1a99133ea4825', 'size': 231241836, 'old': 'bd5a4e9b1b7cb66db203f56b3a47512ff63824a11d516199db8ce7bcac23fdbb', 'patch': 'eeba1f32fbd7544c836c25cae3f7b0b39a6e7b0a17584ff5060273a0f6009fe0'}, 'Plastic-memories-0.6.1-build97-windows-x64-web-portable.zip': {'sha': '17fca5eedca7317cd3667a581ea7ea95bcec65b50c4474b76d07fedc618dee81', 'size': 73665743, 'old': 'cb5acca93778c0f2813db630525f69a19ebfdae8a7ebfcfeadc03b5367b85d77', 'patch': 'da6fb2d812856fc755e17373c577250010c1e9d6dd3922627a3c388fd2d7f8d8'}}
+          root = Path(tempfile.mkdtemp(prefix="Plastic memories Build 97 "))
+          api = ["gh", "api"]
+          release = json.loads(subprocess.check_output([*api, f"repos/{repo}/releases/481889243"]))
+          assert release["tag_name"] == "v0.6.1-build97" and release["draft"]
+          assets = {a["name"]: a for a in release["assets"]}
+          http = build_opener(ProxyHandler({}))
+          env = {k:v for k,v in os.environ.items() if k not in {"GH_TOKEN", "GITHUB_TOKEN", "NODE_OPTIONS"} and not k.startswith("ACTIONS_")}
+          def read(url):
+              with http.open(url, timeout=4) as reply:
+                  assert reply.status == 200
+                  return reply.read()
+          def unused_port():
+              with socket.socket() as s:
+                  s.bind(("127.0.0.1", 0))
+                  return s.getsockname()[1]
+          def healthy(port):
+              try:
+                  return bool(read(f"http://127.0.0.1:{port}/healthz"))
+              except OSError:
+                  return False
+          def memory(port, profile, route, body=None):
+              from urllib.request import Request
+              key = re.search(r"^FISH_MEMORY_TOKEN=(.+)",profile.read_text(),re.M)[1].strip()
+              req = Request(f"http://127.0.0.1:{port}/v1/" + route,
+                            headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"},
+                            data=json.dumps(body).encode() if body else None)
+              with http.open(req, timeout=10) as reply:
+                  return json.load(reply)
+          for kind in ["web", "electron"]:
+              name = next(k for k in meta if "-" + kind + "-" in k)
+              file = root / name
+              with file.open("wb") as dest:
+                  subprocess.run([*api, "-H", "Accept: application/octet-stream", f"repos/{repo}/releases/assets/{assets[name]['id']}"], stdout=dest, check=True)
+              with file.open("rb") as src:
+                  assert hashlib.file_digest(src, "sha256").hexdigest() == meta[name]["sha"]
+              folder = root / kind
+              with ZipFile(file) as archive:
+                  archive.extractall(folder)
+              node = next(folder.rglob("runtime/node.exe"))
+              bundle = node.parent.parent
+              assert "Build 97" in (bundle / "README.md").read_text("utf-8")
+              profile = bundle / "profile" / "fish-memory.env"
+              test_home = folder / "dsh-home"
+              env["DSH_HOME"] = str(test_home)
+              bare = "00000000-0000-4000-8000-000000000097"
+              full = "session-" + bare
+              def journal(id):
+                  d = test_home / "sessions" / "workspace" / id
+                  d.mkdir(parents=True)
+                  (d / "session.v4.jsonl.zstd").write_bytes(b"test")
+              journal(full)
+              cdp = unused_port()
+              if kind == "web":
+                  starter = next(p for p in bundle.glob("*.cmd") if "portable.mjs" in p.read_text("utf-8-sig"))
+                  args = [os.environ["ComSpec"], "/d", "/c", starter.name]
+              else:
+                  launcher = next(p for p in bundle.glob("*.exe") if p.stem.lower() == "plastic memories")
+                  args = [str(launcher), "--remote-debugging-address=127.0.0.1", f"--remote-debugging-port={cdp}"]
+              log = folder / "launcher.log"
+              with log.open("wb") as out:
+                  proc = subprocess.Popen(args, cwd=bundle, env=env, stdin=subprocess.PIPE, stdout=out, stderr=out)
+                  try:
+                      end = time.monotonic() + 100
+                      err = ""
+                      url = None
+                      while time.monotonic() < end:
+                          if proc.poll() is not None:
+                              raise RuntimeError(f"{kind} launcher exited {proc.returncode}")
+                          try:
+                              port = int(re.search(r"^FISH_MEMORY_PORT=(\d+)", profile.read_text(), re.M)[1])
+                              if kind == "web":
+                                  url = re.search(rb"http://127\.0\.0\.1:\d+/", log.read_bytes())[0].decode("ascii")
+                              else:
+                                  pages = json.loads(read(f"http://127.0.0.1:{cdp}/json/list"))
+                                  url = next(p["url"] for p in pages if p["type"] == "page" and re.fullmatch(r"http://127\.0\.0\.1:\d+/", p["url"]))
+                              assert b"setup-mcp.js" in read(url) and b"createSetupMcp" in read(url + "setup-mcp.js")
+                              assert healthy(port)
+                              break
+                          except (OSError, StopIteration, IndexError, TypeError, ValueError, AssertionError) as exc:
+                              err = type(exc).__name__
+                              time.sleep(1)
+                      else:
+                          raise RuntimeError(f"{kind} did not serve the expected console and health endpoint ({err})")
+                      state = memory(port,profile,"status")
+                      assert state["schemaVersion"] == 5 and state["program"]["version"] == "0.6.1"
+                      assert state["program"]["buildId"] == "448714e7bb8012c088d8e7f3eb51a714e2ecaae37261fa480d52c18dccfc205d"
+                      def console(op, **extra):
+                          from urllib.request import Request
+                          req = Request(url+"api/"+op, data=json.dumps({"useInstalled":True,**extra}).encode(),
+                                      headers={"Content-Type":"application/json","Origin":url.rstrip("/")})
+                          with http.open(req, timeout=10) as res:
+                              return json.load(res)
+                      assert console("lookup-session",sessionId=full)["session"]["sessionId"] == full
+                      from urllib.error import HTTPError
+                      try:
+                          console("lookup-session",sessionId=bare)
+                      except HTTPError as err:
+                          assert err.code==400
+                      else:
+                          raise AssertionError("unexpected match for the bare ID")
+                      journal(bare)
+                      cfg=profile.parent/"config"/"fish-buddy-memory.json"
+                      cfg.parent.mkdir(exist_ok=True)
+                      key = re.search(r"^FISH_MEMORY_TOKEN=(.+)",profile.read_text(),re.M)[1].strip()
+                      cfg.write_text(json.dumps({"serviceUrl":f"http://127.0.0.1:{port}","token":key,"sessionIds":[full]}))
+                      sessions=console("local-sessions")["sessions"]
+                      assert sorted([v["sessionId"] for v in sessions])==sorted([bare,full])
+                      for id in [bare,full]:
+                          assert console("lookup-session",sessionId=id)["session"]["sessionId"]==id
+                      print("PASS Windows",kind,"full ID before pairing, rejection of truncated ID, native and bare ID distinction after pairing",flush=True)
+                      code = "ORD-2026-8841-v2"
+                      for i in range(14):
+                          value = code if i == 0 else "ORD-2026-" + str(9100+i) + "-v2"
+                          memory(port,profile,"turns",{"turnId":str(i),"sessionId":"test","user":"注文"+value+"の記録","assistant":"ok"})
+                      hits = memory(port,profile,"history/search",{"query":code,"kind":"turn"})["hits"]
+                      assert hits[0]["turnId"] == "0" and hits[0]["identifierMatch"] == "exact"
+                      print(f"Windows x64 {kind}: 0.6.1 Schema 5, 14 writes and exact identifier rank 1 verified")
+                      if kind == "web":
+                          proc.stdin.write(b"Q\r\n")
+                          proc.stdin.flush()
+                      else:
+                          subprocess.run(["powershell", "-NoProfile", "-Command", f"if (-not (Get-Process -Id {proc.pid}).CloseMainWindow()) {{ exit 1 }}"], check=True)
+                      proc.stdin.close()
+                      assert proc.wait(timeout=35) == 0
+                      for _ in range(20):
+                          if not healthy(port):
+                              break
+                          time.sleep(.25)
+                      assert not healthy(port)
+                      print(f"Windows x64 {kind}: original launcher, live console, MCP card script, memory service and shutdown passed", flush=True)
+                  finally:
+                      if proc.poll() is None:
+                          subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
