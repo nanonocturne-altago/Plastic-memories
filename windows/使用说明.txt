@@ -1,4 +1,4 @@
-Plastic memories 0.6.1 · Build 97 · Windows x64 免安装测试版
+Plastic memories 0.7.0 · Build 98 · Windows x64 免安装测试版
 
 第一次使用
 1. 在 ZIP 文件上点右键 →「全部解压」，选择你有写入权限的位置，例如「文档」。
@@ -7,7 +7,7 @@ Plastic memories 0.6.1 · Build 97 · Windows x64 免安装测试版
 4. 网页 GUI 版在使用期间保持命令窗口打开，结束时输入 Q 并回车。Electron 版关闭独立窗口即退出该副本的控制台和记忆服务。
 
 从旧版升级
-先退出旧版，备份整个 profile 文件夹，将副本放到新解压的程序目录，再启动新版。Build 97 沿用 Build 96 的 SQLite Schema 5。
+先退出旧版，备份整个 profile 文件夹，将副本放到新解压的程序目录，再启动新版。Build 98 沿用 Build 96、97 的 SQLite Schema 5。使用 MCP 时先升级服务，再更新适配器。
 使用 DeepSeek Harness 时，在「Agent 会话」重新读取本机会话。若旧版漏掉 session- 前缀，核对后按完整 ID 重新绑定，导出 DSH 配置并重启对应宿主。无需给有效的 ACP 会话添加前缀。
 
 数据与设置

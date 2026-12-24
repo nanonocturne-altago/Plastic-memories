@@ -2,6 +2,8 @@
 
 **Plastic memories 是一套聊天记忆服务和控制台。** 当助手记错了集合地点，或把故事里的约定带进现实，你可以找到双方的原话，更正记忆，再查下一轮对话召回了什么。
 
+**0.7.0 · Build 98 源码版** 改进了长问题与多条事实的召回，精简了 MCP 默认响应。DSH 在明确免查、材料自足的独立创作回合可以跳过自动检索。[改动和测试条件](UPDATE_HISTORY.md) · [检索边界与调优建议](docs/technical-reference.md#070-检索边界与调优建议)
+
 **[0.6.1 · Build 97 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build97)** 修复了 DeepSeek Harness（DSH）会话 ID 被截短、选中记忆池后仍无法读写记忆的问题。控制台现在会保留 `session-` 前缀。升级后请先[核对会话绑定](#升级后核对-dsh-会话绑定)。
 
 [下载安装](#安装) · [更新历史](UPDATE_HISTORY.md) · [DSH 升级](#升级后核对-dsh-会话绑定) · [第一次连接](#第一次连接) · [MCP 客户端接入](#mcp-客户端接入) · [管理记忆](#管理记忆) · [模型与召回](#模型与召回) · [备份与恢复](#备份与恢复) · [开发与测试](#开发与测试)
@@ -14,7 +16,9 @@
 
 ## 安装
 
-升级前请先[备份记忆和配置](#备份与恢复)，退出旧实例。使用 DeepSeek Harness（DSH）时，请同时更新记忆服务和插件。下载后请用 [SHA256SUMS.txt](https://github.com/nanonocturne-altago/Plastic-memories/releases/download/v0.6.1-build97/SHA256SUMS.txt) 核对同名文件。
+下表保留 **Build 97** 的公开安装包。要使用 **Build 98**，请从本版源码运行或按[开发与测试](#开发与测试)中的命令构建。核验文件时请使用对应构建的校验清单。
+
+升级前请先[备份记忆和配置](#备份与恢复)，退出旧实例。使用 DeepSeek Harness（DSH）时，请同时更新记忆服务和插件。下载 Build 97 后请用 [SHA256SUMS.txt](https://github.com/nanonocturne-altago/Plastic-memories/releases/download/v0.6.1-build97/SHA256SUMS.txt) 核对同名文件。
 
 | 使用环境 | 下载 0.6.1 Build 97 | 启动方式 |
 | --- | --- | --- |
@@ -26,13 +30,13 @@
 
 ### macOS 桌面版
 
-下载后可在终端计算 DMG 的 SHA-256，与 `SHA256SUMS.txt` 中同名文件的一行比对。
+可在终端计算 DMG 的 SHA-256，与 `SHA256SUMS.txt` 中同名文件的一行比对。以下以 Build 97 为例。
 
 ```sh
 shasum -a 256 Plastic-memories-0.6.1-build97-macos-arm64-test.dmg
 ```
 
-打开 DMG，把「Plastic memories」拖入「应用程序」，并将「Plastic memories 服务」复制到本机可写目录。本预发布版使用临时签名，尚未经过 Apple 公证。如果首次打开被拦截，请先确认文件来源与校验值。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
+打开 DMG，把「Plastic memories」拖入「应用程序」，并将「Plastic memories 服务」复制到本机可写目录。Mac 测试包使用临时签名，尚未经过 Apple 公证。如果首次打开被拦截，请先确认文件来源与校验值。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
 
 要让 Mac 托管记忆服务，在「服务与存储」选择本机 Node.js 或 Docker Compose，点击「保存并启动」。首次启动时选择已从 DMG 复制到本机可写位置的「Plastic memories 服务」目录。之后可在这一页查看日志、保存配置和关闭服务。
 
@@ -51,7 +55,7 @@ shasum -a 256 Plastic-memories-0.6.1-build97-macos-arm64-test.dmg
 
 ### 升级后核对 DSH 会话绑定
 
-如果已经选过记忆池，聊天里却看不到记忆工具，请对照 Harness 的原始会话 ID 检查一次。Web 和 Headless 会话的 ID 通常是 `session-<UUID>`。ACP 会话可能只有 UUID。即使后面的 UUID 相同，这两条会话也各有自己的绑定。Build 97 保留原有设置，不会自动给旧 ID 加前缀。
+如果已经选过记忆池，聊天里却看不到记忆工具，请对照 Harness 的原始会话 ID 检查一次。Web 和 Headless 会话的 ID 通常是 `session-<UUID>`。ACP 会话可能只有 UUID。即使后面的 UUID 相同，这两条会话也各有自己的绑定。Build 97 和 Build 98 都保留原有设置，不会自动给旧 ID 加前缀。
 
 1. **核对完整 ID。** 在「Agent 会话」点「读取本机会话」。也可以展开「按会话 ID 绑定」，粘贴完整 ID，选择记忆池，点「读取并绑定」。
 2. **修正有误的绑定。** 如果旧版把带前缀的 ID 存成了短 ID，确认旧记录的来源和目标池后再解除错误绑定，给完整 ID 选择正确的池。正常工作的 ACP 会话保持原样。
@@ -104,6 +108,8 @@ dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 ```
 
 ## MCP 客户端接入
+
+Build 98 请先升级记忆服务，再更新 MCP 适配器。`memory_recall` 默认取精简视图，排障时可传 `includeDebug: true`。如果旧服务未确认精简视图，工具会提示升级。详见 [MCP 接入指南](docs/mcp-guide.md#双视图版本的升级与退回)。
 
 启动记忆服务后，在左侧选择「Agent 会话」，向下滚动到「DSH 事实提取」下方的 **「MCP 客户端接入」** 卡片。Claude Desktop、Cursor 和 Cherry Studio 选择 JSON，Codex 选择 TOML。选好记忆池和权限后，点「复制完整配置（含令牌）」，合并到客户端设置，重载 MCP 服务并调用 `memory_status` 核对当前池。分享配置时使用「复制脱敏示例」。[MCP 接入指南](docs/mcp-guide.md)
 
@@ -159,6 +165,8 @@ dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 
 ## 模型与召回
 
+同时启用嵌入与重排时，默认 `FISH_MEMORY_RERANK_MODE=always`。已知关键词查询较多时，可显式设为 `adaptive` 并重启服务。命中本地快速路径会省去两次模型调用，可能改变展示顺序，也不会补充仅语义相关的记录。需要语义补充或稳定对照时建议保留默认值。
+
 **记忆嵌入（embedder）** 把记忆和问题转成向量，用于找出意思相近的内容。**记忆重排（reranker）** 在召回之后判断哪些候选更相关。两项可分别选择模型来源，也可以一项在本机跑、另一项用在线服务。
 
 - **本地 llama.cpp**　安装运行时、选择 GGUF 并启动模型。展开「运行设置」可选择 llama-server、端口和「仅用 CPU 和内存」。
@@ -190,7 +198,7 @@ dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 
 在「模型与召回」选「仅关键词」并关闭重排后，可以开启「中文短查询（实验）」。保存模型设置，应用服务配置并重启后生效。它会略过「还没」这类缺少对象的短句，并允许像「猫」这样的独立单字命中当前范围内唯一一条匹配的有效事实。此项默认关闭，可以随时用同样的步骤关闭，无需重建索引。[12 道中文对照题](eval/chinese-short-queries.json)
 
-启用「关键词 + 向量」并连接支持原生全文检索的 Qdrant 后，0.6.1 默认同时使用 SQLite 关键词、稠密向量和多语言 BM25。项目的 Compose 配置使用 Qdrant 1.20.3。
+启用「关键词 + 向量」并连接支持原生全文检索的 Qdrant 后，0.7.0 默认同时使用 SQLite 关键词、稠密向量和多语言 BM25。项目的 Compose 配置使用 Qdrant 1.20.3。
 
 **数据范围**　启用 BM25 时，有效记忆正文和已授权的现实会话冷档切片会写入所配置的 Qdrant，集合快照也包含这些文本。要沿用旧版稠密索引，请在首次启动新版前设置 `FISH_MEMORY_QDRANT_BM25=0`。之后关闭此项会保留已有集合与快照。[升级、回退与验收](docs/qdrant-bm25.md)
 
@@ -206,6 +214,8 @@ dsh plugin --profile acp add "$(npm run --silent build:dsh)"
 表中数值是每轮各项上限。日期、来源标签和显示转义计入相应额度，DSH 插件还会将自动召回的上下文截到 3600 字。升级已有安装时，请一并更新记忆服务和 DSH 插件。
 
 ## 备份与恢复
+
+**0.7.0 升级说明**　从 0.6.1 Build 97 升级到 Build 98，SQLite 仍使用 Schema 5。备份后更新服务、MCP 适配器和 DSH 插件。回退前先停用新适配器，配套恢复旧版服务与客户端组件。
 
 **0.6.1 升级说明**　从 Build 95 或 Build 96 升级到 Build 97 仍使用 SQLite Schema 5。打开更早的低版本库时，各池先在 `migration-backups/` 中写入并校验快照，再升级到 Schema 5。回退到不支持 Schema 5 的旧程序前，请停服并恢复对应的升级前快照。快照不包含升级后的修改。
 
@@ -225,10 +235,12 @@ node --test tests/history-identifiers.test.mjs tests/recall-basis.test.mjs tests
 node --test tests/chinese-short-queries.test.mjs  # 单独复现默认与实验召回的对照
 npm run test:compose      # 需要 Docker，使用独立 Compose 项目和临时卷
 npm run build:macos       # 需要 Mac 和 Xcode 命令行工具
-python3 scripts/build-macos-test-dmg.py 0.6.1  # 按指定版本构建并校验 Mac 测试镜像
+python3 scripts/build-macos-test-dmg.py 0.7.0  # 按指定版本构建并校验 Mac 测试镜像
 python3 scripts/build-windows-portable.py --edition web       # 默认浏览器 GUI，Windows x64
 python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 窗口，Windows x64
 ```
+
+如需随包提供本地 llama.cpp，请先将对应平台的 b12556 归档放入 `build/llama-cache/`，按[运行时清单](src/local-llama.mjs)核对文件名与 SHA-256。打包脚本会跳过缺失的归档。
 
 [Build 97 会话修复的 CI](https://github.com/nanonocturne-altago/Plastic-memories/actions/runs/49322447574) 在 Ubuntu 和 Node.js 24 上通过，两项[会话回归测试](tests/stage-sessions.test.mjs)均已执行。本地联测使用 DeepSeek Harness 0.3.0-rc.2 的实际 Web 和 Headless 会话及本地模拟模型回复，验证了绑定、写入、跨会话召回、遗忘和未绑定会话隔离。
 
@@ -240,21 +252,21 @@ python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 
 
 引用本版时可直接使用下面的条目，或下载 [CITATION.cff](CITATION.cff)。
 
-> nanonocturne-altago (2026). *Plastic memories* (0.6.1, Build 97) [Software, pre-release]. GitHub. [v0.6.1-build97](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build97)
+> nanonocturne-altago (2026). *Plastic memories* (0.7.0, Build 98) [Software, source code]. [GitHub](https://github.com/nanonocturne-altago/Plastic-memories)
 
-本版发布于 2026 年 12 月 14 日，见[标签对应的源码](https://github.com/nanonocturne-altago/Plastic-memories/tree/v0.6.1-build97)和[会话 ID 修复提交](https://github.com/nanonocturne-altago/Plastic-memories/commit/d174bc71b8b4827b813cddf5f5f52fc2567044ea)。复现实验时，请注明实际使用的构建、宿主、模型、BM25 和原文读取设置。
+复现实验时，请注明实际使用的提交、构建、宿主、模型、BM25 和原文读取设置。旧版可查阅[Build 97 源码](https://github.com/nanonocturne-altago/Plastic-memories/tree/v0.6.1-build97)和[会话 ID 修复提交](https://github.com/nanonocturne-altago/Plastic-memories/commit/d174bc71b8b4827b813cddf5f5f52fc2567044ea)。
 
 <details>
 <summary>复制 BibTeX 引用</summary>
 
 ```bibtex
-@software{plastic_memories_build97,
+@software{plastic_memories_build98,
   author  = {{nanonocturne-altago}},
   title   = {{Plastic memories}},
-  version = {0.6.1-build97},
+  version = {0.7.0-build98},
   year    = {2026},
-  note    = {Pre-release, tag v0.6.1-build97},
-  url     = {https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build97}
+  note    = {Source code, Build 98},
+  url     = {https://github.com/nanonocturne-altago/Plastic-memories}
 }
 ```
 
@@ -269,6 +281,6 @@ python3 scripts/build-windows-portable.py --edition electron  # 随包 Electron 
 ### 第三方来源与设计参考
 
 - **原文检索与引文核对。** 感谢 bishikira 和 [Basalt-Ledger-KV 的贡献者](ACKNOWLEDGMENTS.md#basalt-ledger-kv-与按编号回查原文)。按编号回读原文的对照实验启发了完整编号优先检索，以及按每次召回所选的修订和原句回查依据。
-- **存储与检索。** SQLite、Node.js 和 ZIP 工具支持本地存储与备份恢复。混合检索使用 Qdrant 的向量与 BM25 全文检索，并用 Cormack、Clarke 和 Buettcher 提出的倒数排名融合（RRF）合并结果。[随包组件与许可](ACKNOWLEDGMENTS.md#build-97-随包组件) · [服务依赖与外部接口](ACKNOWLEDGMENTS.md#服务依赖与外部接口) · [算法来源](ACKNOWLEDGMENTS.md#格式宿主与设计参考)
+- **存储与检索。** SQLite、Node.js 和 ZIP 工具支持本地存储与备份恢复。混合检索使用 Qdrant 的向量与 BM25 全文检索，并用 Cormack、Clarke 和 Buettcher 提出的倒数排名融合（RRF）合并结果。[随包组件与许可](ACKNOWLEDGMENTS.md#build-98-随包组件) · [服务依赖与外部接口](ACKNOWLEDGMENTS.md#服务依赖与外部接口) · [算法来源](ACKNOWLEDGMENTS.md#格式宿主与设计参考)
 - **宿主与互操作。** 感谢 DeepSeek Harness、Hermes Agent、FULASKA、Yuuyuko-uu、SillyTavern 以及 MCP 和角色卡规范的贡献者。[接口、格式与设计参考](ACKNOWLEDGMENTS.md#格式宿主与设计参考)
 - **界面与评测。** 0.5.0 的修订差异参考了 memoirs，按日浏览参考了星汐，可复制的诊断摘要参考了 memory-eternal。中文短查询实验沿用了与「鱼的记忆」同题对照的结果。12 月的联测还涉及 CREMATOR、full-life-memory、Mars 的分层记忆及其日记引擎来源 feiyu-memory，以及用于错误记忆实验的 SurfCore。[各项目的版本与具体用途](ACKNOWLEDGMENTS.md#同类项目实测与实现参考)

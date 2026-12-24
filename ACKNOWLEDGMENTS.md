@@ -1,12 +1,12 @@
 # 第三方来源与鸣谢
 
-**Plastic memories 0.6.1 · Build 97** 于 2026 年 12 月 14 日发布为预发布版。[发行页](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build97) · [标签对应的源码](https://github.com/nanonocturne-altago/Plastic-memories/tree/v0.6.1-build97) · [引用示例与 BibTeX](README.md#引用与鸣谢) · [CITATION.cff](CITATION.cff)
+**Plastic memories 0.7.0 · Build 98**　[源码仓库](https://github.com/nanonocturne-altago/Plastic-memories) · [引用与 BibTeX](README.md#引用与鸣谢) · [CITATION.cff](CITATION.cff)
 
-要核对安装包里的代码和许可，请看[随包组件](#build-97-随包组件)和[服务依赖](#服务依赖与外部接口)。[设计参考](#格式宿主与设计参考)和[对照实验](#同类项目实测与实现参考)也收录了仅用于改进自有实现的项目。联测记录保留当时实际使用的构建号。
+要核对安装包里的代码和许可，请看[随包组件](#build-98-随包组件)和[服务依赖](#服务依赖与外部接口)。[设计参考](#格式宿主与设计参考)和[对照实验](#同类项目实测与实现参考)也收录了仅用于改进自有实现的项目。联测记录保留当时实际使用的构建号。
 
-## Build 97 随包组件
+## Build 98 随包组件
 
-三个公开安装包均包含 Node.js 24.22.3、llama.cpp b12556 运行时归档、记忆服务和同一份 DSH 插件。GGUF 模型权重由用户另选。安装包的 SHA-256 见[发行校验清单](https://github.com/nanonocturne-altago/Plastic-memories/releases/download/v0.6.1-build97/SHA256SUMS.txt)。
+三个完整测试包均含 Node.js 24.22.3、llama.cpp b12556 运行时归档、记忆服务和同一份 DSH 插件。GGUF 模型权重由用户另选。安装包与独立插件的 SHA-256 见同批构建的 `SHA256SUMS.txt`。
 
 | 安装包 | 第三方组件与许可文件 |
 | --- | --- |
@@ -14,7 +14,7 @@
 | Windows x64 网页版和 Electron 版 | `runtime/LICENSE` 随 Node.js 分发。`app/llama-runtime/` 中的 Vulkan 归档含 `libomp.dll` 和 `LICENSE-LLVM-OpenMP`（Apache-2.0 with LLVM Exceptions）。llama.cpp 的 MIT 许可全文见文末。[llama.cpp b12556](https://github.com/ggml-org/llama.cpp/releases/tag/b12556) · [LLVM OpenMP](https://openmp.llvm.org/) |
 | Windows x64 Electron 版另附 | Electron 45.6.0 提供独立窗口。解压目录根部的 `LICENSE` 属于 Electron，`LICENSES.chromium.html` 列出 Chromium 及其组件的许可。Plastic memories 的许可位于 `app/LICENSE`。[Electron 45.6.0](https://github.com/electron/electron/releases/tag/v45.6.0) · [Windows 打包脚本](scripts/build-windows-portable.py) |
 
-三个包的服务目录均附有下表四个 npm 依赖及各自的 `LICENSE`。本项目的 `dsh-fish-buddy-memory-0.6.1.tgz` 含 20 个 JavaScript 模块，压缩包 SHA-256 为 `94700d8620144c099b0443a36c079719d45a2d325eeaab4e51afef4e252d9930`。[项目许可](LICENSE) · [服务锁文件](package-lock.json) · [插件清单](dsh/package.json) · [问答证据规则](dsh/ANSWERING.md) · [宿主兼容指南](dsh/HOST-COMPATIBILITY.md)
+三个包的服务目录均附有下表四个 npm 依赖及各自的 `LICENSE`。本项目的 `dsh-fish-buddy-memory-0.7.0.tgz` 含 20 个 JavaScript 模块，共 26 个文件。[项目许可](LICENSE) · [服务锁文件](package-lock.json) · [插件清单](dsh/package.json) · [问答证据规则](dsh/ANSWERING.md) · [宿主兼容指南](dsh/HOST-COMPATIBILITY.md)
 
 ## 服务依赖与外部接口
 

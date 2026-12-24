@@ -446,7 +446,7 @@ DSH 新增 `fish_search_history`（关键词、日期、覆盖范围）与 `fish
 FISH_MEMORY_TEST_BROWSER_MODULE=/absolute/path/to/puppeteer-core.js npm run test:ui
 # 从真实 tgz 创建隔离 DSH profile，使用兼容 Stage 适配器验收。
 FISH_MEMORY_TEST_STAGE_ADAPTER=/absolute/path/to/compatible-stage/app/chat/deepseek.mjs \
-FISH_MEMORY_TEST_DSH_PACKAGE=build/dsh/dsh-fish-buddy-memory-0.6.1.tgz \
+FISH_MEMORY_TEST_DSH_PACKAGE=build/dsh/dsh-fish-buddy-memory-0.7.0.tgz \
 FISH_MEMORY_TEST_QDRANT_BIN=/absolute/path/to/qdrant npm run test:stage
 # 用独立 Compose 项目和空数据卷验收无缓存构建、混合召回、重启及全量备份恢复。
 npm run test:compose
