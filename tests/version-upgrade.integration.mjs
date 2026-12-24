@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import manifest from '../package.json' with { type: 'json' };
 import { join } from 'node:path';
 import { copyFile, mkdir, readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -37,7 +38,7 @@ test('旧构建升级后保留多池记忆、证据和遗忘状态，按库版�
 
   const upgraded = await startMemory(t, dir, settings);
   const status = (await upgraded.call('/v1/status')).body;
-  assert.equal(status.program.version, '0.6.1');
+  assert.equal(status.program.version, manifest.version);
   assert.equal(status.schemaVersion, 5);
   assert([3, 4, 5].includes(initialStatus.schemaVersion));
   assert.deepEqual((await upgraded.call('/v1/pools')).body.pools.map(pool => [pool.name, pool.storeId]), pools);

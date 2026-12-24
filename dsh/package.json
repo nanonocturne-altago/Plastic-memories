@@ -1,6 +1,6 @@
 {
   "name": "dsh-fish-buddy-memory",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "license": "MIT",
   "description": "Connect selected DeepSeek Harness sessions to Plastic memories",
   "type": "module",
