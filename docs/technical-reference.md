@@ -163,6 +163,8 @@ curl -fsS http://127.0.0.1:8787/healthz
 
 每个启用向量召回的记忆池都会在自己的 SQLite 中保存嵌入指纹。由控制台加载的 GGUF 使用文件 SHA-256。外部 API 使用三句固定的中英文公开文本，取归一化向量与首次成功检测时的基线比较。三句中至少两句余弦相似度低于 0.995，且第二轮仍偏移并与第一轮相符，才确认输出变化。服务启动后及运行期间每 15 分钟检查一次，也可以在「记忆嵌入」点「重新测试」复核运行中的服务。检测覆盖建立基线之后的替换。API 变化幅度小于阈值时可能无法识别。
 
+两种指纹回答的问题不同。`gguf-sha256` 检查加载的文件是否被替换，同模型换量化文件也会触发。`api-probes` 检查同一端点、模型名和维度下是否出现可重复的显著向量空间漂移。`matched` 只表示本次通过相应检查，不能保证分数、阈值附近的入选结果或排序逐项相同。本地测试中指定的 Qwen3-Embedding-8B Q8_0 和 f16 文件在 API 通道匹配，测试用两份完整摘要锁定对照。更换其他文件仍需单独验证。
+
 确认变化后，「概览」和「记忆嵌入」同步提示，服务暂停使用旧向量索引，关键词仍可查找记忆。恢复旧模型并复测可解除告警。Mac App 或 Windows 便携版中，选择新模型后，在「模型与召回 → 记忆嵌入」点「重启服务并重建索引」。控制台先请求测试向量确认维度，再重启当前部署的记忆服务；该操作用于全部记忆池。普通的「保存」只保存草稿。单独运行的网页控制台由原部署方式重启。核对指纹后服务会在新集合中重建温记忆和冷档索引。
 
 部署目标已有专用 Qdrant 时，填写 `FISH_MEMORY_QDRANT_URL` 和可选的 `FISH_MEMORY_QDRANT_KEY`，然后运行 `docker compose --env-file fish-memory.env up -d --build memory`。直接使用 Node.js 24+ 启动时，先执行 `npm ci`，在 `fish-memory.env` 填好该专用 Qdrant URL，并将 `FISH_MEMORY_IDENTITY` 设为 `config/identity.md` 的**绝对路径**，执行 `node --env-file=fish-memory.env src/server.mjs`。Node 的默认 SQLite 文件为 `data/fish-memory.sqlite`，归档目录为 `data/archive/`。Compose 两个命名卷分别保管服务数据和向量索引。可用 `FISH_MEMORY_ARCHIVE_DIR` 指向已挂载的 NAS 路径，或将 NAS 的 Plastic memories 专用目录挂进容器的 `/data/archive`。
