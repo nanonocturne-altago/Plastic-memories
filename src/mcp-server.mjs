@@ -65,7 +65,9 @@ function tool(name, description, fields, required = []) {
 }
 const catalog = [
   tool('memory_status', '查看本机服务状态、当前池和可用记忆池。', {}),
-  tool('memory_recall', '按当前池和范围召回长期记忆，使用本池生效的词表和重排配置。', { query }, ['query']),
+  tool('memory_recall', '按当前池和范围召回长期记忆。正文见 context，按索引核对详情用 memory_detail。', {
+    query, includeDebug: { type: 'boolean', default: false, description: '仅排障时返回完整记录、证据和召回轨迹。' },
+  }, ['query']),
   tool('memory_list', '分页浏览当前池和范围的长期记忆。', {
     query, kind, status: choice('筛选状态', ['active', 'all', 'deleted', 'conflicts']), ...paging }),
   tool('memory_detail', '查看指定记忆的当前内容、修订和已验证的引文。', { key, ...paging }, ['key']),
@@ -109,6 +111,9 @@ function validate(value, schema, field) {
     case 'string':
       if (typeof value !== 'string' || !value.trim() || Array.from(value).length > schema.maxLength ||
           (schema.pattern && !new RegExp(schema.pattern, 'u').test(value))) invalid();
+      break;
+    case 'boolean':
+      if (typeof value !== 'boolean') invalid();
       break;
     case 'integer':
     case 'number':
@@ -159,6 +164,29 @@ async function readPage(request, { action, title }) {
   return { title: page.title, revision: page.revision, sections };
 }
 
+const hiddenToken = '服务响应包含鉴权信息，已隐藏。';
+const containsToken = text => token && (text.includes(token) || text.includes(JSON.stringify(token).slice(1, -1)));
+
+function recallReference({ key, revision, kind, date, manualAction }) {
+  return { key, revision, kind, date, manualAction };
+}
+
+// Keep the service-rendered source labels, revision guidance and missing-topic warnings.
+// Never pass future diagnostic fields to the model merely because the HTTP response grew.
+function compactRecall(data) {
+  if (containsToken(JSON.stringify(data))) throw new ToolError(hiddenToken);
+  const { scope, mode, reranked, context, trace, memories, openThreads, topicCoverage, lookupStatus,
+    missingTopics, decisionGuidance, decisionAnswer, timelineGuidance, currentAnswerKeys, historyReadMode,
+    historyEvidence, projectPages } = data;
+  if (typeof context !== 'string' || !object(scope) || !Array.isArray(memories) || !Array.isArray(openThreads)) {
+    throw new ToolError('记忆服务返回的召回结果不完整。');
+  }
+  return { scope, mode, reranked, context, recallId: trace?.id,
+    memories: memories.map(recallReference), openThreads: openThreads.map(recallReference),
+    topicCoverage, lookupStatus, missingTopics, decisionGuidance, decisionAnswer, timelineGuidance,
+    currentAnswerKeys, historyReadMode, historyEvidence, projectPages };
+}
+
 async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
   if (lockedPool && pool !== lockedPool) throw new ToolError('当前 MCP 配置已锁定默认记忆池。');
   try {
@@ -176,8 +204,10 @@ async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
         pools: lockedPool ? [lockedPool] : registry.pools.map(({ name }) => name), version: status.program.version, buildId: status.program.buildId,
         startedAt: status.startedAt, vectorState: status.vector.state, schemaVersion: status.schemaVersion };
     }
-    case 'memory_recall':
-      return request('/v1/context', { body: { query: args.query } });
+    case 'memory_recall': {
+      const result = await request('/v1/context', { body: { query: args.query } });
+      return args.includeDebug === true ? result : compactRecall(result);
+    }
     case 'memory_list':
       return request('/v1/memories', { search: args });
     case 'memory_detail': {
@@ -204,10 +234,10 @@ async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
 
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 function toolResult(data, isError = false) {
-  let text = isError ? data : JSON.stringify(data, null, 2);
-  if (token && (text.includes(token) || text.includes(JSON.stringify(token).slice(1, -1)))) {
+  let text = isError ? data : JSON.stringify(data);
+  if (containsToken(text)) {
     isError = true;
-    text = '服务响应包含鉴权信息，已隐藏。';
+    text = hiddenToken;
   }
   return { content: [{ type: 'text', text }], isError };
 }

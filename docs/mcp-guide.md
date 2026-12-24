@@ -28,6 +28,14 @@ FISH_MEMORY_TOKEN = "替换为本机记忆服务令牌"
 
 **读写与原文。** 默认允许写入和遗忘，设置 `FISH_MEMORY_ALLOW_WRITE=0` 可切为只读。`memory_remember` 新建时可省略 `expectedRevision`。更新或使用 `memory_forget` 前，先在 `memory_detail` 核对正文，将 `current.revision` 作为 `expectedRevision` 提交。原请求重试复用相同的 `requestId` 和参数。遇到 409 时重新核对内容，确认后用新请求 ID 操作。普通召回读取长期记忆及其可用证据。单独搜索历史原文需显式设置 `FISH_MEMORY_ALLOW_HISTORY_READ=1`。认识页工具只返回当前生效段落。修改这些环境变量后重启客户端的 MCP 服务。
 
+## 读取召回结果
+
+调用 `memory_recall` 时通常只要传查询，例如 `{"query":"春游住宿地点"}`。默认从 `context` 读取正文、来源和更正提示。`memories` 与 `openThreads` 是按正文顺序排列的索引，每条包含 `key`、`revision`、`kind`、`date`，人工更正等操作还会带 `manualAction`。核对单条记忆用同池、同范围的 `memory_detail`。缺项请结合 `topicCoverage`、`missingTopics`、`lookupStatus` 和决定指引判断。
+
+需要排障时，用 `recallId` 在同池、同范围的召回记录中核对本次检索。旧程序若依赖 `trace`、逐条 `text` 或 `evidence`，可在原请求中加入布尔参数，例如 `{"query":"春游住宿地点","includeDebug":true}`。此时返回完整服务对象，召回编号位于 `trace.id`。再次调用会产生新的召回编号。调试参数不改变读写、范围或历史原文权限。
+
+各工具的成功结果均使用紧凑 JSON。请解析 `content[0].text`，避免依赖换行和缩进。HTTP 客户端和 DSH 继续使用原有的服务接口。
+
 ## 让本地 Agent 评估运行机器
 
 如果还没决定模型怎么配，可以把下面这段话交给能读取本机系统信息的 Agent。请在实际运行记忆服务的机器上评估，最好保持平时使用的聊天程序打开。
