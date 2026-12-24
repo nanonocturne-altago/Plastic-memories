@@ -227,9 +227,12 @@ export function decisionView(decision, previous, store, scope, pack = publishing
 // No model: a smaller pool, stronger admission, and a relative margin.
 // With model: collect broadly and let the semantic judge reject candidates.
 export function retrievalProfile(config, semantic = Boolean(config.rerankUrl)) {
+  // A failed reranker still belongs to a configured dual stack. Only a
+  // standalone embedder may use the experimental warm-index threshold.
+  const embedOnly = config.embedUrl && !config.rerankUrl ? config.embedOnlyMinScore : undefined;
   return semantic
     ? { strategy: 'broad_then_rerank', limit: 48, minScore: config.vectorCandidateMinScore ?? 0.25, poolLimit: 48 }
-    : { strategy: 'conservative_hybrid', limit: 24, minScore: config.vectorMinScore ?? 0.62, poolLimit: 24 };
+    : { strategy: 'conservative_hybrid', limit: 24, minScore: embedOnly ?? config.vectorMinScore ?? 0.62, poolLimit: 24 };
 }
 
 export function candidateSignals(query, lexical, points, store, scope, config = {}, singleWord = '', addedTerms = [], expanded = [],

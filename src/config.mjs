@@ -122,6 +122,12 @@ export function loadConfig(env = process.env) {
   }
   if (rerankUrl && !rerankModel) throw new Error('启用重排时需要配置 FISH_MEMORY_RERANK_MODEL');
   const vectorMinScore = Number(env.FISH_MEMORY_VECTOR_MIN_SCORE || 0.62);
+  const embedOnlyRaw = env.FISH_MEMORY_EMBED_ONLY_MIN_SCORE;
+  const embedOnlyMinScore = embedOnlyRaw === undefined ? undefined : Number(embedOnlyRaw);
+  if (embedOnlyRaw !== undefined && (!embedOnlyRaw.trim() || !Number.isFinite(embedOnlyMinScore)
+      || embedOnlyMinScore < 0 || embedOnlyMinScore > 1)) {
+    throw new Error('FISH_MEMORY_EMBED_ONLY_MIN_SCORE 需要是 0–1 的数字');
+  }
   const vectorCandidateMinScore = Number(env.FISH_MEMORY_VECTOR_CANDIDATE_MIN_SCORE || 0.25);
   const lexicalMinCoverage = Number(env.FISH_MEMORY_LEXICAL_MIN_COVERAGE || 0.25);
   const recallScoreMargin = Number(env.FISH_MEMORY_RECALL_SCORE_MARGIN || 0.08);
@@ -141,6 +147,8 @@ export function loadConfig(env = process.env) {
     experimentalShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1',
     configDir: resolve(env.FISH_MEMORY_CONFIG_DIR || './config'),
     rerankUrl, rerankModel, rerankProtocol, vectorMinScore, vectorCandidateMinScore, lexicalMinCoverage, recallScoreMargin, rerankMinScore,
+    // An explicit global setting wins even when it equals the built-in default.
+    ...(!env.FISH_MEMORY_VECTOR_MIN_SCORE && embedOnlyMinScore !== undefined ? { embedOnlyMinScore } : {}),
     vectorTimeout: timeout(env.FISH_MEMORY_VECTOR_TIMEOUT_MS, 900, 'FISH_MEMORY_VECTOR_TIMEOUT_MS'),
     rerankTimeout: timeout(env.FISH_MEMORY_RERANK_TIMEOUT_MS, 8000, 'FISH_MEMORY_RERANK_TIMEOUT_MS'),
     identityPath: resolve(dataDir, identityPath),

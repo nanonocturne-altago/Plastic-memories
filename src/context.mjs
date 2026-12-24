@@ -146,8 +146,11 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const started = performance.now();
   const shortQueryExperiment = config.experimentalShortQueries && !config.embedUrl && !config.rerankUrl;
   const { queryTerms, prefixes, singleWord, incompleteNegation } = planKeywordQuery(query, shortQueryExperiment);
-  const profile = retrievalProfile(config);
-  const vectorMin = config.vectorMinScore ?? 0.62, rerankMin = config.rerankProtocol === 'chat' ? 0.5 : config.rerankMinScore ?? 0.35;
+  const conservativeProfile = retrievalProfile(config, false);
+  const profile = config.rerankUrl ? retrievalProfile(config) : conservativeProfile;
+  const vectorMin = conservativeProfile.minScore;
+  const evidenceMin = vectorMin + (config.recallScoreMargin ?? 0.08);
+  const rerankMin = config.rerankProtocol === 'chat' ? 0.5 : config.rerankMinScore ?? 0.35;
   const identityPath = scope.characterId ? null : scope.mode === 'roleplay'
     ? join(config.dataDir ?? dirname(config.identityPath), 'identities', scope.worldId, `${scope.timelineId}.md`)
     : config.identityPath;
@@ -223,11 +226,10 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   if (reranked.attempted && !reranked.reranked) {
     // Broad search is a superset of the narrow search. Recompute the narrow
     // pool and its signals without another embedding request on the timeout path.
-    const fallbackProfile = retrievalProfile(config, false);
     const fallbackPoints = vectorResults?.filter(point =>
-      Number.isFinite(point.score) && point.score >= fallbackProfile.minScore && point.score <= 1
-    ).slice(0, fallbackProfile.limit) ?? null;
-    const fallback = keywordSignals(fallbackProfile.limit, fallbackPoints, singleWord);
+      Number.isFinite(point.score) && point.score >= vectorMin && point.score <= 1
+    ).slice(0, conservativeProfile.limit) ?? null;
+    const fallback = keywordSignals(conservativeProfile.limit, fallbackPoints, singleWord);
     const accepted = conservativeCandidates(fallback.candidates, config);
     for (const entry of diagnostics.values()) entry.reason = 'fallback_excluded';
     for (const entry of fallback.candidates) diagnostics.set(entry.key, entry);
@@ -265,9 +267,10 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     else if (!witnessKeys.has(row.key) && [...decisions.values()].some(d => row.text.includes(d.subject))) {
       entry.reason = 'superseded_for_topic';
     } else if (directedLookup && !witnesses.size && entry.rerankScore === null && !entry.matchedTerms.length
-        && entry.vectorScore !== null && entry.vectorScore < vectorMin + (config.recallScoreMargin ?? 0.08)) {
-      // With no requested attribute supported, a marginal whole-query neighbour
-      // is not evidence for any one attribute on its own.
+        && entry.vectorScore !== null && evidenceMin - entry.vectorScore > Number.EPSILON * evidenceMin) {
+      // Allow for rounding at the inclusive boundary (e.g. 0.40 + 0.08).
+      // Distinguish a marginal vector hit from a title or object conflict.
+      entry.vectorEvidenceMinScore = evidenceMin;
       entry.reason = 'no_topic_evidence';
     } else current.push(row);
   }
