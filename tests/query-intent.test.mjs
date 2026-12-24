@@ -37,3 +37,9 @@ test('明确禁止检索又依赖未提供的旧资料时请求补充，未禁�
   assert.equal(autoRecallIntent('无需查记忆，沿用上一幕写一段。'),'dependency');
   assert.equal(autoRecallIntent('写一句诗，别用标点。'),'no_opt_out');
 });
+
+test('检索提示、格式约束和事实问题并存时仍需检索，引用内的工具名仍可作创作素材', () => {
+  assert.equal(autoRecallIntent('按表格回答。请用 fish_recall 查“巡航表”。“巡航表”由谁维护？'), 'no_opt_out');
+  assert.notEqual(autoRecallIntent('不用查记忆。用 fish_recall 核对“巡航表”。谁在值班？写一行。'), 'independent_creation');
+  assert.equal(autoRecallIntent('只用本轮给出的素材，写一句带有“fish_recall”的标语。'), 'independent_creation');
+});

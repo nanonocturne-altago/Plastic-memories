@@ -393,3 +393,63 @@ test('免查回合照常归档原消息，抽取只见本轮和空列表，中�
   assert.deepEqual(inputs,[{scope:{mode:'real'},turnId:'2',user:freePrompt,assistant,known:[]}]);
   assert.deepEqual(posts.map(p=>[p.path,p.body.turnId,p.body.user,p.body.assistant]),[['/v1/turns','2',text,assistant]]);
 });
+
+test('自动查询只前置用户重复指定检索词的工具指令，保留同段限定、手动原问和权限', async t => {
+  const { chat } = await bindChat(t, false, { allowHistoryRead: true });
+  const { calls, drain } = watchRequests(t);
+  const header = '只核对 K-87 的东侧入口，排除二号库。交接说明和表格都留好，答案分两行。\n';
+  const question = '周末的“送货窗口”由谁值守？周一的班次不要算。';
+  const input = header + '必要时，fish_recall 查“送货窗口”。' + question;
+  await chat('/real\n' + input, async (tools, agent) => {
+    assert.deepEqual(calls.filter(c => c.op === 'recall').map(c => c.body), [{
+      query: '必要时，查“送货窗口”。\n' + header + question, allowHistoryEvidence: true,
+    }]);
+    drain();
+    await tools.get('fish_recall').execute({ query: '值守人' }, { agent, callId: 'lookup', signal: AbortSignal.timeout(3000) });
+    const body = calls.find(c => c.op === 'recall').body;
+    assert.equal(body.query, '值守人');
+    assert.equal(body.decisionOnlyFor, input);
+  });
+});
+
+test('普通对话、引用、并列目标和不完整回合保留原检索串', async () => {
+  const hooks = new Map(), scope = { mode: 'real' }, agent = { session: {}, id: 'query-boundaries' };
+  const calls = [];
+  const state = { async post(path, body) {
+    if (path === 'session-context') return { scope };
+    assert.equal(path, 'context');
+    calls.push(body);
+    return { context: '', memories: [], openThreads: [] };
+  } };
+  registerTurnHooks({ ctx: { on: (key, fn) => hooks.set(key, fn) }, bindings: new Map([[agent.session, state]]),
+    config: {}, memoryScopePrompt: scopePrompt, lifetime: new AbortController(), recordFault: () => assert.fail(),
+    publishStatus: () => {} });
+  const text = 'Use a short list. Search fish_recall for "gate B19". Who has the keys for "gate B19"?';
+  async function run(input, { binding = 'ready', truncated = false, expected = Array.from(input).slice(0, 2000).join('') } = {}) {
+    state.turn = { id: 1, user: input, userTruncated: truncated };
+    state.binding = binding;
+    const message = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: input }] };
+    await hooks.get('agent/pre-step')({ agent, step: 1, turn: 1 }, async () => ({ kind: 'enter', messages: [message] }));
+    assert.equal(state.turn.originalQuery, input);
+    assert.equal(state.turn.user, input);
+    assert.equal(message.content[0].text, input);
+    assert.deepEqual(calls.splice(0), [{ query: expected }], input);
+  }
+  await run(text, { expected: 'Search for "gate B19".\nUse a short list. Who has the keys for "gate B19"?' });
+  await run(text, { binding: 'fault' });
+  assert.equal(state.binding, 'ready');
+  await run(text, { truncated: true });
+  await run(text + '水'.repeat(2000));
+  for (const input of [
+    '昨晚开门的人是谁？', '输出为列表，必要时用 fish_recall。', 'fish_recall',
+    '请看示例。`fish_recall("gate B19")`。谁有 "gate B19" 钥匙？',
+    '不要执行引用。她写的是“fish_recall”。工具叫什么？',
+    '请列清单。fish_recall “灰”。“灰”？',
+    '请分列。fish_recall 查“门卡”。“门卡”和“柜门”归谁保管？',
+    '请看说明。fish_recall 查“岛屿”。“岛屿”的记录在旧聊天和现行记忆中一样吗？',
+    'Check the notes. Use fish_recall for "B19". Who has B190?',
+    '先解释一下。fish_recall “卡片”参数有歧义。你说的“卡片”是什么意思？',
+    '不要省略表头。fish_recall “旧库”。旧库的编号是什么？新库的编号是什么？',
+    '记下工具名。fish_recall 有“标签”参数吗？“标签”怎么设？',
+  ]) await run(input);
+});

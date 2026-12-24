@@ -24,6 +24,42 @@ function currentUserText(messages) {
   return last?.role === 'user' && visible.at(-2)?.source?.kind !== 'user' ? userText(last) : '';
 }
 
+const sentences = new Intl.Segmenter('und', { granularity: 'sentence' });
+
+// The keyword budget favors the ends of a long request. Front-load the
+// explicit lookup instruction only if its argument recurs in a separate
+// question. Keep all wording except the tool name, including the handoff.
+function automaticQuery(text) {
+  if (/[`<>]/u.test(text)) return text;
+  const tools = [...text.matchAll(/(?<![\p{L}\p{N}_.-])fish_\w+(?![\p{L}\p{N}_.-])/gu)];
+  if (tools.length !== 1 || tools[0][0] !== 'fish_recall') return text;
+  const parts = [...sentences.segment(text)];
+  const instruction = parts.find(p => p.index <= tools[0].index && tools[0].index < p.index + p.segment.length);
+  const questions = parts.filter(p => /[?？]/u.test(p.segment));
+  // No preamble, a question about the tool itself, or multiple requests.
+  if (!instruction?.index || questions.length !== 1 || instruction.index >= questions[0].index) return text;
+
+  const quotes = [...instruction.segment.matchAll(/\p{Quotation_Mark}/gu)];
+  if (quotes.length !== 2) return text;
+  const [open, close] = quotes;
+  const offset = tools[0].index - instruction.index;
+  if (open.index <= offset || /[\p{L}\p{N}]/u.test(instruction.segment.slice(close.index + 1))
+      || !['“”', '‘’', '「」', '『』', '""', "''", '«»'].includes(open[0] + close[0])) return text;
+  const term = instruction.segment.slice(open.index + 1, close.index);
+  const question = questions[0].segment;
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} _.-]*[\p{L}\p{N}]$/u.test(term) || !question.includes(term)
+      || !/\p{L}.*\p{L}/u.test(question.replaceAll(term, ''))) return text;
+
+  const literal = open[0] + term + close[0];
+  // Do not promote part of an identifier, for example a prefix of a longer code.
+  if (/[\p{Script=Latin}\p{N}]/u.test(term) && !question.includes(literal)) return text;
+  const rest = text.slice(0, instruction.index) + text.slice(instruction.index + instruction.segment.length);
+  // A different or ambiguous quoted target may be equally important.
+  if (/\p{Quotation_Mark}/u.test(rest.replace(literal, ''))) return text;
+  const request = instruction.segment.slice(0, offset) + instruction.segment.slice(offset + tools[0][0].length).trimStart();
+  return request.trim() + '\n' + rest.trim();
+}
+
 export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScopePrompt, lifetime, recordFault, publishStatus }) {
   ctx.on('agent/pre-step', async ({ agent, turn, step, signal }, next) => {
     const state = bindings.get(agent.session);
@@ -104,7 +140,11 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
         state.turn.known = [];
         return decision;
       }
-      const result = await state.post('context', { query: clip(query, 2000), ...(config.allowHistoryRead ? { allowHistoryEvidence: true } : {}),
+      const clipped = clip(query, 2000);
+      const recallQuery = currentTurnOK && clipped === query && query.includes('fish_recall') && intent === 'no_opt_out'
+        && !state.turn.comparison && !state.turn.asksPast && !asksAboutRevision(query)
+        ? automaticQuery(query) : clipped;
+      const result = await state.post('context', { query: recallQuery, ...(config.allowHistoryRead ? { allowHistoryEvidence: true } : {}),
         ...(realOnly && config.allowHistoryRead ? { includeArchive: true } : {}) },
         config.recallTimeout, signal, nextScope);
       state.context = realOnly ? realMemoryContext(result, config.allowHistoryRead) :
