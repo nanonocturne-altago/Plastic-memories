@@ -6,7 +6,8 @@ import { join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { BackupError, backupCategories, createBackup } from './backup.mjs';
 import { BudgetError, limits, loadConfig, poolNamePattern } from './config.mjs';
-import { buildContext } from './context.mjs';
+import { buildContextViews } from './context.mjs';
+import { containsToken, hiddenToken, hiddenTokenCode } from './response-safety.mjs';
 import { archiveFolder, conversationPageChars, HistoryError } from './history.mjs';
 import { historyId } from './history-store.mjs';
 import { summarizeDSH } from './health.mjs';
@@ -226,6 +227,7 @@ let activeRequests = 0;
 const poolList = () => ({ primaryPool: pools.primaryName, pools: pools.list(), removed: pools.removed,
   pendingRemoval: pools.pendingRemoval });
 const authorized = Buffer.from(`Bearer ${config.token}`);
+const exposesAuthorization = data => containsToken(JSON.stringify(data), config.token);
 let backupActive = false;
 const archiveWrites = new Map();
 
@@ -688,10 +690,18 @@ async function routePool(request, response, { pathname, searchParams, method, co
   if (pathname === '/v1/backup' && method === 'POST') return deliverBackup(request, response);
   if (pathname === '/v1/context' && method === 'POST') {
     const body = await readJson(request);
+    const view = Object.hasOwn(body, 'view') ? body.view : 'full';
+    if (view !== 'compact' && view !== 'full') throw new HttpError(400, 'view 需要 full 或 compact');
     const query = string(body.query, 'query', limits.query, true) || '';
     const decisionOnlyFor = body.decisionOnlyFor === undefined ? undefined : string(body.decisionOnlyFor, 'decisionOnlyFor', limits.query);
-    return send(response, 200, await buildContext(query, config, store, index, health.reportRerank, scope,
-      body.includeArchive === true ? history : undefined, body.allowHistoryEvidence === true, history.refresh, decisionOnlyFor));
+    const result = await buildContextViews(query, config, store, index, health.reportRerank, scope,
+      body.includeArchive === true ? history : undefined, body.allowHistoryEvidence === true, history.refresh, decisionOnlyFor);
+    if (view === 'full') return send(response, 200, result.full);
+    // T1b inspected the complete response, including a query present only in trace.
+    if (exposesAuthorization(result.full)) return send(response, 422, { code: hiddenTokenCode, error: hiddenToken });
+    const compact = result.compact();
+    response.setHeader('X-Fish-Memory-Context-View', 'compact');
+    return send(response, 200, compact);
   }
   if (pathname === '/v1/remember' && method === 'POST') {
     const body = await readJson(request);

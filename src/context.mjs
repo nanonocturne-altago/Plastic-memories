@@ -1,4 +1,5 @@
 import { assessSelection, eligibleRequest, equivalent, indexReady, snapshotValid } from './adaptive.mjs';
+import { assembleContext } from './context-views.mjs';
 import { publishingPack } from '../dsh/domain-packs.mjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -138,13 +139,17 @@ function selectRows(rows, charLimit, itemLimit, diagnostics, attachEvidence, rea
   return selected;
 }
 
-export function buildContext(query, config, store, index, reportRerank, scope = realScope, archiveHistory, allowHistoryEvidence = false, refreshArchive = archiveHistory?.refresh, decisionOnlyFor, allowSemantic = true) {
+export async function buildContext(...args) {
+  return (await buildContextViews(...args)).full;
+}
+
+export function buildContextViews(query, config, store, index, reportRerank, scope = realScope, archiveHistory, allowHistoryEvidence = false, refreshArchive = archiveHistory?.refresh, decisionOnlyFor, allowSemantic = true) {
   return recallContext(query, config, store, index, { reportRerank, scope, archiveHistory, allowHistoryEvidence,
     refreshArchive, decisionOnlyFor, allowSemantic });
 }
 
-export function previewContext(query, config, store, index, scope) {
-  return recallContext(query, config, store, index, { scope, persistTrace: false });
+export async function previewContext(query, config, store, index, scope) {
+  return (await recallContext(query, config, store, index, { scope, persistTrace: false })).full;
 }
 
 function prepare(request, profile, vectorSearch, checking = false) {
@@ -394,7 +399,10 @@ function preselect(request, search) {
 async function recallContext(query, config, store, index, { reportRerank, scope, archiveHistory, allowHistoryEvidence = false,
   refreshArchive, decisionOnlyFor, allowSemantic = true, persistTrace = true }) {
   scope = normalizeScope(scope, { allowLegacy: true });
-  if (scope.mode === 'legacy') return { scope, context: '旧记忆尚未归类，不自动注入对话。', mode: 'legacy', reranked: false, memories: [], openThreads: [] };
+  if (scope.mode === 'legacy') {
+    const full = { scope, context: '旧记忆尚未归类，不自动注入对话。', mode: 'legacy', reranked: false, memories: [], openThreads: [] };
+    return { full, compact: () => full };
+  }
   const budget = store.recallBudget?.()[scope.mode] ?? defaultBudgets[scope.mode];
   const started = performance.now();
   const shortQueryExperiment = config.experimentalShortQueries && !config.embedUrl && !config.rerankUrl;
@@ -556,7 +564,22 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     }) };
   const trace = persistTrace ? store.recordRecall(diagnosticsTrace) : diagnosticsTrace;
   const projectPages = newer || unresolved ? [] : store.pages?.recall(scope,query) ?? [];
-  return { scope, evidenceChars: budget.evidenceChars, ...(timelineGuidance ? { timelineGuidance } : {}), ...(decisionAnswer ? { decisionAnswer } : {}), ...(projectPages.length ? { projectPages } : {}), topicCoverage, ...(lookupStatus ? { lookupStatus } : {}), ...(currentAnswerComplete ? { currentAnswerKeys: [...witnessKeys] } : {}), ...(decisionGuidance ? { decisionGuidance } : {}), ...(missingTopics.length ? { missingTopics } : {}), ...(historyEvidence.length ? { historyEvidence } : {}), context: lines.join('\n\n'), mode, strategy, reranked: reranked.reranked, memories, openThreads, trace,
-    ...(decisionCheck ? { historyReadMode: 'current_decision_only',
-      ...(unresolved ? { lookupStatus: 'decision_unverified' } : { currentAnswerKeys: decisionCheck.keys }) } : {}), ...(archiveHistory ? { historical } : {}) };
+  return assembleContext({
+    model: {
+      scope, mode, reranked: reranked.reranked, context: lines.join('\n\n'),
+      ...(timelineGuidance ? { timelineGuidance } : {}),
+      ...(decisionAnswer ? { decisionAnswer } : {}),
+      ...(projectPages.length ? { projectPages } : {}),
+      topicCoverage,
+      ...(lookupStatus ? { lookupStatus } : {}),
+      ...(currentAnswerComplete ? { currentAnswerKeys: [...witnessKeys] } : {}),
+      ...(decisionGuidance ? { decisionGuidance } : {}),
+      ...(missingTopics.length ? { missingTopics } : {}),
+      ...(historyEvidence.length ? { historyEvidence } : {}),
+    },
+    decision: decisionCheck ? { historyReadMode: 'current_decision_only',
+      ...(unresolved ? { lookupStatus: 'decision_unverified' } : { currentAnswerKeys: decisionCheck.keys }) } : {},
+    records: { memories, openThreads },
+    diagnostics: { evidenceChars: budget.evidenceChars, strategy, trace, ...(archiveHistory ? { historical } : {}) },
+  });
 }

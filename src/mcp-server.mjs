@@ -5,6 +5,7 @@ import manifest from '../package.json' with { type: 'json' };
 import { memoryKinds, memoryMetadata } from '../dsh/memory-contract.mjs';
 import { normalizeScope, scopeKey } from '../dsh/scope.mjs';
 import { limits, poolNamePattern, validPoolName } from './config.mjs';
+import { containsToken, hiddenToken, hiddenTokenCode } from './response-safety.mjs';
 
 const versions = ['2025-03-26', '2024-11-05'];
 let protocol;
@@ -139,6 +140,13 @@ function client(pool, scope) {
     } catch {
       throw new ToolError('无法读取本机记忆服务响应，请确认服务已启动、端口正确且地址未重定向。');
     }
+    if (path === '/v1/context') {
+      if ((!response.ok && data?.code === hiddenTokenCode) || containsToken(JSON.stringify(data), token)) {
+        throw new ToolError(hiddenToken);
+      }
+      if (response.ok) return checkedContext(data, scope, body.view, response.headers.get('X-Fish-Memory-Context-View'));
+      if (response.status !== 401) throw new ToolError('记忆服务 HTTP ' + response.status + '，未能安全取得召回结果。');
+    }
     if (!response.ok) {
       if (response.status === 401) throw new ToolError('服务拒绝鉴权，请核对 FISH_MEMORY_TOKEN。');
       const message = [400, 403, 404, 409, 422].includes(response.status) && typeof data?.error === 'string'
@@ -164,27 +172,40 @@ async function readPage(request, { action, title }) {
   return { title: page.title, revision: page.revision, sections };
 }
 
-const hiddenToken = '服务响应包含鉴权信息，已隐藏。';
-const containsToken = text => token && (text.includes(token) || text.includes(JSON.stringify(token).slice(1, -1)));
-
-function recallReference({ key, revision, kind, date, manualAction }) {
-  return { key, revision, kind, date, manualAction };
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const sameScope = (actual, expected) => object(actual) && Object.keys(actual).length === Object.keys(expected).length
+  && Object.entries(expected).every(([key, value]) => actual[key] === value);
+const referenceKeys = new Set(['key', 'revision', 'kind', 'date', 'manualAction']);
+function validRow(row, compact, scope) {
+  if (!object(row) || !nonempty(row.key) || !Number.isSafeInteger(row.revision) || row.revision < 1
+      || !memoryKinds.includes(row.kind) || !nonempty(row.date)
+      || (Object.hasOwn(row, 'manualAction') && !nonempty(row.manualAction))) return false;
+  if (compact) return Object.keys(row).every(key => referenceKeys.has(key));
+  return typeof row.text === 'string' && (!Object.hasOwn(row, 'scope') || sameScope(row.scope, scope));
 }
 
-// Keep the service-rendered source labels, revision guidance and missing-topic warnings.
-// Never pass future diagnostic fields to the model merely because the HTTP response grew.
-function compactRecall(data) {
-  if (containsToken(JSON.stringify(data))) throw new ToolError(hiddenToken);
-  const { scope, mode, reranked, context, trace, memories, openThreads, topicCoverage, lookupStatus,
-    missingTopics, decisionGuidance, decisionAnswer, timelineGuidance, currentAnswerKeys, historyReadMode,
-    historyEvidence, projectPages } = data;
-  if (typeof context !== 'string' || !object(scope) || !Array.isArray(memories) || !Array.isArray(openThreads)) {
-    throw new ToolError('记忆服务返回的召回结果不完整。');
+// Check the negotiated transport contract without projecting model fields.
+function checkedContext(data, scope, view, marker) {
+  const compact = view === 'compact';
+  if (compact && marker !== 'compact') {
+    throw new ToolError('记忆服务未确认精简视图，请先升级记忆服务或使用匹配的 T1b 适配器。');
   }
-  return { scope, mode, reranked, context, recallId: trace?.id,
-    memories: memories.map(recallReference), openThreads: openThreads.map(recallReference),
-    topicCoverage, lookupStatus, missingTopics, decisionGuidance, decisionAnswer, timelineGuidance,
-    currentAnswerKeys, historyReadMode, historyEvidence, projectPages };
+  const invalid = () => new ToolError('记忆服务返回的召回结果不完整或与请求范围、视图不符。');
+  if (!object(data) || !sameScope(data.scope, scope) || typeof data.context !== 'string'
+      || !['hot', 'keyword', 'hybrid'].includes(data.mode) || typeof data.reranked !== 'boolean'
+      || !Array.isArray(data.topicCoverage)
+      || ![data.memories, data.openThreads].every(rows => Array.isArray(rows) && rows.every(row => validRow(row, compact, scope)))) {
+    throw invalid();
+  }
+  if (compact) {
+    const fullOnly = ['trace', 'strategy', 'evidenceChars', 'historical', 'candidates', 'debug', 'diagnostics', 'text', 'evidence'];
+    if (!nonempty(data.recallId) || fullOnly.some(k => Object.hasOwn(data, k))) throw invalid();
+  } else if ((marker !== null && marker !== 'full') || Object.hasOwn(data, 'recallId')
+      || !nonempty(data.trace?.id) || !sameScope(data.trace.scope, scope) || !Array.isArray(data.trace.candidates)
+      || !nonempty(data.strategy) || !Number.isSafeInteger(data.evidenceChars)) {
+    throw invalid();
+  }
+  return data;
 }
 
 async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
@@ -205,8 +226,7 @@ async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
         startedAt: status.startedAt, vectorState: status.vector.state, schemaVersion: status.schemaVersion };
     }
     case 'memory_recall': {
-      const result = await request('/v1/context', { body: { query: args.query } });
-      return args.includeDebug === true ? result : compactRecall(result);
+      return request('/v1/context', { body: { query: args.query, view: args.includeDebug === true ? 'full' : 'compact' } });
     }
     case 'memory_list':
       return request('/v1/memories', { search: args });
@@ -235,7 +255,7 @@ async function runTool(name, { pool = env.FISH_MEMORY_POOL, scope, ...args }) {
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 function toolResult(data, isError = false) {
   let text = isError ? data : JSON.stringify(data);
-  if (containsToken(text)) {
+  if (containsToken(text, token)) {
     isError = true;
     text = hiddenToken;
   }

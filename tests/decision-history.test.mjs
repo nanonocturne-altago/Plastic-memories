@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { buildContext } from '../src/context.mjs';
+import { buildContext, buildContextViews } from '../src/context.mjs';
 import { openStore } from '../src/store.mjs';
 import { tempDir } from './helpers.mjs';
 
@@ -142,7 +142,8 @@ test('后续工具改问只按用户原问题核对；改查其他事项不能�
 });
 
 test('三个重复指针零原文读取；同值恢复、时间并列、截断和重试不产生伪更正', async t => {
-  const { turn, remember, context, store } = await fixture(t);
+  const { turn, remember, context, store, cfg, index } = await fixture(t);
+  const views = allowed => buildContextViews(q,cfg,store,index,undefined,real,undefined,allowed);
   const topic = '晚间交接的领班', q = topic + '是谁？';
   remember(topic, '小青');
   for (const day of [3,4,5]) turn(topic + '仍定为小青。', day);
@@ -156,12 +157,19 @@ test('三个重复指针零原文读取；同值恢复、时间并列、截断�
   assert.equal(store.saveTurn({ ...source, scope:real, user:changed, assistant:'收到。' }).created,false);
   assert.equal((await context(q,true)).historyEvidence[0].quote,changed);
   assert.equal(opens,1);
+  assert.equal((await views(false)).compact().historyEvidence,undefined);
+  assert.equal(opens,1);
   turn(topic + '重新定为小青。',7);
   assert.equal((await context(q,true)).trace.sourcePointerCheck.outcome,'same_value');
   assert.equal(opens,1);
   turn(topic + '改为赵平。',7);
   const tied = await context(q,true);
   assert.equal(tied.lookupStatus,'decision_unverified');
+  const compact = (await views(true)).compact();
+  assert.equal(compact.historyReadMode,'current_decision_only');
+  assert.equal(compact.lookupStatus,tied.lookupStatus);
+  assert.equal(compact.context,tied.context);
+  assert.equal(compact.historyEvidence,undefined);
   assert(!tied.context.includes('小青'));
   turn(topic + '改为赵平。',8,real,'收到。',{ userTruncated:true });
   assert.equal((await context(q,true)).lookupStatus,'decision_unverified');
@@ -205,7 +213,7 @@ test('升级旧库补建来源指针，重开后行为一致且不增加事实�
 });
 
 test('同对象异名字段先按向量提名，再判别字段含义；模型看不到原文，拒绝或错误时不采信', async t => {
-  const { remember,turn,context,cfg,index } = await fixture(t);
+  const { remember,turn,context,cfg,index,store } = await fixture(t);
   const topic = '新居搬迁的取件人', q = topic + '是谁？';
   remember(topic,'杜林');
   turn('新居搬迁的送件人定为吴波。',3);
@@ -244,4 +252,38 @@ test('同对象异名字段先按向量提名，再判别字段含义；模型�
   }
   assert.equal((await context(q,false)).historyEvidence,undefined);
   assert.equal(calls,3);
+
+  decision = 'accept';
+  const views = () => buildContextViews(q,cfg,store,index,undefined,real,undefined,true);
+  const verified = await views();
+  assert.deepEqual(verified.compact().historyEvidence,verified.full.historyEvidence);
+  assert.equal(verified.compact().historyEvidence[0].quote,raw);
+  // Simulate a concurrent revision strictly after the semantic label lookup.
+  const lookup = index.similarSourceLabels, current = store.currentById;
+  let retries = 0;
+  index.similarSourceLabels = async (...args) => {
+    store.currentById = (...ids) => {
+      retries++;
+      store.currentById = current;
+      return { ...current(...ids), revision:99 };
+    };
+    return lookup(...args);
+  };
+  const count = store.traces().length;
+  const retried = await views();
+  assert.equal(retries,1);
+  assert.equal(store.traces().length,count+1);
+  assert.equal(retried.compact().recallId,store.traces()[0].id);
+  assert.equal(retried.compact().historyEvidence,undefined);
+  assert.doesNotMatch(JSON.stringify(retried.compact()),/汪闻|私密尾句/u);
+});
+
+test('授权归档片段只进完整视图，不作为精简视图的历史依据', async t => {
+  const { cfg,store,index } = await fixture(t);
+  const archive = { recallArchive:async () => [{excerpt:'航标笔记归档哨兵'}] };
+  index.searchWithArchive = async () => ({ warm:[], archive:[] });
+  const views = await buildContextViews('航标笔记',cfg,store,index,undefined,real,archive);
+  assert.equal(views.full.historical[0].excerpt,'航标笔记归档哨兵');
+  assert(!Object.hasOwn(views.compact(),'historical'));
+  assert.doesNotMatch(JSON.stringify(views.compact()),/归档哨兵/);
 });

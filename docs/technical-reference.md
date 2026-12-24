@@ -318,7 +318,7 @@ dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.5.0.tgz
 | `POST /v1/agent-sessions` | `{ agentId, agentName, sessions }` | 替换该 Agent 的目录。目录仅含会话 ID、标题和更新时间，90 秒未续报后过期。 |
 | `POST /v1/backup` | `category` 可为 `all`、`service`、`dsh`、`memory`、`archive`、`vectors`，`dshConfig` 用于打包 DSH 设置 | 下载已校验的 ZIP。默认 `all`，响应头含类别、SHA-256 和配置维度。 |
 | `POST /v1/embedding-check` | `{}` | 发起已启用的记忆池的嵌入指纹复核。结果见各池向量状态中的 `embedding.fingerprint`。 |
-| `POST /v1/context` | `{ query, includeArchive? }` | 返回 `context`、`mode`、`reranked`、`memories` 和 `openThreads`。现实范围指定 `includeArchive: true` 可取独立的 `historical` 原文片段。 |
+| `POST /v1/context` | `{ query, includeArchive?, view? }` | 省略 `view` 或传 `"full"` 返回完整记录和诊断。显式 `"compact"` 返回模型正文、指引及轻量索引。 |
 | `POST /v1/remember` | `{"requestId":"test-1","key":"preference.yogurt","text":"喜欢草莓酸奶","kind":"preference","expectedRevision":0}` | `kind` 可为 `fact`、`preference`、`event`、`relationship` 或 `open_thread`。可选 `importance`、`eventAt`、`sessionId`、`turnId`。更新须传现行修订号。 |
 | `POST /v1/forget` | `{"requestId":"test-2","key":"preference.yogurt","expectedRevision":1}` | 仅当当前修订号与已核对的版本一致时移除温层事实。 |
 | `POST /v1/turns` | `{"sessionId":"session-example","turnId":"1","user":"你好","assistant":"你好呀"}` | 可选 `eventAt`。按会话 ID 和回合号去重。 |
@@ -329,6 +329,15 @@ dsh plugin --profile acp add ./build/dsh/dsh-fish-buddy-memory-0.5.0.tgz
 | `POST /v1/conversation-archives` | `{ conversationId, checksum, page, day, markdown }` | 保存现实会话的一页文字和向量。页码从 0 开始，每页最多 8,000 个 Unicode 字符。回执含池、范围、内容摘要、页码和索引片段数。 |
 
 认证后的 `GET /v1/status` 返回服务版本、构建标识和独立的温层／冷档索引进度。概览按选定会话显示在线总数、末次心跳及最近错误阶段。心跳过期会转换为闲置，部分在线会显示在线人数与绑定总数。服务进程重启后从客户端的新心跳重新采集状态。
+
+#### 召回响应视图
+
+`POST /v1/context` 接受可选的 `view`。只在缺少此键时使用默认值。合法值为区分大小写的字符串 `full` 和 `compact`。通过鉴权和范围检查后，其他值（包括空串、`null`、数组）在检索和写轨迹前返回 HTTP 400。
+
+- `full` 保持原有扁平 JSON。控制台、DSH 和旧版 MCP 可继续省略参数。逐条记录及其证据、`strategy`、`evidenceChars` 和含候选的 `trace` 仅在此视图提供。现实范围按原权限传 `includeArchive: true` 可取独立的 `historical` 片段。
+- `compact` 成功时响应头为 `X-Fish-Memory-Context-View: compact`。正文、范围、模式、重排标志和适用的模型指引保持一致。按原顺序把 `memories` 和 `openThreads` 映射到 `key`、`revision`、`kind`、`date` 和可选的 `manualAction`。顶层 `recallId` 取自本次轨迹的 `trace.id`。若完整结果含服务鉴权令牌，返回 HTTP 422 和隐藏提示。
+
+视图只改变响应表示。经授权的 `historyEvidence` 仍受历史读取与本次判定限制。`legacy` 保持原有短结果，不产生轨迹或编号。正式召回即使无命中也只产生一条轨迹。每池保留最近 50 条，在同池同范围通过 `GET /v1/recalls` 查阅。以 `GET /v1/recalls/basis?traceId=<recallId>&key=<key>` 核对入选时的修订和现行值。遗忘和过期保护照常生效。
 
 `requestId` 标识一次逻辑写入。重试复用同一 ID 和请求体，创建或修订用新的 ID。时间参数 `eventAt` 使用带时区的 ISO 8601。服务重启时可用 SQLite 为新建向量集合重建索引。一个数据目录由一个记忆服务实例管理。
 

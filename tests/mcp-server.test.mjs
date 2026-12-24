@@ -97,16 +97,23 @@ test('召回只请求一次，默认保留正文、依据索引和指引，调�
     lookupStatus: 'partial_complete', missingTopics: ['车次'], topicCoverage: [{ topic: '车次', status: 'history_disabled' }],
     decisionGuidance: '仅答现行值', decisionAnswer: { current: '待定' }, timelineGuidance: '先后顺序',
     currentAnswerKeys: [fact.key], projectPages: [{ title: '青屿' }] };
-  const raw = { ...fields, trace: { id: 'r1', candidates: [{ key: 'never-return' }] }, futureDiagnostic: 'internal',
+  const raw = { ...fields, strategy:'conservative_hybrid', evidenceChars:240,
+    trace: { id: 'r1', scope, candidates: [{ key: 'never-return' }] }, futureDiagnostic: 'internal',
     memories: [{ ...fact, text: '详细记忆', evidence: [{ quote: '原始引文' }] }],
     openThreads: [{ ...task, text: '详细待办', evidence: [{ quote: '另一条引文' }] }] };
+  const compact = { ...fields, recallId:'r1', memories:[fact], openThreads:[task], newGuidance:'new' };
+  let serve = (body,res) => {
+    if (body.view === 'full') return raw;
+    res.setHeader('X-Fish-Memory-Context-View','compact');
+    return compact;
+  };
   const requests = [];
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const part of req) body += part;
     requests.push({ path: req.url, method: req.method, pool: req.headers['x-fish-memory-pool'],
       scope: JSON.parse(req.headers['x-fish-memory-context']), body: JSON.parse(body) });
-    res.end(JSON.stringify(raw));
+    res.end(JSON.stringify(serve(JSON.parse(body),res)));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -115,17 +122,87 @@ test('召回只请求一次，默认保留正文、依据索引和指引，调�
   for (const includeDebug of [null, 'true', 'false', 1, 0, {}, []]) {
     assert.equal((await mcp.call('memory_recall', { ...args, includeDebug })).error.code, -32602);
   }
+  for (const extra of [{view:'full'}, {view:'compact'}, {includeArchive:true}, {allowHistoryEvidence:true},
+    {decisionOnlyFor:'other'}, {scope:{mode:'legacy'}}]) {
+    assert.equal((await mcp.call('memory_recall', { ...args, ...extra })).error.code, -32602);
+  }
   assert.equal(requests.length, 0);
   for (const extra of [{}, { includeDebug: false }, { includeDebug: true }]) {
     const value = await mcp.ok('memory_recall', { ...args, ...extra });
-    assert.deepEqual(value, extra.includeDebug ? raw : { ...fields, recallId: 'r1', memories: [fact], openThreads: [task] });
-    assert.deepEqual(requests.splice(0), [{ path: '/v1/context', method: 'POST', pool: 'other', scope, body: { query } }]);
+    const view = extra.includeDebug ? 'full' : 'compact';
+    assert.deepEqual(value, extra.includeDebug ? raw : compact);
+    assert.deepEqual(requests.splice(0), [{ path: '/v1/context', method: 'POST', pool: 'other', scope, body: { query, view } }]);
   }
-  delete raw.context;
-  assert.match(await mcp.denied('memory_recall', args), /不完整/u);
-  raw.context = fields.context;
+  for (const mark of [null,'full','Compact','compact, full']) {
+    serve=(_,res)=>{
+      if (mark) res.setHeader('X-Fish-Memory-Context-View',mark);
+      return mark ? compact : raw;
+    };
+    const denial = await mcp.denied('memory_recall',args);
+    assert.match(denial,/升级.*T1b/u);
+    assert.doesNotMatch(denial,/never-return|internal|详细记忆/);
+    assert.equal(requests.splice(0).length,1);
+  }
+  const mismatch = { ...scope, characterId:'someone' };
+  for (const change of [{context:undefined},{mode:undefined},{reranked:null},{scope:mismatch},{scope:{mode:'real'}},
+    {topicCoverage:null},{recallId:' '},{recallId:1},{trace:raw.trace},{candidates:[]},{strategy:'internal'},
+    {historical:[]},{evidenceChars:1},{debug:{note:'internal'}},{text:'internal'},{evidence:[]},{memories:null},{openThreads:[null]},
+    {memories:[{...fact,text:'详细记忆'}]},{openThreads:[{...task,evidence:[]}]},
+    {memories:[{...fact,other:1}]},{memories:[{ ...fact,revision:0 }]},{openThreads:[{...task,key:''}]}]) {
+    serve=(_,res)=>{
+      res.setHeader('X-Fish-Memory-Context-View','compact');
+      return {...compact,...change};
+    };
+    const denial = await mcp.denied('memory_recall',args);
+    assert.match(denial,/不完整/u);
+    assert.doesNotMatch(denial,/never-return|internal|详细记忆/);
+    assert.equal(requests.splice(0).length,1);
+  }
+  for (const invalid of [compact,{...raw,scope:mismatch},{...raw,trace:{...raw.trace,scope:mismatch}},
+    {...raw,memories:[{...raw.memories[0],scope:mismatch}]},
+    {...raw,trace:null},{...raw,memories:[fact]}]) {
+    serve=()=>invalid;
+    assert.match(await mcp.denied('memory_recall',{...args,includeDebug:true}),/不完整/u);
+    assert.equal(requests.splice(0).length,1);
+  }
+  serve=()=>raw;
+  assert.deepEqual(await mcp.ok('memory_recall',{...args,includeDebug:true}),raw);
   raw.trace.candidates[0].note = token;
   assert.match(await mcp.denied('memory_recall', args), /已隐藏/u);
+  assert.match(await mcp.denied('memory_recall', {...args,includeDebug:true}), /已隐藏/u);
+  serve=(_,res)=>{ res.statusCode=400;return {error:'internal diagnostic never-return'}; };
+  assert.doesNotMatch(await mcp.denied('memory_recall',args),/never-return|internal/);
+});
+
+test('compact 在完整结果中检查仅见于 trace.query 的令牌，成功及失败响应继续遮蔽',async t=>{
+  const secret='synthetic-"quoted\\token-123456789';
+  const service=await startMemory(t,await tempDir(),{FISH_MEMORY_TOKEN:secret});
+  const mcp=pipe(t,service.base,{FISH_MEMORY_TOKEN:secret});
+  const headers={authorization:'Bearer '+secret};
+  const query='test '+secret;
+  const result=await service.call('/v1/context',{query},{headers});
+  assert.equal(result.status,200);
+  assert.equal(result.body.trace.query,query);
+  assert(!result.body.context.includes(secret));
+  const hidden=await service.call('/v1/context',{query,view:'compact'},{headers});
+  assert.equal(hidden.status,422);
+  assert.equal(hidden.body.code,'context_token_hidden');
+  assert(!JSON.stringify(hidden.body).includes('synthetic-'));
+  for (const includeDebug of [false,true]) {
+    const message=await mcp.denied('memory_recall',{query,includeDebug});
+    assert.equal(message,'服务响应包含鉴权信息，已隐藏。');
+  }
+  assert(!service.log().includes('synthetic-'));
+  const server=createServer((req,res)=>{
+    req.resume();
+    res.writeHead(400).end(JSON.stringify({error:'reject '+JSON.stringify(secret).slice(1,-1)}));
+  }).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const faulty=pipe(t,'http://127.0.0.1:'+server.address().port,{FISH_MEMORY_TOKEN:secret});
+  for(const [name,args] of [['memory_list',{}],['memory_recall',{query:'safe'}]]) {
+    assert.equal(await faulty.denied(name,args),'服务响应包含鉴权信息，已隐藏。');
+  }
 });
 
 test('真实服务中的池、剧情、按池词表、修订和带版本遗忘', { timeout: 25000 }, async t => {
@@ -259,11 +336,17 @@ test('认识页仅返回生效段落，草稿、失效引用、撤权和其他�
   assert.deepEqual(await list(), { pages: [] }); await mcp.denied('memory_page_read', get);
   current = await page('save', { ...stamp(), sections: [{ id: 'decisions', text: '已确认署名。', locked: false, refs: [{ key, revision: 1 }] }] });
   assert.deepEqual(await list(), { pages: [{ title, revision: 1 }] });
+  const recallPage = () => mcp.ok('memory_recall', { query: '查看《青屿》的认识页' });
+  const saved = await recallPage();
+  assert.equal(saved.projectPages[0].text, '已确认署名。');
+  assert.deepEqual(saved.projectPages[0].refs, [{ key, revision: 1 }]);
+  assert.doesNotMatch(JSON.stringify(saved), /未批准的草稿/);
   assert.deepEqual(await mcp.ok('memory_page_read', get), { title, revision: 1, sections: [
     { id: 'decisions', text: '已确认署名。', refs: [{ key, revision: 1 }] }] });
   await mcp.denied('memory_page_read', { ...get, pool: 'other' });
   await mcp.denied('memory_page_read', { ...get, scope: { mode: 'roleplay' } });
   await mcp.ok('memory_forget', { key, expectedRevision: 1 });
+  assert.equal((await recallPage()).projectPages, undefined);
   assert.deepEqual(await list(), { pages: [] }); await mcp.denied('memory_page_read', get);
   current = await page('save', { ...stamp(), sections: [{ id: 'decisions', text: '另行确认。', locked: false, refs: [] }] });
   await page('authorize', { ...stamp(), policy: 'off' });
