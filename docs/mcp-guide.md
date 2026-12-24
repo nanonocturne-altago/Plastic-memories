@@ -28,6 +28,10 @@ FISH_MEMORY_TOKEN = "替换为本机记忆服务令牌"
 
 **读写与原文。** 默认允许写入和遗忘，设置 `FISH_MEMORY_ALLOW_WRITE=0` 可切为只读。`memory_remember` 新建时可省略 `expectedRevision`。更新或使用 `memory_forget` 前，先在 `memory_detail` 核对正文，将 `current.revision` 作为 `expectedRevision` 提交。原请求重试复用相同的 `requestId` 和参数。遇到 409 时重新核对内容，确认后用新请求 ID 操作。普通召回读取长期记忆及其可用证据。单独搜索历史原文需显式设置 `FISH_MEMORY_ALLOW_HISTORY_READ=1`。认识页工具只返回当前生效段落。修改这些环境变量后重启客户端的 MCP 服务。
 
+**何时补查原文。** 一般事实先用 `memory_recall`。正文已覆盖就直接回答，只对缺项调用 `memory_history_search`。用户明确要求逐字核对原话、精确编号或旧版说法时，可以直接查当前范围内的历史原文摘要。查编号时单独传入原样编号，`identifierMatch` 为 `exact` 才表示完整命中，`similar` 只能作为线索。核对单条记忆的修订历史优先用 `memory_detail`。摘要未覆盖所需原话时，应明确说明无法核实。
+
+日常仅需长期记忆时，省略 `FISH_MEMORY_ALLOW_HISTORY_READ` 或设为 `0`。需要核查原文时，仅在相应客户端设为 `1`。切换后重启该 MCP 进程，关闭时工具从列表隐藏且直接调用也会被拒绝。
+
 ## 读取召回结果
 
 查单项时可直接给出对象名和属性，例如“北展厅借用时段”。有编号时保留完整编号和分隔符。汇总多条记录时，保留对象名和所需的各项字段，例如“北展厅的布展日期、进场时段、值班负责人”。涉及不同项目、剧情线或新旧版本时保留对应限定，避免把不同对象合在一起。

@@ -293,9 +293,26 @@ test('引文仅来自同范围的已保存回合，历史查询需显式启用',
   assert.equal(compact.memories[0].revision, detail.current.revision);
   assert(!('evidence' in compact.memories[0]));
   assert(!('text' in compact.memories[0]));
+  const closed = (await mcp.request('tools/list')).result.tools;
+  assert(!closed.some(x => x.name === 'memory_history_search'));
   assert.match(await mcp.denied('memory_history_search', { query: marker }), /禁用/u);
   const history = pipe(t, service.base, { FISH_MEMORY_ALLOW_HISTORY_READ: '1' });
-  assert((await history.request('tools/list')).result.tools.some(x => x.name === 'memory_history_search'));
+  const tools = (await history.request('tools/list')).result.tools;
+  const { description, inputSchema } = tools.find(x => x.name === 'memory_history_search');
+  assert.match(description, /先用 memory_recall.*直接回答.*仅补查缺项/u);
+  assert.match(description, /逐字原话.*精确编号.*旧版说法.*可直接搜索.*摘要/u);
+  assert.match(description, /identifierMatch.*exact.*similar.*参考/u);
+  const { pool, scope: scopeField, query } = tools.find(x => x.name === 'memory_recall').inputSchema.properties;
+  assert.deepEqual(inputSchema, {
+    type: 'object', required: [], additionalProperties: false,
+    properties: {
+      pool, scope: scopeField, query,
+      date: { type: 'string', description: '日期 YYYY-MM-DD', minLength: 1, maxLength: 10, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+      kind: { type: 'string', description: '原文类型', enum: ['turn', 'archive'] },
+      limit: { type: 'integer', description: '返回数量', minimum: 1, maximum: 30 },
+      cursor: { type: 'string', description: '下一页游标', minLength: 1, maxLength: 512 },
+    },
+  });
   assert((await history.ok('memory_history_search', { query: marker })).hits.some(hit => hit.excerpt.includes(marker)));
   assert.deepEqual((await history.ok('memory_history_search', { query: marker, scope })).hits, []);
   for (const [turnId, user] of [['original', '编号 atlas-42'], ['similar', '编号 atlas_42']]) {

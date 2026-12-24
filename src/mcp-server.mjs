@@ -80,7 +80,7 @@ const catalog = [
     sessionId: identifier('证据的会话 ID'), turnId: identifier('证据的回合 ID') }, ['key', 'text', 'kind']),
   tool('memory_forget', '按当前修订号遗忘一条温层记忆。请先从详情确认版本。', {
     key, expectedRevision: integer('预期的当前修订号', 1, 2147483647), requestId }, ['key', 'expectedRevision']),
-  tool('memory_history_search', '搜索当前范围内已保存的历史原文摘要。查编号时单独传入原样编号，identifierMatch 为 exact 表示完整命中，similar 仅供参考。', {
+  tool('memory_history_search', '一般事实先用 memory_recall，正文已覆盖就直接回答，仅补查缺项。用户明确要求核对逐字原话、精确编号或旧版说法时，可直接搜索当前范围内已保存的历史原文摘要。查编号时单独传入原样编号，identifierMatch 为 exact 表示完整命中，similar 仅供参考。', {
     query, date: string('日期 YYYY-MM-DD', 10, { pattern: '^\\d{4}-\\d{2}-\\d{2}$' }),
     kind: choice('原文类型', ['turn', 'archive']), limit: integer('返回数量', 1, 30), cursor: string('下一页游标', 512) }),
 ];
