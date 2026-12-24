@@ -1,5 +1,7 @@
 import { publishingPack } from '../dsh/domain-packs.mjs';
-import { recallTerms, terms, tailPhrases } from './text.mjs';
+import { keywordPlan, recallTerms, separateScripts, tailPhrases } from './text.mjs';
+import { focusScorer, qualifiedSubject } from './lexical-evidence.mjs';
+export { qualifiedSubject };
 import { normalizeDecisionQuery } from './query-rewrite.mjs';
 export { normalizeDecisionQuery };
 import { evidenceInScope, namedDecisions, pendingDecisions, projectProperty, sameDecisionSubject, userAssertions } from '../dsh/memory-contract.mjs';
@@ -63,7 +65,7 @@ function supportsStep(topic, quote) {
   });
 }
 
-export function historyWitness(topic, store, scope, previous = false, publishingCompat) {
+export function historyWitness(topic, store, scope, previous = false, publishingCompat, subjectMatches) {
   const pack = publishingPack(publishingCompat);
   const wanted = topicTerms(topic, pack);
   if (otherObject(topic, pack) && !/《[^》]+》/u.test(topic)) return;
@@ -73,7 +75,8 @@ export function historyWitness(topic, store, scope, previous = false, publishing
     const turn = store.getTurn(hit.session_id, hit.turn_id, scope);
     if (!turn) continue;
     const quote = userAssertions([{ speaker: 'user', quote: turn.user_text }])
-      .find(line => line.length <= 200 && evidenceInScope(scope, turn.user_text, line) && compatibleTitle(topic, line) && (supportsStep(topic, line) ?? coversTopic(line, wanted, pack)));
+      .find(line => line.length <= 200 && (!subjectMatches || subjectMatches(line)) && evidenceInScope(scope, turn.user_text, line)
+        && compatibleTitle(topic, line) && (supportsStep(topic, line) ?? coversTopic(line, wanted, pack)));
     if (!quote) continue;
     const superseded = store.supersededQuote(hit.session_id, hit.turn_id, quote, scope);
     if (!superseded || previous) matches.push({ topic, quote, documentId: hit.id, eventAt: hit.event_at,
@@ -84,7 +87,7 @@ export function historyWitness(topic, store, scope, previous = false, publishing
 }
 
 // A past-value question may have only a current fact and a separately captured older turn.
-export function previousDecisionWitness(topic, store, scope, before, pack = publishingPack()) {
+export function previousDecisionWitness(topic, store, scope, before, pack = publishingPack(), subjectMatches) {
   const property = projectProperty(topic, pack);
   if (!property) return;
   for (const hit of store.history.search(topic, { kind: 'turn', limit: 12, scope })
@@ -92,7 +95,7 @@ export function previousDecisionWitness(topic, store, scope, before, pack = publ
     const turn = store.getTurn(hit.session_id, hit.turn_id, scope);
     if (!turn) continue;
     const quote = userAssertions([{ speaker: 'user', quote: turn.user_text }]).find(line =>
-      compatibleTitle(topic, line) && evidenceInScope(scope, turn.user_text, line) &&
+      (!subjectMatches || subjectMatches(line)) && compatibleTitle(topic, line) && evidenceInScope(scope, turn.user_text, line) &&
       projectProperty(line, pack)?.attribute === property.attribute && namedDecisions(line, property.title, pack).get(property.attribute)?.startsWith('current '));
     if (quote) return { topic, quote, documentId: hit.id, eventAt: hit.event_at };
   }
@@ -145,15 +148,15 @@ function pendingWitness(topic, row, proof, pack) {
   }
 }
 
-export function topicWitnesses(topics, store, scope, config, query) {
+export function topicWitnesses(topics, store, scope, config, query, subjectMatches) {
   const { publishingCompat } = config;
   const pack = publishingPack(publishingCompat);
   const witnesses = new Map(), decisions = new Map();
   for (const topic of topics.length ? topics : [normalizeDecisionQuery(query, publishingCompat)]) {
     if (otherObject(topic, pack) && !/《[^》]+》/u.test(topic)) continue;
-    const tokens = terms(topic);
-    const ordinary = store.keywords(tokens, scope, 24);
-    const revised = store.keywords(tokens, scope, 24, true);
+    const { queryTerms: tokens, prefixes } = keywordPlan(topic);
+    const ordinary = store.keywords(tokens, scope, 24, false, prefixes);
+    const revised = store.keywords(tokens, scope, 24, true, prefixes);
     const lexical = [...new Map([...ordinary, ...revised].map(row => [row.key, row])).values()];
     // Rank operation evidence by the work and the operation. The words in the
     // generated question label carry no information about the document.
@@ -162,6 +165,7 @@ export function topicWitnesses(topics, store, scope, config, query) {
     const wanted = topicTerms(topic, pack);
     const byKey = new Map();
     const supported = candidates.filter(({ row }) => {
+      if (subjectMatches && !subjectMatches(row.text)) return false;
       const directTitle = compatibleTitle(topic, row.text);
       const property = directTitle ? null : projectProperty(topic, pack);
       if (!directTitle && (!property || pack?.legacyProjectTitle(row, store, scope) !== property.title)) return false;
@@ -228,7 +232,8 @@ export function retrievalProfile(config, semantic = Boolean(config.rerankUrl)) {
     : { strategy: 'conservative_hybrid', limit: 24, minScore: config.vectorMinScore ?? 0.62, poolLimit: 24 };
 }
 
-export function candidateSignals(query, lexical, points, store, scope, config = {}, singleWord = '', addedTerms = [], expanded = [], bm25Points = null, original = query) {
+export function candidateSignals(query, lexical, points, store, scope, config = {}, singleWord = '', addedTerms = [], expanded = [],
+    bm25Points = null, original = query, subjectMatches = qualifiedSubject(original)) {
   const vectors = new Map(), rows = new Map(), ranks = new Map();
   let staleVectorCount = 0;
   const validVector = [];
@@ -252,10 +257,13 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
     ranks.set(row.key, (ranks.get(row.key) || 0) + 1 / (60 + rank + 1));
   }
   const expandedRanks = new Map(expanded.map((row, rank) => [row.key, rank]));
-  const lexKeys = new Set(lexical.map(row => row.key)), specific = singleWord ? [singleWord] : recallTerms(query);
+  const lexKeys = new Set(lexical.map(row => row.key)), specific = singleWord ? [singleWord] : recallTerms(separateScripts(query));
   const preferences = /(?:我|用户).*(?:喜欢|偏好|爱吃|爱喝).*(?:什么|哪些)|(?:什么|哪些).*(?:我|用户).*(?:喜欢|偏好)/u.test(query);
-  const allTerms = [...rows.values()].map(row => new Set(singleWord && lexKeys.has(row.key) ? [singleWord] : recallTerms(row.text)));
-  const weights = new Map(specific.map(term => [term, 1 + Math.log(1 + rows.size / (1 + allTerms.filter(set => set.has(term)).length))]));
+  const allTerms = [...rows.values()].map(row => new Set(singleWord && lexKeys.has(row.key) ? [singleWord] : recallTerms(separateScripts(row.text))));
+  const df = new Map(specific.map(term => [term, allTerms.filter(set => set.has(term)).length]));
+  const weights = new Map(specific.map(term => [term, 1 + Math.log(1 + rows.size / (1 + df.get(term)))]));
+  const scoreFocus = query === original && (config.lexicalMinCoverage ?? 0.25) <= 0.25
+    ? focusScorer(original, specific, weights, df, rows.size) : undefined;
   const denominator = [...weights.values()].reduce((a, b) => a + b, 0) || 1;
   const now = config.recallNow ?? Date.now();
   const phrases = textRows.length ? tailPhrases(original) : [];
@@ -266,6 +274,11 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
     const vectorScore = vectors.get(row.key) ?? null;
     const textHit = bm25.get(row.key);
     const bm25Anchor = textHit?.rank === 0 && distinctive.some(phrase => row.text.includes(phrase));
+    const lexicalRank = lexical.findIndex(item => item.key === row.key);
+    const leading = (lexicalRank >= 0 && lexicalRank < 6) || textHit?.rank < 6;
+    const conflict = !compatibleTitle(original, row.text) || (subjectMatches && !subjectMatches(row.text));
+    const focus = leading && !conflict ? scoreFocus?.(row.text, matchedTerms, allTerms[i]) : undefined;
+    const effectiveCoverage = Math.max(coverage, focus?.focusCoverage ?? 0);
     const preferenceIntent = preferences && row.kind === 'preference';
     const ageDays = Math.max(0, (now - Date.parse(row.event_at)) / 86400000);
     // A durable fact does not become irrelevant merely because it was written
@@ -275,11 +288,11 @@ export function candidateSignals(query, lexical, points, store, scope, config = 
     const lexiconRank = expandedRanks.get(row.key) ?? -1;
     const lexiconTerms = lexiconRank >= 0 ? addedTerms.filter(term => row.text.includes(term)) : [];
     const extraTokens = new Set(lexiconTerms.flatMap(recallTerms).filter(term => !weights.has(term)));
-    const lexicalScore = Math.min(1, coverage + (matchedTerms.length ? extraTokens.size / denominator : 0)) + (preferenceIntent ? 0.25 : 0);
+    const lexicalScore = Math.min(1, effectiveCoverage + (matchedTerms.length ? extraTokens.size / denominator : 0)) + (preferenceIntent ? 0.25 : 0);
     return { row, key: row.key, revision: row.revision, selected: false, reason: 'candidate', matchedTerms,
       ...(addedTerms.length ? { lexiconTerms, lexiconRank, lexiconOnly: lexiconRank >= 0 && !lexKeys.has(row.key) && !textHit && vectorScore === null } : {}),
       bm25Rank: textHit?.rank ?? -1, bm25Score: textHit?.score ?? null, bm25Anchor,
-      lexical: lexKeys.has(row.key), lexicalRank: lexical.findIndex(item => item.key === row.key),
+      lexical: lexKeys.has(row.key), lexicalRank, ...focus, ...(conflict ? { subjectConflict: true } : {}),
       vectorRank: validVector.findIndex(item => item.key === row.key), vectorScore, coverage, preferenceIntent,
       fusionScore: ranks.get(row.key), rerankScore: null,
       admissionScore: Math.max(vectorScore ?? 0, lexicalScore, bm25Anchor ? 1 : 0) + (vectorScore !== null && lexKeys.has(row.key) ? 0.04 : 0) + recency };
@@ -296,7 +309,9 @@ export function conservativeCandidates(candidates, config) {
       || (entry.lexiconRank >= 0 && entry.lexiconRank < profile.limit)
       || (entry.bm25Rank >= 0 && entry.bm25Rank < profile.limit);
     const vectorInPool = entry.vectorRank >= 0 && entry.vectorRank < profile.limit;
-    const strongLexical = lexicalInPool && (entry.coverage >= lexicalMin || entry.preferenceIntent || entry.bm25Anchor);
+    if (entry.subjectConflict) { entry.reason = 'no_topic_evidence'; return false; }
+    const coverage = Math.max(entry.coverage, lexicalMin <= 0.25 ? entry.focusCoverage ?? 0 : 0);
+    const strongLexical = lexicalInPool && (coverage >= lexicalMin || entry.preferenceIntent || entry.bm25Anchor);
     const strongVector = vectorInPool && entry.vectorScore >= profile.minScore;
     entry.reason = strongLexical || strongVector ? 'candidate' : 'weak_match';
     return strongLexical || strongVector;

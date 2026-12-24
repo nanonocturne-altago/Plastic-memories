@@ -6,7 +6,7 @@ import { localDate } from './date.mjs';
 import { expandQuery } from './query-lexicon.mjs';
 import { planKeywordQuery, recallTerms, similarMemory, terms } from './text.mjs';
 import { rerank } from './rerank.mjs';
-import { otherObject, compatibleTitle, candidateSignals, conservativeCandidates, decisionView, historyWitness, normalizeDecisionQuery, previousDecisionWitness, questionTopics, retrievalProfile, topicWitnesses, wantsPreviousValue } from './retrieval.mjs';
+import { otherObject, compatibleTitle, candidateSignals, conservativeCandidates, decisionView, historyWitness, normalizeDecisionQuery, previousDecisionWitness, qualifiedSubject, questionTopics, retrievalProfile, topicWitnesses, wantsPreviousValue } from './retrieval.mjs';
 import { matchStatement, sourceStatements } from '../dsh/source-statements.mjs';
 import { normalizeScope, realScope, scopePrompt } from '../dsh/scope.mjs';
 import { labelSpeaker, manualRevisionLabel, sourceBasisOf, sourceLabel, unsupportedPrecision } from '../dsh/memory-contract.mjs';
@@ -35,6 +35,70 @@ function fitReminderBody(text, allowance) {
     excess = count(safeReminderText(excerpt)) - allowance;
   }
   return excerpt;
+}
+
+// Direct descriptions can support the same query across several sentences.
+// A single reference in a long list should not win by matching filler words.
+function repeatedSupport(text, matched) {
+  const seen = new Set(), repeated = new Set();
+  const wanted = new Set(matched);
+  for (const sentence of new Set(text.split(/[。！？!?；;\n]/u))) {
+    for (const term of recallTerms(sentence)) {
+      if (!wanted.has(term)) continue;
+      if (seen.has(term)) repeated.add(term);
+      seen.add(term);
+    }
+  }
+  return repeated.size;
+}
+
+// Break close ties only when the display budget forces a choice. Repeated
+// boilerplate contributes one vote shared by the rows that contain it. Keep
+// the rows themselves intact: a different number or negation can matter.
+function orderForBudget(rows, budget, diagnostics, pinned, story) {
+  if (rows.length < 2 || (rows.length <= budget.recallCount
+      && rows.reduce((n, row) => n + 14 + count(rowLabel(row)) + count(safeReminderText(row.text)), 0) <= budget.recallChars)) return rows;
+  const ordered = [];
+  const used = new Set();
+  const info = row => diagnostics.get(row.key);
+  const eligible = row => !pinned.has(row.key) && (story || info(row).lexicalAnchor || info(row).coverage === 1)
+    && info(row).matchedTerms?.length && info(row).vectorScore === null;
+  for (let start = 0; start < rows.length;) {
+    const first = rows[start++];
+    const group = [first];
+    // The admission score includes at most 0.01 for recency. A millisecond
+    // of write order should not decide which part of the same subject fits.
+    while (eligible(first) && start < rows.length && eligible(rows[start])
+        && (info(first).lexicalAnchor && info(rows[start]).lexicalAnchor
+          || Math.abs(info(first).admissionScore - info(rows[start]).admissionScore) <= 0.01)) {
+      group.push(rows[start++]);
+    }
+    if (group.length === 1) {
+      ordered.push(first);
+      for (const term of info(first).matchedTerms ?? []) used.add(term);
+      continue;
+    }
+    const frequency = new Map();
+    const options = group.map(row => {
+      const terms = recallTerms(row.text);
+      for (const term of terms) frequency.set(term, (frequency.get(term) ?? 0) + 1);
+      const matched = info(row).matchedTerms;
+      const support = story ? 0 : repeatedSupport(row.text, matched);
+      return { row, terms, matched, support, proposed: row.metadata?.status === 'proposed' };
+    });
+    for (const option of options) {
+      const weight = option.terms.reduce((sum, term) => sum + 1 / frequency.get(term), 0);
+      option.distinct = (weight + (option.row.importance ?? 0.5)) / (option.terms.length + 1);
+    }
+    while (options.length) {
+      for (const item of options) item.gain = item.matched.filter(t => !used.has(t)).length;
+      options.sort((a, b) => a.proposed - b.proposed || b.support - a.support || b.gain - a.gain || b.distinct - a.distinct);
+      const next = options.shift();
+      for (const term of next.matched) used.add(term);
+      ordered.push(next.row);
+    }
+  }
+  return ordered;
 }
 
 function selectRows(rows, charLimit, itemLimit, diagnostics, attachEvidence, reason = 'selected') {
@@ -81,7 +145,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const budget = store.recallBudget?.()[scope.mode] ?? defaultBudgets[scope.mode];
   const started = performance.now();
   const shortQueryExperiment = config.experimentalShortQueries && !config.embedUrl && !config.rerankUrl;
-  const { queryTerms, singleWord, incompleteNegation } = planKeywordQuery(query, shortQueryExperiment);
+  const { queryTerms, prefixes, singleWord, incompleteNegation } = planKeywordQuery(query, shortQueryExperiment);
   const profile = retrievalProfile(config);
   const vectorMin = config.vectorMinScore ?? 0.62, rerankMin = config.rerankProtocol === 'chat' ? 0.5 : config.rerankMinScore ?? 0.35;
   const identityPath = scope.characterId ? null : scope.mode === 'roleplay'
@@ -101,6 +165,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const vectorResults = Array.isArray(vectorSearch) ? vectorSearch : vectorSearch?.warm ?? null;
   // A tool-generated follow-up may use different words. Match only the user's question.
   const original = decisionOnlyFor ?? query;
+  const subjectMatches = qualifiedSubject(original);
   const shortOriginal = config.queryLexicon && planKeywordQuery(original, true);
   const expandable = !singleWord && !incompleteNegation && !shortOriginal?.singleWord && !shortOriginal?.incompleteNegation
     && !/^\s*\p{Script=Han}[？?！!。\s]*$/u.test(original);
@@ -109,10 +174,10 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   // When the question explicitly names an owner, a shared attribute alone is insufficient.
   const askedOwner = addedTerms.length ? currentDecisionTarget(original)?.owner.replace(/^(?:这次|本次|此次)(?=.{2})/u, '') : null;
   function keywordSignals(limit, points, exactWord) {
-    const lexical = exactWord ? store.uniqueWord(exactWord, scope) : store.keywords(queryTerms, scope, limit);
+    const lexical = exactWord ? store.uniqueWord(exactWord, scope) : store.keywords(queryTerms, scope, limit, false, prefixes);
     const expanded = addedTerms.length ? store.keywords([...new Set(addedTerms.flatMap(terms))], scope, limit) : [];
     return candidateSignals(query, lexical, points, store, scope, config, exactWord, addedTerms, expanded,
-      vectorSearch?.warmBm25?.slice(0, limit), original);
+      vectorSearch?.warmBm25?.slice(0, limit), original, subjectMatches);
   }
   const { candidates, staleVectorCount } = keywordSignals(profile.limit, vectorResults, singleWord);
   // Recheck traceable agent writes from older adapters as well. Manual console
@@ -131,7 +196,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const { publishingCompat } = config;
   const pack = publishingPack(publishingCompat);
   const topics = questionTopics(normalizeDecisionQuery(query, publishingCompat), publishingCompat);
-  const { witnesses, decisions } = topicWitnesses(topics, store, scope, config, query);
+  const { witnesses, decisions } = topicWitnesses(topics, store, scope, config, query, subjectMatches);
   for (const [topic, entry] of witnesses) if (!supported(entry)) { witnesses.delete(topic); decisions.delete(topic); }
   const previous = [...decisions.values()].some(decision => wantsPreviousValue(query, decision.subject, publishingCompat));
   const prioritize = entries => {
@@ -142,8 +207,12 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const diagnostics = new Map(candidates.map(entry => [entry.key, entry]));
   let admitted;
   if (config.rerankUrl) {
-    admitted = candidates.slice(0, profile.poolLimit);
-    for (const entry of candidates.slice(profile.poolLimit)) entry.reason = 'candidate_limit';
+    const eligible = candidates.filter(entry => {
+      if (entry.subjectConflict) entry.reason = 'no_topic_evidence';
+      return !entry.subjectConflict;
+    });
+    admitted = eligible.slice(0, profile.poolLimit);
+    for (const entry of eligible.slice(profile.poolLimit)) entry.reason = 'candidate_limit';
   } else admitted = conservativeCandidates(candidates, config);
   admitted = prioritize(admitted).slice(0, profile.poolLimit);
   for (const entry of witnesses.values()) if (!diagnostics.has(entry.key)) diagnostics.set(entry.key, entry);
@@ -185,6 +254,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     entry.rerankScore = reranked.scores?.[row.key] ?? null;
     if (entry.rerankScore !== null && entry.rerankScore < rerankMin) entry.reason = 'rerank_low';
     else if (store.currentById(row.id, scope)?.revision !== row.revision) entry.reason = 'stale';
+    else if (subjectMatches && !subjectMatches(row.text)) entry.reason = 'no_topic_evidence';
     else if (askedOwner && entry.lexiconRank >= 0 && !witnessKeys.has(row.key)
         && !row.text.includes(askedOwner + '的') && !(askedOwner.startsWith('《') && row.text.includes(askedOwner))) {
       entry.reason = 'no_topic_evidence';
@@ -262,7 +332,10 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     }
   }
   const openThreads = selectRows(current.filter(isOpenThread), budget.openChars, budget.openCount, diagnostics, attachEvidence, 'open_thread');
-  const memories = selectRows(current.filter(row => !isOpenThread(row)), budget.recallChars, budget.recallCount, diagnostics, attachEvidence);
+  const ordinary = current.filter(row => !isOpenThread(row));
+  const pinned = new Set([...witnessKeys, ...priority.map(row => row.key)]);
+  const displayRows = reranked.reranked ? ordinary : orderForBudget(ordinary, budget, diagnostics, pinned, story);
+  const memories = selectRows(displayRows, budget.recallChars, budget.recallCount, diagnostics, attachEvidence);
   const decisionCheck = decisionTarget && await checkCurrentDecision(decisionTarget, [...memories, ...openThreads], diagnostics, store, scope, config, index, allowSemantic);
   if (decisionCheck?.retry) return recallContext(query, config, store, index, { reportRerank, scope, archiveHistory,
     allowHistoryEvidence: true, refreshArchive, decisionOnlyFor, allowSemantic: false, persistTrace });
@@ -283,7 +356,8 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   }
   const selectedKeys = new Set([...memories, ...openThreads].map(row => row.key));
   const missingTopics = decisionCheck ? [] : topics.filter(topic => !selectedKeys.has(witnesses.get(topic)?.key));
-  const historyEvidence = newer ? [newer] : allowHistoryEvidence ? missingTopics.filter(topic => !decisions.has(topic)).map(topic => historyWitness(topic, store, scope, wantsPreviousValue(query, topic, publishingCompat), publishingCompat)).filter(Boolean) : [];
+  const historyEvidence = newer ? [newer] : allowHistoryEvidence ? missingTopics.filter(topic => !decisions.has(topic))
+    .map(topic => historyWitness(topic, store, scope, wantsPreviousValue(query, topic, publishingCompat), publishingCompat, subjectMatches)).filter(Boolean) : [];
   const currentAnswerComplete = !unresolved && !newer && decisions.size > 0 && !previous && !missingTopics.length
     && topics.length > 0 && !/原文|原话|原句|逐字|历史|旧记录|当时怎么说/u.test(query);
   // Bind short status and past-value answers to a single selected decision.
@@ -295,7 +369,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     if (decision && !decision.text) {
       const view = decisionRows.get(decision.entry.key);
       const raw = previous && !view.past && allowHistoryEvidence
-        ? previousDecisionWitness(topics[0], store, scope, decision.entry.row.event_at, pack) : undefined;
+        ? previousDecisionWitness(topics[0], store, scope, decision.entry.row.event_at, pack, subjectMatches) : undefined;
       if (raw) historyEvidence.push(raw);
       decisionAnswer = { current: decision.subject + '待定', asksPast: previous,
         ...(previous ? { past: view.past ?? raw?.quote ?? null } : {}) };
@@ -309,7 +383,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   // Directed lookup above can still supply another requested attribute.
   // An unscoped whole-query archive hit must not reintroduce a superseded value.
   const historical = includeArchive && !newer && !decisions.size ? (await archiveHistory.recallArchive(query, vectorSearch.archive, vectorSearch.archiveBm25))
-    .filter(hit=>compatibleTitle(query,hit.excerpt) && !otherObject(query, pack)) : [];
+    .filter(hit => (!subjectMatches || subjectMatches(hit.excerpt)) && compatibleTitle(query, hit.excerpt) && !otherObject(query, pack)) : [];
   const allTopicsMissing = directedLookup && !selectedKeys.size && topics.length === missingTopics.length
     && !historyEvidence.length && !historical.length;
   let lookupStatus;

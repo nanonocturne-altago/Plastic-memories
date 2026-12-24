@@ -19,6 +19,29 @@ export function recallTerms(text) {
   return terms(text).filter(term => !generic.has(term) && !/^[的了呢吗呀啊吧]|[的了呢吗呀啊吧]$/u.test(term));
 }
 
+// Query-time views only. The persisted terms() representation also contains
+// unsplit Latin/numeric runs followed by Han text in existing databases.
+export function separateScripts(text) {
+  return String(text).normalize('NFKC').replace(
+    /(\p{Script=Han})(?=[\p{Script=Latin}\p{N}])|([\p{Script=Latin}\p{N}])(?=\p{Script=Han})/gu, '$& ');
+}
+
+export function keywordPlan(text) {
+  const split = separateScripts(text);
+  const original = terms(text);
+  const union = [...new Set([...original, ...terms(split)])];
+  // Reserve capacity for both ends of long questions and embedded codes.
+  const codes = union.filter(t => /^[a-z0-9]+$/u.test(t) && /\d/.test(t));
+  const queryTerms = union.length <= 32 ? union : [...new Set([
+    ...codes.slice(0, 8), ...union.slice(-12), ...union
+  ])].slice(0, 32);
+  // Prefix lookup can nominate legacy words with an attached suffix.
+  // Actual admission still requires independent, boundary-checked evidence.
+  const prefixes = /\p{Script=Han}/u.test(text)
+    ? queryTerms.filter(t => /^[a-z][a-z0-9]{2,}$/u.test(t)) : [];
+  return prefixes.length ? { queryTerms, prefixes } : { queryTerms };
+}
+
 // Only an intact phrase omitted from the SQLite nomination can rescue low coverage.
 // A collection of disconnected matching bigrams is insufficient.
 export function tailPhrases(query) {
@@ -55,11 +78,12 @@ export function planKeywordQuery(query, experimental) {
       return { queryTerms: [], singleWord: text, incompleteNegation: false };
     }
   }
-  return { queryTerms: terms(query), singleWord: '', incompleteNegation: false };
+  return { ...keywordPlan(query), singleWord: '', incompleteNegation: false };
 }
 
 export const digest = value => value.trim().replace(/[。！？!?，,；;]+$/u, '');
-export const ftsQuery = tokens => tokens.slice(0, 32).map(token => `"${token.replaceAll('"', '""')}"`).join(' OR ');
+export const ftsQuery = (tokens, prefixes = []) => tokens.slice(0, 32)
+  .map(token => `"${token.replaceAll('"', '""')}"${prefixes.includes(token) ? '*' : ''}`).join(' OR ');
 export const literalLike = text => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
 
 export function similarMemory(a, b) {

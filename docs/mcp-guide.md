@@ -30,6 +30,8 @@ FISH_MEMORY_TOKEN = "替换为本机记忆服务令牌"
 
 ## 读取召回结果
 
+查单项时可直接给出对象名和属性，例如“北展厅借用时段”。有编号时保留完整编号和分隔符。汇总多条记录时，保留对象名和所需的各项字段，例如“北展厅的布展日期、进场时段、值班负责人”。涉及不同项目、剧情线或新旧版本时保留对应限定，避免把不同对象合在一起。
+
 调用 `memory_recall` 时通常只要传查询，例如 `{"query":"春游住宿地点"}`。默认从 `context` 读取正文、来源和更正提示。`memories` 与 `openThreads` 是按正文顺序排列的索引，每条包含 `key`、`revision`、`kind`、`date`，人工更正等操作还会带 `manualAction`。核对单条记忆用同池、同范围的 `memory_detail`。缺项请结合 `topicCoverage`、`missingTopics`、`lookupStatus` 和决定指引判断。
 
 需要排障时，用 `recallId` 在同池、同范围的召回记录中核对本次检索。旧程序若依赖 `trace`、逐条 `text` 或 `evidence`，可在原请求中加入布尔参数，例如 `{"query":"春游住宿地点","includeDebug":true}`。此时返回完整服务对象，召回编号位于 `trace.id`。再次调用会产生新的召回编号。调试参数不改变读写、范围或历史原文权限。

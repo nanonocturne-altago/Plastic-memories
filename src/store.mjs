@@ -743,9 +743,9 @@ export function openStore(path, options = {}) {
       return db.prepare(`SELECT * FROM recallable_memories WHERE scope_key=? AND instr(text,'《')>0
         AND instr(text,?)>0 LIMIT 33`).all(scopeKey(scope), value).map(hydrate);
     },
-    keywords(queryTerms, scope = realScope, limit = 24, revisedOnly = false) {
+    keywords(queryTerms, scope = realScope, limit = 24, revisedOnly = false, prefixes = []) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 96) throw new Error('keyword limit must be 1–96');
-      const query = ftsQuery(queryTerms);
+      const query = ftsQuery(queryTerms, prefixes);
       return query ? db.prepare(`SELECT m.* FROM keywords k JOIN recallable_memories m ON m.key=k.memory_key
         WHERE keywords MATCH ? AND m.deleted=0 AND m.scope_key=? ${revisedOnly ? 'AND m.revision>1' : ''}
         ORDER BY ${revisedOnly ? 'm.event_at DESC,' : ''}bm25(keywords),m.updated_at DESC,m.key LIMIT ?`).all(query, scopeKey(scope), limit).map(hydrate) : [];
