@@ -5,6 +5,11 @@ import { test } from 'node:test';
 import { registerTurnHooks } from '../dsh/turn-hooks.mjs';
 import { normalizeRoleplayProfile } from '../dsh/roleplay.mjs';
 import { scopePrompt } from '../dsh/scope.mjs';
+import { apply } from '../dsh/index.mjs';
+import { startMemory, tempDir, token } from './helpers.mjs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const notice = '记忆服务暂不可用，本轮不注入记忆';
 
@@ -211,4 +216,180 @@ test('现实记忆的正文、双方引文及授权历史都按提醒文本显�
   assert.doesNotMatch(formatted, /<\/system-reminder\b/i);
   for (const label of ['正文', 'user』', 'assistant』', '旧句']) assert.ok(formatted.includes(label + '<\\/SYSTEM-REMINDER >'));
   assert.ok(!realMemoryContext(result, false).includes('旧句'));
+});
+
+
+const freePrompt = '不用查记忆，写一段关于雨的散文。';
+
+function watchRequests(t, fail = () => false) {
+  const calls = [], fetch = globalThis.fetch;
+  t.mock.method(globalThis,'fetch',async (url,options) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/context' || path === '/v1/session-context') {
+      const body = JSON.parse(options.body);
+      const op = path === '/v1/context' ? 'recall' : body.context ? 'activate' : 'scope';
+      calls.push({ op, body });
+      if (fail(op)) return Response.json({}, { status:503 });
+    }
+    return fetch(url,options);
+  });
+  return { calls, drain:() => calls.splice(0).map(c => c.op) };
+}
+
+test('独立创作保留切换和单份范围提示，后续主动工具按原问和当前范围检索', async t => {
+  const { chat, service } = await bindChat(t,false);
+  const { calls, drain } = watchRequests(t);
+  const scope = { mode:'roleplay', worldId:'harbour', timelineId:'blue' };
+  const headers = { 'x-fish-memory-context':JSON.stringify(scope) };
+  await service.call('/v1/remember',{key:'mark',text:'铜钟挂着白绳。',requestId:'mark'}, {headers});
+  const result = await chat('/rp harbour blue\n'+freePrompt,async (tools,agent) => {
+    assert.deepEqual(drain(),['scope','activate']);
+    assert(!tools.has('fish_search_history') && !tools.has('fish_expand'));
+    const answer = await tools.get('fish_recall').execute({query:'铜钟'},{agent,callId:'probe',signal:AbortSignal.timeout(3000)});
+    assert.match(answer,/白绳/);
+    assert.equal(calls[0].body.decisionOnlyFor,freePrompt);
+    assert.equal(calls[0].body.allowHistoryEvidence,false);
+    assert.deepEqual(drain(),['recall']);
+  });
+  assert.equal(result.context,scopePrompt(scope));
+  assert.ok(result.tools.includes('fish_recall'));
+  assert.doesNotMatch(result.system,/没有查到此项|已查询历史工具/);
+  assert.deepEqual((await service.call('/v1/session-context',{sessionId:'bound-chat'})).body.scope,scope);
+  drain();
+  const same = await chat(freePrompt);
+  assert.deepEqual(drain(),['scope']);
+  assert.equal(same.context,scopePrompt(scope));
+  await chat('/real');
+  assert.deepEqual(drain(),['scope','recall','activate']);
+});
+
+test('前后事实照常召回，纯创作不残留上轮正文，realOnly 也不损失范围', async t => {
+  const {chat,service} = await bindChat(t,true,{allowHistoryRead:true});
+  await service.call('/v1/remember',{key:'kite',text:'彩色风筝收在北阁。',requestId:'kite'});
+  const {drain} = watchRequests(t);
+  assert.match((await chat('彩色风筝')).context,/北阁/);
+  assert.deepEqual(drain(),['scope','recall']);
+  const r=await chat(freePrompt);
+  assert.deepEqual(drain(),['scope']);
+  assert.equal(r.context,scopePrompt({mode:'real'},{allowRoleplay:false}));
+  assert.ok(r.tools.includes('fish_search_history') && r.tools.includes('fish_recall'));
+  assert.match((await chat('彩色风筝')).context,/北阁/);
+  assert.deepEqual(drain(),['scope','recall']);
+  await chat('写两句关于雨的诗。');
+  assert.deepEqual(drain(),['scope','recall']);
+});
+
+test('创作激活中断时降级，故障后的创作先完整召回恢复，再允许免查', async t => {
+  const { chat } = await bindChat(t,false);
+  let fault = true;
+  const {drain} = watchRequests(t, op => fault && op === 'activate');
+  const q='/rp delta one\n'+freePrompt;
+  const failed=await chat(q);
+  assert.deepEqual(drain(),['scope','activate']);
+  assert.deepEqual(failed,{context:notice,tools:['clock'],system:'宿主聊天提示'});
+  fault=false;
+  await chat(q);
+  assert.deepEqual(drain(),['scope','recall','activate']);
+  await chat(q);
+  assert.deepEqual(drain(),['scope']);
+});
+
+test('仍按真实回合判断，保留预设提示、原始正文与角色，不复用旧证据', async () => {
+  const hooks = new Map(), agent = { id:'fixture',session:{} }, calls=[];
+  const scope={mode:'roleplay',worldId:'sea',timelineId:'b',characterId:'c'};
+  const profile={id:'c',revision:1};
+  const user = text => ({role:'user',source:{kind:'user'},content:[{type:'text',text}]});
+  let loaded={scope,profile,appliedRevision:1};
+  const state={binding:'ready',agent,async post(path) {
+    calls.push(path);
+    return path==='session-context'?loaded:{context:'ordinary',memories:[],openThreads:[]};
+  }};
+  const ctx={on:(key,hook)=>hooks.set(key,hook)};
+  registerTurnHooks({ctx,bindings:new Map([[agent.session,state]]),config:{},memoryScopePrompt:scopePrompt,
+    lifetime:new AbortController(),recordFault:()=>assert.fail('unexpected error'),publishStatus:()=>{}});
+  async function run(messages,attrs={}) {
+    calls.length=0;
+    state.turn={id:4,known:[{key:'stale'}],...attrs};
+    const args={agent,turn:4,step:1};
+    const next=async()=>({kind:'enter',messages});
+    await hooks.get('agent/pre-step')(args,next);
+    await hooks.get('agent/pre-step')({...args,step:2},next);
+    return [...calls];
+  }
+  assert.deepEqual(await run([user(freePrompt)]),['session-context']);
+  assert.deepEqual(state.turn.known,[]);
+  assert.equal(state.turn.originalQuery,freePrompt);
+  assert.equal(state.context,scopePrompt(scope));
+  assert.equal(state.turn.profile,profile);
+  assert.equal(state.turn.lookupStatus,undefined);
+  const normal=['session-context','context'];
+  const runtime={...user('查一下旧稿'),source:{kind:'runtime-context'}};
+  assert.deepEqual(await run([user(freePrompt),runtime]),['session-context']);
+  assert.deepEqual(await run([user('核实凭据'),runtime,user(freePrompt)]),normal);
+  assert.deepEqual(await run([user('继续创作'),{...runtime,content:user(freePrompt).content}]),normal);
+  assert.deepEqual(await run([user(freePrompt),{...runtime,source:{kind:'tool'}}]),normal);
+  assert.deepEqual(await run([user(freePrompt)],{userTruncated:true}),normal);
+  assert.deepEqual(await run([user(freePrompt)],{id:3}),normal);
+  assert.deepEqual(await run([user('查一下原计划'),user(freePrompt)]),normal);
+  assert.deepEqual(await run([user(freePrompt),{...user(''),content:[{type:'image'}]}]),normal);
+  assert.deepEqual(await run([user('不要查记忆，按上次定稿写一段欢迎词。')]),['session-context']);
+  assert.equal(state.turn.autoContextSkipped,undefined);
+  const response=hooks.get('llm/stream')({sessionId:agent.id},()=>assert.fail('unexpected model call'));
+  const events=await Array.fromAsync(response);
+  assert.match(events.find(e=>e.type==='text-delta').text,/补充/);
+  assert.deepEqual(await run([user('查一下认识页的内容')]),['session-context']);
+  assert.equal(state.turn.lookupStatus,'page_read');
+  assert.equal(state.turn.autoContextSkipped,undefined);
+  loaded={...loaded,selection:{scope:{mode:'real'},generation:1}};
+  assert.deepEqual(await run([user('/real\n'+freePrompt)]),normal);
+});
+
+test('免查回合照常归档原消息，抽取只见本轮和空列表，中断不写入', async t => {
+  const dir = await tempDir(), service = await startMemory(t, dir);
+  const id = 'capture-creative', config = join(dir,'dsh.json');
+  await writeFile(config,JSON.stringify({ serviceUrl:service.base,token,sessionIds:[id],
+    captureTurns:true,extraction:{enabled:true,provider:'fixture',model:'fixture'} }));
+  const hooks = new Map(), inputs = [], posts = [];
+  const session = {id,surface:{nodes:[]}};
+  const agent = {id,session,ctx:{systemPrompt:{context:()=>()=>{}},tools:{register:()=>()=>{}}}};
+  const previous = process.env.FISH_MEMORY_DSH_CONFIG;
+  try {
+    process.env.FISH_MEMORY_DSH_CONFIG = config;
+    apply({agents:new Map([[id,agent]]),on:(name,fn)=>hooks.set(name,fn),effect:fn=>t.after(fn()),
+      logger:{warn:message=>t.diagnostic(message)},
+      llm:{prepareCall:async()=>({config:{},async *stream(request) {
+        inputs.push(JSON.parse(request.messages[0].content[0].text));
+        // An assistant-only invention is not evidence of a real user preference.
+        const memory = [{key:'fiction',kind:'preference',text:'用户喜欢云海',
+          evidence:[{speaker:'assistant',quote:'我喜欢云海'}]}];
+        yield {type:'block-end',block:{type:'text',text:JSON.stringify({memory})}};
+        yield {type:'finish',reason:{kind:'stop'}};
+      }})}});
+  } finally {
+    if (previous === undefined) delete process.env.FISH_MEMORY_DSH_CONFIG;
+    else process.env.FISH_MEMORY_DSH_CONFIG = previous;
+  }
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis,'fetch', async (url,options) => {
+    const path = new URL(url).pathname;
+    if (['/v1/context','/v1/turns','/v1/remember'].includes(path)) {
+      posts.push({path,body:JSON.parse(options.body)});
+    }
+    return fetch(url,options);
+  });
+  const emit = (type,data,extra) => hooks.get('session/event')(session,{type,data,...extra});
+  const text = '/real\n'+freePrompt, assistant = '我喜欢云海，暮雨落窗前。';
+  const message = {role:'user',source:{kind:'user'},content:[{type:'text',text}]};
+  for (const turn of [1,2]) {
+    emit('turn/start',{turn});
+    emit('user/message',message,{surfaceOp:'append',seq:turn*2});
+    const step = {agent,turn,step:1,signal:AbortSignal.timeout(3000)};
+    await hooks.get('agent/pre-step')(step,async()=>({kind:'enter',messages:[message]}));
+    await hooks.get('agent/request')(step,async()=>({}));
+    emit('assistant/message',{turn,message:{content:[{type:'text',text:assistant}]}},{seq:turn*2+1});
+    emit('turn/end',{turn,reason:{kind:turn===1?'interrupted':'completed'}});
+  }
+  for (let n=0; n<100 && (!posts.length || !inputs.length); n++) await delay(10);
+  assert.deepEqual(inputs,[{scope:{mode:'real'},turnId:'2',user:freePrompt,assistant,known:[]}]);
+  assert.deepEqual(posts.map(p=>[p.path,p.body.turnId,p.body.user,p.body.assistant]),[['/v1/turns','2',text,assistant]]);
 });

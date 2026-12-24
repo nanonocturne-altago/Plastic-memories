@@ -4,7 +4,7 @@ import { draftPageTitle } from './page-language.mjs';
 import { roleplayMessages } from './roleplay.mjs';
 import { normalizeScope, realScope, scopeCommand, scopeKey, storyRecallRule } from './scope.mjs';
 import { revisionAccessNote, isManualCorrection, startComparison, collectFacts, collectChat, comparisonReceipt, comparisonStream, verifyDecisionStream } from './revision-comparison.mjs';
-import { asksAboutRevision, asksForPage, asksForShortDecision, standaloneMemoryQuestion, readTools, LOOKUP_COMPLETE_PROMPT, lookupToolClosed, memoryUnavailable } from './query-intent.mjs';
+import { asksAboutRevision, asksForPage, asksForShortDecision, standaloneMemoryQuestion, autoRecallIntent, readTools, LOOKUP_COMPLETE_PROMPT, lookupToolClosed, memoryUnavailable } from './query-intent.mjs';
 import { clip, userText, realMemoryContext, archiveContext, historyReceipt, endPreviousScope, archiveLegacyMemoryPrompts,
   appendRevisionNote, revisionGuidance, revisionFooterInstruction, revisionStyleInstruction } from './context-formatter.mjs';
 
@@ -16,6 +16,14 @@ function skipTurnMemory(state, memoryOnly = state.turn?.memoryOnly) {
   if (state.turn) Object.assign(state.turn, { scopeReady: false, profile: null, lookupStatus: 'unavailable', memoryOnly });
 }
 
+function currentUserText(messages) {
+  // DSH appends runtime context after the user. Never take instructions from
+  // it, from an older user behind a tool reply, or from ambiguous user turns.
+  const visible = messages.filter(m => m.source?.kind !== 'runtime-context');
+  const last = visible.at(-1);
+  return last?.role === 'user' && visible.at(-2)?.source?.kind !== 'user' ? userText(last) : '';
+}
+
 export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScopePrompt, lifetime, recordFault, publishStatus }) {
   ctx.on('agent/pre-step', async ({ agent, turn, step, signal }, next) => {
     const state = bindings.get(agent.session);
@@ -24,6 +32,7 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
     if (decision.kind !== 'enter') return decision;
     let query = decision.messages.map(userText).filter(Boolean).at(-1) || '';
     if (!query) return decision;
+    const original = query;
     const command = realOnly ? null : scopeCommand(query);
     let scopeConfirmed = false;
     try {
@@ -75,6 +84,24 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
         state.turn.memoryOnly = true;
         state.turn.lookupStatus = 'page_read';
         state.turn.pageQuery = clip(query, 2000);
+        return decision;
+      }
+      // The scope transition still commits in agent/request. Only the automatic
+      // first lookup is optional, never a recovery probe or an explicit tool.
+      const currentTurnOK = state.binding !== 'fault' && state.turn && state.turn.id === turn && state.turn.scopeReady
+        && !state.turn.userTruncated && (!state.turn.user || state.turn.user === original)
+        && currentUserText(decision.messages) === original
+        && !(pendingSelection && command);
+      const intent = currentTurnOK && autoRecallIntent(query);
+      if (intent === 'needs_material') {
+        state.context = '';
+        state.turn.needsMaterial = true;
+        return decision;
+      }
+      if (intent === 'independent_creation' && !state.turn.memoryOnly && !state.turn.comparison
+          && !state.turn.asksPast && !asksAboutRevision(query)) {
+        state.turn.autoContextSkipped = true;
+        state.turn.known = [];
         return decision;
       }
       const result = await state.post('context', { query: clip(query, 2000), ...(config.allowHistoryRead ? { allowHistoryEvidence: true } : {}),
@@ -218,10 +245,9 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
     }
     // A failed scope activation can leave receipts or a role card from pre-step.
     if (memoryUnavailable(state?.turn)) return projected === request ? next() : ctx.llm.stream(projected);
-    if (state?.turn?.pageReceipt) {
-      const text=state.turn.pageReceipt;
-      // This is a service receipt. Deliver its actual status even if the
-      // chosen worker completes after the chat turn ends.
+    if (state?.turn?.pageReceipt || state?.turn?.needsMaterial) {
+      const text = state.turn.pageReceipt ?? '请在本轮补充需要沿用的资料，我会按要求只使用你提供的内容。';
+      // Deliver a service receipt or ask for missing material without a model call.
       return (async function* () {
         request.signal?.throwIfAborted();
         yield {type:'block-start',index:0,blockType:'text'};

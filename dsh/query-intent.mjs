@@ -2,6 +2,50 @@ import { publishingPack } from './domain-packs.mjs';
 import { skipsRevisionReceipt } from './revision-comparison.mjs';
 
 export const readTools = new Set(['fish_recall', 'fish_search_history', 'fish_expand']);
+
+// Interpret the current user's complete text only. A quoted line can supply
+// writing material, never an instruction. Each unquoted clause has to qualify.
+const literal = /“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^『』]*』|"[^"]*"|(?<!\w)'[^']*'(?!\w)/gu;
+const optOut = /^(?:请)?(?:无需|无须|不必|不用|不需要|不要|禁止|不得|别|不)(?:再|去)?(?:查(?:阅|找|询)?|检索|搜索|翻阅?|参考|依赖|使用|读取|调用|调取|访问|借助)(?:任何|已有|以往的?|过去的?|历史|长期|旧)?(?:记忆|聊天记录|对话记录|历史记录|旧对话|旧聊天)(?:[和或与、及](?:原文|历史|聊天记录|记忆))?/u;
+const localOnly = /^(?:请)?(?:只|仅)(?:使用|用|根据|依据|参考|基于)(?:本轮|这次|本条|当前消息)(?:给出|提供|所给)?的?(?:素材|材料|内容|文字|信息|提示)/u;
+const optOutEn = /^(?:(?:please\s+)?(?:do not|don't|no need to|without)\s+(?:use|using|check|consult|search|access|read|look up)\s+(?:any\s+)?(?:(?:past|prior|previous|saved|chat)\s+)?(?:memory|memories|history|conversations|chats)|no memory (?:needed|required)|(?:only use|use only) (?:this|the current) (?:prompt|message))\b/iu;
+
+const prior = /上次|上文|前文|前情|上一|刚才|之前|先前|原来|以前|曾经|当时|昨天|旧稿|记忆|历史|聊天|原文|对话记录|约定|定稿|设定|偏好|沿用|照着|延续|续写|接着|继续/u;
+const reference = /我们|咱们|我的|你还|[他她它]|那[个份条次]|角色|剧情|项目|《|编号|现行|最新|当前|负责人/u;
+const priorEn = /\b(?:our|my|his|her|their|that|last|earlier|previous|prior|history|memory|continue|sequel|agreed|project|character|current|existing)\b/iu;
+const protectedTask = /[?？/]|fish_|查|核实|核对|确认|回忆|比较|对比|版本|更正|修改|改写|记住|保存|忘记|删除|写入|认识页|权限|原话|事实|谁|多少|什么|统计|总数|几次|文件|附件|网页|联网|打开|执行|发送|另外|顺便|然后|同时|并|不要写|别写|不写|写出|默写|抄写|复述|回答/u;
+const protectedEn = /\b(?:check|verify|remember|update|save|forget|search|fetch|file|send|then|also|based on|according to)\b/iu;
+const identifier = /[a-z][_-]?\d|\d[_-]?[a-z]/iu;
+const createText = /写|创作|编(?:一|个|首|段|句)|拟|起草|作诗|生成|撰|\b(?:write|compose|draft|create|invent)\b/iu;
+const textForm = /句|段|行|首|字|诗|词|文案|散文|故事|短文|小说|标题|对联|标语|口号|台词|独白|歌词|祝福|寄语|贺卡|短信|广告|提示语|\b(?:poem|haiku|story|lines?|verse|title|tagline|caption|slogan|rhyme|dialogue|sentence|poetry|limerick|couplet)\b/iu;
+const lengthOnly = /^(?:(?:请|要|只|限|不超过?|恰好|共|控制在|最多|至少|每[句行])?[一二三四五六七八九十百两\d]+个?(?:汉字|字|句|行|段|词)(?:以内|左右)?|(?:in |under |exactly )?\d+ (?:words|lines|characters))$/iu;
+const styleOnly = /^(?:请)?(?:要|不要|不|别|无需|不用)?(?:加)?(?:押韵|标点|解释|简短|简洁|分行)$/u;
+
+export function autoRecallIntent(query) {
+  if (!query || Array.from(query).length > 2000) return 'incomplete';
+  const text = query.normalize('NFKC').replace(literal, '□');
+  if (/[“”‘’「」『』"<>]|假如|如果|假设|\bif\b/iu.test(text)) return 'uncertain';
+  let optedOut = false, prohibited = false, writing = false, dependency = false, rejected;
+  for (const part of text.split(/[\n,。.!;:]+/u)) {
+    const clause = part.trim();
+    const marker = clause.match(optOut) ?? clause.match(localOnly) ?? clause.match(optOutEn);
+    if (marker) {
+      optedOut = true;
+      prohibited ||= /不要|禁止|不得|别|只|仅|do not|don't|only/iu.test(marker[0]);
+    }
+    const rest = clause.slice(marker?.[0].length ?? 0).trim();
+    if (!rest || lengthOnly.test(rest) || styleOnly.test(rest)) continue;
+    dependency ||= prior.test(rest) || priorEn.test(rest);
+    if (reference.test(rest) || protectedTask.test(rest) || protectedEn.test(rest) || identifier.test(rest)) rejected = 'protected';
+    if (createText.test(rest) && textForm.test(rest)) writing = true;
+    else rejected ??= 'uncertain';
+  }
+  if (!optedOut) return 'no_opt_out';
+  // A ban plus a dependency needs clarification, never a successful skip.
+  if (dependency) return prohibited && writing ? 'needs_material' : 'dependency';
+  return rejected ?? (writing ? 'independent_creation' : 'no_creation');
+}
+
 export const LOOKUP_COMPLETE_PROMPT = '当前绑定记忆池的查找已结束。对于回忆问题，若当前对话也没有答案，最终回复只写「没有查到」。直接结束回答。不要用文件、工作区、终端、网络或其他记忆池补查私人记忆。已有依据的事项照常回答，用户另外提出的普通问题或操作照常处理。';
 export function memoryUnavailable(turn) {
   return turn?.scopeReady === false && turn.lookupStatus === 'unavailable';

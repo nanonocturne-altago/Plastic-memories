@@ -256,7 +256,8 @@ export function apply(ctx) {
         text: () => memoryUnavailable(state.turn) ? '' : memoryScopePrompt(state.turn?.scope ?? state.scope),
       }));
       state.disposers.push(agent.ctx.systemPrompt.context({
-        name: 'fish-buddy-memory', order: 810, interpolate: false, text: () => state.context,
+        name: 'fish-buddy-memory', order: 810, interpolate: false,
+        text: () => state.turn?.autoContextSkipped && state.context === memoryScopePrompt(state.turn.scope) ? '' : state.context,
       }));
       state.disposers.push(tool(state, 'remember',
         realOnly ? '用户明确请你记住或更正时，在现实范围保存事实、事件、约定或关系。相同事实沿用 key。'
