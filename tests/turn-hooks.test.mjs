@@ -1,4 +1,4 @@
-import { realMemoryContext } from '../dsh/context-formatter.mjs';
+import { realMemoryContext, toolMemories } from '../dsh/context-formatter.mjs';
 import assert from 'node:assert/strict';
 import { bindChat } from './chat-fixture.mjs';
 import { test } from 'node:test';
@@ -56,6 +56,92 @@ test('范围切换中断时放行且丢弃待注入内容，服务恢复后同�
   assert(!recovered.context.includes(notice));
   assert(recovered.tools.includes('fish_recall'));
   assert.deepEqual((await service.call('/v1/session-context', { sessionId: 'bound-chat' })).body.scope, scope);
+});
+
+// A correction may first arrive through fish_recall, after the user's original question.
+async function revisionReply(query, text, { history = true, initial = {}, correction, inHistory = false } = {}) {
+  const session = inHistory ? { requestContext: () => ({ systemPromptUpdate: 'in-history' }) } : {};
+  const agent = { id: 'revision-test', session }, scope = { mode: 'real' };
+  const hooks = new Map(), requests = [], queries = [];
+  const state = { agent, scope, turn: { id: 1, scope }, async post(path, body) {
+    if (path === 'session-context') return { scope };
+    assert.equal(path, 'context');
+    queries.push(body.query);
+    assert.equal(Boolean(body.allowHistoryEvidence), history);
+    return { context: '', memories: [], openThreads: [], ...initial };
+  } };
+  const chunks = [{ type: 'block-start', index: 0, blockType: 'text' }, { type: 'text-delta', index: 0, text },
+    { type: 'block-end', index: 0, block: { type: 'text', text } }, { type: 'finish', reason: { kind: 'stop' } }];
+  const ctx = { on: (name, hook) => hooks.set(name, hook), llm: { stream(req) { requests.push(req); return chunks; } } };
+  registerTurnHooks({ ctx, bindings: new Map([[agent.session, state]]), config: { allowHistoryRead: history },
+    memoryScopePrompt: scopePrompt, lifetime: new AbortController(), recordFault: () => assert.fail('请求失败') });
+  const message = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '/real\n' + query }] };
+  await hooks.get('agent/pre-step')({ agent, turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [message] }));
+  assert.deepEqual(queries, [query], '意图判断不得改写实际召回的问句');
+  if (correction) toolMemories({ memories: [correction], openThreads: [] }, state.turn);
+  const tools = ['fish_recall', 'fish_search_history', 'fish_expand'].map(name => ({ name }));
+  const stream = hooks.get('llm/stream')({ sessionId: agent.id, tools, messages: [message] }, () => assert.fail('未执行钩子'));
+  const events = await Array.fromAsync(stream);
+  const output = events.filter(e => e.type === 'block-end').map(e => e.block.text).join('');
+  assert.deepEqual(message.content, [{ type: 'text', text: '/real\n' + query }], '不得把选材提示写回会话');
+  return { output, system: requests[0].system, tools: requests[0].tools, turn: state.turn, content: requests[0].messages[0].content };
+}
+
+test('P2 两道现行值问题补查到人工更正后，直接保留全部答案字段', async () => {
+  for (const [topic, question, answer] of [
+    ['命名校订', '青岚正册交接的「命名校订」，现在用哪个正式全称，旧名如何处理？', '云绸志 | 仅作沿革'],
+    ['运行校订', '晚棠正册交接的「运行校订」，大批量测试现在的状态和重开条件？', '暂停 | 晚间指令'],
+  ]) {
+    const bare = question + '只抄正册最后有效的核准栏，按原顺序输出，排除副册、旧值和建议。';
+    const full = '请依据本轮插件召回，缺项可用 fish_recall 查询「' + topic + '」。缺项可再查本范围原文。' + bare;
+    const correction = { key: 'active', revision: 2, manualAction: 'manual_correct', text: answer };
+    for (const query of [bare, full]) {
+      const r = await revisionReply(query, answer, { correction });
+      assert.equal(r.output, answer);
+      assert.equal(r.turn.sawManualCorrection, true);
+      assert.equal(r.turn.comparison, undefined);
+      assert.doesNotMatch(r.system, /分来源核对|最后只交付 JSON|再分别说明旧聊天/);
+    }
+  }
+});
+
+test('in-history 下仅在需要按编号核对时提醒模型选材，不把来源正文复制进消息', async () => {
+  const correction = { key: 'room', revision: 2, manualAction: 'manual_correct', text: '夜航改到乙厅。' };
+  const query = '夜航的旧聊天和现行记忆中的地点一致吗？';
+  const selection = '{"current":[1],"chat":[]}';
+  const options = { correction, inHistory: true, history: false };
+  const result = await revisionReply(query, selection, options);
+  assert.equal(result.content.length, 2);
+  assert.match(result.content[1].text, /"current":\[编号\],"chat":\[编号\]/);
+  assert.doesNotMatch(result.content[1].text, /乙厅/);
+  assert.match(result.output, /乙厅/);
+  assert.match(result.output, /关闭了原文读取/);
+  const prose = await revisionReply(query, '旧地点是庚厅。', options);
+  assert.doesNotMatch(prose.output, /庚厅|乙厅/);
+  for (const [q, opts] of [[query, { correction }], [query, { inHistory: true }],
+    ['现在在哪儿？排除旧值。', options], ['用 JSON 格式对比旧版和现行地点。', options]]) {
+    assert.equal((await revisionReply(q, selection, opts)).content.length, 1, q);
+  }
+});
+
+test('真实对照保留编号核验，原文关闭、旧值无依据、未核实决策及格式限制不会被绕开', async () => {
+  const correction = { key: 'place', revision: 2, manualAction: 'manual_correct', text: '地点待定。' };
+  const initial = { memories: [correction], context: correction.text };
+  const q = '缺项可再查原文。旧聊天和现行记忆中的地点一致吗？';
+  const closed = await revisionReply(q, '{"current":[1],"chat":[1]}', { initial, history: false });
+  assert.match(closed.system, /分来源核对/);
+  assert.match(closed.output, /关闭了原文读取/);
+  assert.match(closed.output, /地点待定/);
+  const past = await revisionReply('更正前的地点是什么？', '旧地点是石桥。', { initial });
+  assert.doesNotMatch(past.output, /石桥/);
+  assert.match(past.output, /没有读到.*聊天片段/);
+  const structured = '{"current":"待定"}';
+  assert.equal((await revisionReply('请用 JSON 格式对比旧版和现在的地点。', structured, { initial })).output, structured);
+  const unknown = await revisionReply('现在的地点是哪儿？排除旧值。', '无法核实。', {
+    initial: { lookupStatus: 'decision_unverified', historyReadMode: 'current_decision_only' } });
+  assert.deepEqual(unknown.tools, []);
+  assert.equal(unknown.turn.lookupStatus, 'decision_unverified');
+  assert.equal(unknown.output, '无法核实。');
 });
 
 test('RP 回复保留模型原话，只在现值不符或漏报旧值无法核实时追加核验', async () => {

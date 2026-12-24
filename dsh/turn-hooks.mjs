@@ -68,7 +68,7 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
         state.turn.originalQuery = query.trim();
         state.turn.memoryOnly = standaloneMemoryQuestion(query);
         state.turn.comparison = startComparison(query);
-        state.turn.asksPast = /以前|曾经|过去|当初|起初|原先|撤回前|更改前/u.test(query);
+        state.turn.asksPast = state.turn.comparison?.target === 'past' || /以前|曾经|过去|当初|起初|原先|撤回前|更改前/u.test(query);
       }
       if (state.turn && asksForPage(query)) {
         state.turn.pageOnly = true;
@@ -239,7 +239,7 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
         + (state.turn.userCanonOnly ? '\n用户问自己确认的剧情。仅复述用户确认的动作及限定，陈述到此为止；历史片段中助手另外描述的细节不属于本题答案。' : '')
         + (state.turn.timelineGuidance ? '\n' + state.turn.timelineGuidance : '')
         + (state.turn.asksPast ? '\n询问过去时，只用实际读到的、属于同一对象和属性的依据。只有当前状态或查无旧值时，说明本轮无法核实以前的值；不能据此断定过去从未决定、从未发生。' : '')
-        + (state.turn.comparison && !comparison ? '\n先用本轮可用的记忆工具核对资料，再分别说明旧聊天原话和现行记忆。两处有差异不能证明修订前的内容或实际发生了改动。来源不清时，询问用户指聊天原话还是记忆版本。' : '')
+        + (state.turn.comparison?.target === 'compare' && !comparison ? '\n先用本轮可用的记忆工具核对资料，再分别说明旧聊天原话和现行记忆。两处有差异不能证明修订前的内容或实际发生了改动。来源不清时，询问用户指聊天原话还是记忆版本。' : '')
         + (state.turn.sawManualCorrection ? '\n' + [revisionGuidance, revisionAccessNote,
           comparison?.instruction ?? (attachRevisionNote ? revisionFooterInstruction : revisionStyleInstruction)].join('\n') : '')
         + (state.turn.scope.mode === 'roleplay' ? '\n【剧情回顾的证据】' + storyRecallRule : '');
@@ -248,6 +248,17 @@ export function registerTurnHooks({ ctx, config, bindings, realOnly, memoryScope
       projected = { ...projected, system, purpose: projected.purpose ?? 'fish-grounded-chat' };
     }
     const send = req => {
+      // On in-history hosts, keep the selection format near the tool results.
+      // Only the provider copy gets this fixed reminder, never the journal or the lookup query.
+      if (comparison && state.agent.session.requestContext?.()?.systemPromptUpdate === 'in-history') {
+        const index = req.messages.findLastIndex(m => m.role === 'user' && Array.isArray(m.content));
+        if (index >= 0) {
+          const messages = req.messages.slice();
+          const message = messages[index];
+          messages[index] = { ...message, content: [...message.content, { type: 'text', text: comparison.reminder }] };
+          req = { ...req, messages };
+        }
+      }
       const stream = ctx.llm.stream(req);
       if (state?.turn?.decisionToVerify) return verifyDecisionStream(stream, state.turn.decisionToVerify, req.signal);
       if (state?.turn?.comparison && (comparison || !attachRevisionNote)) return comparisonStream(stream, comparison, req.signal);

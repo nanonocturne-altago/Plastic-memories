@@ -12,6 +12,33 @@ test('来源对照看用户问的内容，保留现状、版本存取、格式�
     '旧聊天跟现在写的一样吗？顺便帮我写一封信。', '不用对比旧聊天，现在是什么？']) assert.equal(startComparison(query), undefined, query);
 });
 
+test('询问现行事实时排除的内容与备选查证方式都不构成对比', () => {
+  const current = '现在的负责人和重开条件是什么？';
+  for (const clause of ['排除副册、旧值和建议。', '请忽略旧版本。', '旧值不必回答。', '不要把旧值列进来。',
+    '缺项可再查本范围原文。', '如有缺项，可以补查原文。', '允许查阅旧聊天。', '允许补查原文，但请按现行安排作答。',
+    '原文权限关闭，禁止查原文。', '原文仅供核对。', '仅在证据不足时翻查原话。',
+    '排除旧值和原文。', '旧值不要列出。', '原文只用于查缺补漏。']) {
+    assert.equal(startComparison(clause + current), undefined, clause);
+    assert.equal(startComparison(current + clause), undefined, clause);
+  }
+  assert.equal(startComparison('原文可查。只给出当前答案，旧版是怎么写的不用答。'), undefined);
+  assert.equal(startComparison('现在的新名称是什么，旧名如何处理？排除副册、旧值和建议。'), undefined);
+  assert.equal(startComparison('当前办理地点是哪儿？缺项可回查原文，按 JSON 格式输出。'), undefined);
+});
+
+test('许可和限制只影响所在短语，保留明确对比及单独追问旧值的来源保护', () => {
+  for (const q of ['缺项可再查本范围原文。旧聊天和当前记忆中的位置一致吗？',
+    '请对比更正前后的说法，排除副册、旧值和建议。', '能否对比旧值与现行值？',
+    '原文权限关闭，旧版和现在分别写了什么？', '可以查一下原文和现行记录是否一致吗？',
+    '先前放在哪儿，现在放在哪儿？', '以前的和当前的版本有哪些区别？', '请比较新旧说法。']) {
+    assert.equal(startComparison(q)?.target, 'compare', q);
+  }
+  for (const q of ['第 1 版写的是什么？', '原先叫什么？', '更正前的值是多少？',
+    '可补查原文。旧值是什么？', '上一版是谁负责？']) assert.equal(startComparison(q)?.target, 'past', q);
+  for (const q of ['需要时可查原文。用 JSON 格式对比旧版和现在的安排。', '以前说过的署名原话是什么？',
+    '旧版正文在哪里查看？', '把旧记录改成新版好吗？顺便写一封信。']) assert.equal(startComparison(q), undefined, q);
+});
+
 test('只列本轮返回的来源，拒绝越界编号或自由改写，原文许可和实际有无引文分别判定', () => {
   const c = startComparison(question);
   collectChat(c, '用户：\n我把它放在窗台。\n\n助手：\n收到。');
