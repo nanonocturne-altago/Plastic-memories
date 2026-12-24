@@ -148,7 +148,7 @@ function pendingWitness(topic, row, proof, pack) {
   }
 }
 
-export function topicWitnesses(topics, store, scope, config, query, subjectMatches) {
+export function topicWitnesses(topics, store, scope, config, query, subjectMatches, competition) {
   const { publishingCompat } = config;
   const pack = publishingPack(publishingCompat);
   const witnesses = new Map(), decisions = new Map();
@@ -178,6 +178,8 @@ export function topicWitnesses(topics, store, scope, config, query, subjectMatch
       if (!proof.some(e => e.quote) && row.origin === 'explicit') quotes.push(row.text);
       return quotes.some(quote => supportsStep(topic, quote) ?? coversTopic(quote, wanted, pack));
     });
+    // Capture ambiguity before choosing a single witness. Optional and local to a preview.
+    competition?.set(topic, { entries: supported, complete: ordinary.length < 24 && revised.length < 24 });
     // A current user decision about this attribute outranks an older direct
     // answer. A later grounded answer can in turn supersede the pending state.
     const latestPending = supported.filter(entry => byKey.has(entry.key))

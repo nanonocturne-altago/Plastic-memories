@@ -106,6 +106,8 @@ export function loadConfig(env = process.env) {
   const embedGgufSha256 = env.FISH_MEMORY_EMBED_GGUF_SHA256 || '';
   if (embedGgufSha256 && !/^[a-f0-9]{64}$/.test(embedGgufSha256)) throw Error('无效的嵌入 GGUF SHA-256。');
   const chatApi = hostChatApi(env);
+  const rerankMode = env.FISH_MEMORY_RERANK_MODE?.trim() || 'always';
+  if (!['always', 'adaptive'].includes(rerankMode)) throw new Error('FISH_MEMORY_RERANK_MODE 需要是 always 或 adaptive');
   const rerankAuth = env.FISH_MEMORY_RERANK_AUTH || 'custom';
   if (!['custom', 'host'].includes(rerankAuth)) throw Error('未知的外部重排凭据来源。');
   const shared = rerankAuth === 'host';
@@ -146,7 +148,7 @@ export function loadConfig(env = process.env) {
     publishingCompat: env.FISH_MEMORY_PUBLISHING_COMPAT === '1',
     experimentalShortQueries: env.FISH_MEMORY_EXPERIMENTAL_SHORT_QUERIES === '1',
     configDir: resolve(env.FISH_MEMORY_CONFIG_DIR || './config'),
-    rerankUrl, rerankModel, rerankProtocol, vectorMinScore, vectorCandidateMinScore, lexicalMinCoverage, recallScoreMargin, rerankMinScore,
+    rerankMode, rerankUrl, rerankModel, rerankProtocol, vectorMinScore, vectorCandidateMinScore, lexicalMinCoverage, recallScoreMargin, rerankMinScore,
     // An explicit global setting wins even when it equals the built-in default.
     ...(!env.FISH_MEMORY_VECTOR_MIN_SCORE && embedOnlyMinScore !== undefined ? { embedOnlyMinScore } : {}),
     vectorTimeout: timeout(env.FISH_MEMORY_VECTOR_TIMEOUT_MS, 900, 'FISH_MEMORY_VECTOR_TIMEOUT_MS'),

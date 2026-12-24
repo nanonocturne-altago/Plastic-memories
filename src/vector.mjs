@@ -439,6 +439,17 @@ export function createVectorIndex(config, store, history, sample = createIdentit
     async search(query, scope = realScope, options) {
       return (await searchSimilar(query, scope, options)).warm;
     },
+    // The local-first check must not start an embedding, an identity probe or a rebuild.
+    async readWarmBm25(query, scope, limit = 24) {
+      const generation = names;
+      const available = () => generation === names && ready && !paused && !stopping && !identity.blocked
+        && !identity.settled() && identity.status().state === 'matched'
+        && textEnabled && textIndexes.get(generation.collectionUrl)?.ready;
+      if (!available() || !query.trim() || !Number.isSafeInteger(limit) || limit < 1 || limit > 96) return null;
+      const points = await queryPoints(query, scope, AbortSignal.timeout(config.vectorTimeout),
+        { limit, text: true, readOnly: true });
+      return available() && points?.every(p => p.payload?.scope_key === scopeKey(scope)) ? points : null;
+    },
     searchChannels: searchSimilar,
     searchWithArchive: (query, scope, options) => searchSimilar(query, scope, options, true),
   };

@@ -31,16 +31,18 @@ async function listen(t, handler) {
 
 async function fixture(t) {
   const dir = await tempDir();
-  const controls = { embed: true, rerank: true, queryCalls: 0 };
+  const controls = { embed: true, rerank: true, queryCalls: 0, rankCalls: 0, embedCalls: 0 };
   const model = await listen(t, async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     if (req.url === '/rerank') {
+      controls.rankCalls++;
       if (!controls.rerank) return res.writeHead(503).end();
       return res.end(JSON.stringify({ results: body.documents.map((text,index) =>
         ({ index, relevance_score: text.includes('青铜雨燕') ? 1 : 0 })) }));
     }
+    controls.embedCalls++;
     if (body.input === query) {
       controls.queryCalls++;
       if (controls.stallQuery) return;
@@ -257,4 +259,58 @@ test('旧池升级中断续建、环境开关回切、忘记、两代快照恢�
   await index.close(); closeStore();
   await erasePool(config, { ...inventory, root: true, storage: storageSignature(config), storeId: id, name: config.companion });
   assert.deepEqual((await (await fetch(address + '/collections')).json()).result.collections, []);
+});
+
+test('双跳前的 BM25 核对与现有通道同范围、同顺序，不请求问句嵌入', realTest, async t => {
+  const { makeIndex, put, controls } = await fixture(t);
+  const index = makeIndex({});
+  t.after(() => index.close());
+  assert.equal(await index.readWarmBm25(query, rp), null);
+  put('ground', '青铜雨燕图样保存在蓝匣。', realScope);
+  put('story', '青铜雨燕图样保存在灰柜。', rp);
+  await index.sync();
+  assert.equal(index.status().bm25, true);
+  for (const s of [realScope,rp]) {
+    const before = controls.queryCalls;
+    const local = await index.readWarmBm25(query, s);
+    assert.equal(controls.queryCalls, before);
+    assert.ok(local?.length);
+    assert.ok(local.every(p => p.payload.scope_key === scopeKey(s)));
+    const full = await index.searchChannels(query, s, { limit:24, minScore:0.62 });
+    assert.equal(controls.queryCalls, before + 1);
+    assert.deepEqual(local, full.warmBm25);
+  }
+  await index.whilePaused(async () => assert.equal(await index.readWarmBm25(query, realScope), null));
+});
+
+test('真实 BM25 核对后按作用域整组返回，切回 always 立即复用原索引', realTest, async t => {
+  const { config, model, address, store, controls, put, makeIndex } = await fixture(t);
+  const options = mode => loadConfig({
+    FISH_MEMORY_TOKEN:token, FISH_MEMORY_DATA_DIR:config.dataDir, FISH_MEMORY_CONFIG_DIR:config.configDir,
+    FISH_MEMORY_QDRANT_URL:address, FISH_MEMORY_EMBED_URL:model, FISH_MEMORY_EMBED_MODEL:'fixture',
+    FISH_MEMORY_EMBED_DIM:'2', FISH_MEMORY_RERANK_URL:model, FISH_MEMORY_RERANK_MODEL:'fixture',
+    FISH_MEMORY_RERANK_MODE:mode
+  });
+  put('shape','青铜雨燕的翼尖刻有圆环。');
+  put('owner','青铜雨燕暂由西馆保管。');
+  put('shape','青铜雨燕在另一条剧情线中已经熔毁。',rp);
+  const index = makeIndex({});
+  t.after(() => index.close());
+  await index.sync();
+  assert.equal(index.status().bm25,true);
+  const before = controls.embedCalls;
+  const fast = await buildContext('青铜雨燕',options('adaptive'),store,index);
+  assert.equal(fast.trace.rerankDiagnostic.reason,'adaptive_skip');
+  assert.equal(fast.trace.adaptive.bm25Checks,1);
+  assert.deepEqual(fast.trace.adaptive.checks.map(c => [c.phase,c.group]),[['local',true],['bm25',true]]);
+  assert.deepEqual([controls.embedCalls,controls.rankCalls],[before,0]);
+  assert.deepEqual(fast.memories.map(m => m.key).sort(),['owner','shape']);
+  assert.match(fast.context,/圆环/);
+  assert.match(fast.context,/西馆/);
+  assert.doesNotMatch(fast.context,/熔毁/);
+  const regular = await buildContext('青铜雨燕',options('always'),store,index);
+  assert.equal(regular.trace.adaptive,undefined);
+  assert.equal(regular.reranked,true);
+  assert.deepEqual([controls.embedCalls,controls.rankCalls],[before+1,1]);
+  assert.deepEqual(new Set(regular.memories.map(m => m.text)),new Set(fast.memories.map(m => m.text)));
 });

@@ -1,3 +1,4 @@
+import { assessSelection, eligibleRequest, equivalent, indexReady, snapshotValid } from './adaptive.mjs';
 import { publishingPack } from '../dsh/domain-packs.mjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -55,8 +56,8 @@ function repeatedSupport(text, matched) {
 // Break close ties only when the display budget forces a choice. Repeated
 // boilerplate contributes one vote shared by the rows that contain it. Keep
 // the rows themselves intact: a different number or negation can matter.
-function orderForBudget(rows, budget, diagnostics, pinned, story) {
-  if (rows.length < 2 || (rows.length <= budget.recallCount
+function orderForBudget(rows, budget, diagnostics, pinned, story, reverse = false) {
+  if (rows.length < 2 || (!reverse && rows.length <= budget.recallCount
       && rows.reduce((n, row) => n + 14 + count(rowLabel(row)) + count(safeReminderText(row.text)), 0) <= budget.recallChars)) return rows;
   const ordered = [];
   const used = new Set();
@@ -72,6 +73,14 @@ function orderForBudget(rows, budget, diagnostics, pinned, story) {
         && (info(first).lexicalAnchor && info(rows[start]).lexicalAnchor
           || Math.abs(info(first).admissionScore - info(rows[start]).admissionScore) <= 0.01)) {
       group.push(rows[start++]);
+    }
+    if (reverse) {
+      // Exercise the same interchangeable groups even when the whole list fits.
+      if (!pinned.has(first.key)) {
+        while (start < rows.length && !pinned.has(rows[start].key)
+            && info(group.at(-1)).admissionScore === info(rows[start]).admissionScore) group.push(rows[start++]);
+      }
+      group.reverse();
     }
     if (group.length === 1) {
       ordered.push(first);
@@ -138,33 +147,9 @@ export function previewContext(query, config, store, index, scope) {
   return recallContext(query, config, store, index, { scope, persistTrace: false });
 }
 
-async function recallContext(query, config, store, index, { reportRerank, scope, archiveHistory, allowHistoryEvidence = false,
-  refreshArchive, decisionOnlyFor, allowSemantic = true, persistTrace = true }) {
-  scope = normalizeScope(scope, { allowLegacy: true });
-  if (scope.mode === 'legacy') return { scope, context: '旧记忆尚未归类，不自动注入对话。', mode: 'legacy', reranked: false, memories: [], openThreads: [] };
-  const budget = store.recallBudget?.()[scope.mode] ?? defaultBudgets[scope.mode];
-  const started = performance.now();
-  const shortQueryExperiment = config.experimentalShortQueries && !config.embedUrl && !config.rerankUrl;
-  const { queryTerms, prefixes, singleWord, incompleteNegation } = planKeywordQuery(query, shortQueryExperiment);
-  const conservativeProfile = retrievalProfile(config, false);
-  const profile = config.rerankUrl ? retrievalProfile(config) : conservativeProfile;
-  const vectorMin = conservativeProfile.minScore;
-  const evidenceMin = vectorMin + (config.recallScoreMargin ?? 0.08);
-  const rerankMin = config.rerankProtocol === 'chat' ? 0.5 : config.rerankMinScore ?? 0.35;
-  const identityPath = scope.characterId ? null : scope.mode === 'roleplay'
-    ? join(config.dataDir ?? dirname(config.identityPath), 'identities', scope.worldId, `${scope.timelineId}.md`)
-    : config.identityPath;
-  const searchOptions = { limit: profile.limit, minScore: profile.minScore };
-  const decisionTarget = allowHistoryEvidence && currentDecisionTarget(decisionOnlyFor ?? query);
-  // A tool may rephrase a fact lookup. Only the original user question can
-  // authorize a targeted check. It cannot widen into a missing-topic search.
-  if (decisionOnlyFor !== undefined) { allowHistoryEvidence = false; archiveHistory = undefined; }
-  const includeArchive = archiveHistory && !decisionTarget && scope.mode === 'real' && !incompleteNegation && recallTerms(query).length > 0;
-  const [identity, vectorSearch] = await Promise.all([
-    identityPath ? readFile(identityPath, 'utf8').catch(err => { if (err.code === 'ENOENT') return ''; throw err; }) : '',
-    includeArchive ? index.searchWithArchive(query, scope, searchOptions)
-      : queryTerms.length ? (index.searchChannels ?? index.search).call(index, query, scope, searchOptions) : null,
-  ]);
+function prepare(request, profile, vectorSearch, checking = false) {
+  const { query, scope, store, config, decisionOnlyFor, terms: { queryTerms, singleWord, prefixes, incompleteNegation } } = request;
+  let poolsOK = false;
   const vectorResults = Array.isArray(vectorSearch) ? vectorSearch : vectorSearch?.warm ?? null;
   // A tool-generated follow-up may use different words. Match only the user's question.
   const original = decisionOnlyFor ?? query;
@@ -179,6 +164,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   function keywordSignals(limit, points, exactWord) {
     const lexical = exactWord ? store.uniqueWord(exactWord, scope) : store.keywords(queryTerms, scope, limit, false, prefixes);
     const expanded = addedTerms.length ? store.keywords([...new Set(addedTerms.flatMap(terms))], scope, limit) : [];
+    poolsOK = lexical.length < limit && expanded.length < limit && (vectorSearch?.warmBm25?.length ?? 0) < limit;
     return candidateSignals(query, lexical, points, store, scope, config, exactWord, addedTerms, expanded,
       vectorSearch?.warmBm25?.slice(0, limit), original, subjectMatches);
   }
@@ -199,7 +185,8 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const { publishingCompat } = config;
   const pack = publishingPack(publishingCompat);
   const topics = questionTopics(normalizeDecisionQuery(query, publishingCompat), publishingCompat);
-  const { witnesses, decisions } = topicWitnesses(topics, store, scope, config, query, subjectMatches);
+  const competition = checking ? new Map() : undefined;
+  const { witnesses, decisions } = topicWitnesses(topics, store, scope, config, query, subjectMatches, competition);
   for (const [topic, entry] of witnesses) if (!supported(entry)) { witnesses.delete(topic); decisions.delete(topic); }
   const previous = [...decisions.values()].some(decision => wantsPreviousValue(query, decision.subject, publishingCompat));
   const prioritize = entries => {
@@ -209,7 +196,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   };
   const diagnostics = new Map(candidates.map(entry => [entry.key, entry]));
   let admitted;
-  if (config.rerankUrl) {
+  if (config.rerankUrl && !checking) {
     const eligible = candidates.filter(entry => {
       if (entry.subjectConflict) entry.reason = 'no_topic_evidence';
       return !entry.subjectConflict;
@@ -217,9 +204,17 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     admitted = eligible.slice(0, profile.poolLimit);
     for (const entry of eligible.slice(profile.poolLimit)) entry.reason = 'candidate_limit';
   } else admitted = conservativeCandidates(candidates, config);
-  admitted = prioritize(admitted).slice(0, profile.poolLimit);
+  const pool = prioritize(admitted).slice(0, profile.poolLimit);
   for (const entry of witnesses.values()) if (!diagnostics.has(entry.key)) diagnostics.set(entry.key, entry);
-  const reranked = await rerank(query, admitted.map(entry => entry.row), config);
+  return { ...request, candidates, staleVectorCount, diagnostics, admitted, pool, supported, subjectMatches,
+    addedTerms, expansion, askedOwner, pack, publishingCompat, topics, witnesses, decisions, previous,
+    keywordSignals, prioritize, vectorResults, competition, poolsOK };
+}
+
+async function rank(plan, profile, reportRerank) {
+  const { query, pool, config, vectorResults, vectorMin, conservativeProfile, keywordSignals, prioritize,
+    diagnostics, terms: { singleWord } } = plan;
+  const reranked = await rerank(query, pool.map(entry => entry.row), config);
   if (reranked.attempted) reportRerank?.(reranked.reranked);
   let strategy = profile.strategy;
   let rankedRows = reranked.rows;
@@ -236,6 +231,14 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
     rankedRows = prioritize(accepted).map(entry => entry.row);
     strategy = 'conservative_fallback';
   }
+  return { reranked, rankedRows, strategy };
+}
+
+function select(plan, { reranked, rankedRows }, reverse = false) {
+  const { query, store, scope, budget, decisions, witnesses, publishingCompat, pack, rerankMin,
+    subjectMatches, askedOwner, evidenceMin, topics } = plan;
+  const diagnostics = plan.competition
+    ? new Map([...plan.diagnostics].map(([key, entry]) => [key, { ...entry }])) : plan.diagnostics;
   const current = [];
   const decisionRows = new Map(), witnessKeys = new Set([...witnesses.values()].map(entry => entry.key));
   for (const [topic, decision] of decisions) {
@@ -337,8 +340,132 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const openThreads = selectRows(current.filter(isOpenThread), budget.openChars, budget.openCount, diagnostics, attachEvidence, 'open_thread');
   const ordinary = current.filter(row => !isOpenThread(row));
   const pinned = new Set([...witnessKeys, ...priority.map(row => row.key)]);
-  const displayRows = reranked.reranked ? ordinary : orderForBudget(ordinary, budget, diagnostics, pinned, story);
+  const displayRows = reranked.reranked ? ordinary : orderForBudget(ordinary, budget, diagnostics, pinned, story, reverse);
   const memories = selectRows(displayRows, budget.recallChars, budget.recallCount, diagnostics, attachEvidence);
+  return { current, priority, memories, openThreads, decisionRows, witnessKeys, directedLookup, timelineGuidance, diagnostics };
+}
+
+function renderer(scope, budget, diagnostics) {
+  let evidenceBudget = budget.evidenceChars;
+  return row => {
+    // Record only evidence rendered into the service context. The host can
+    // subsequently reformat or clip it. Never copy the quotes into the trace.
+    const entry = diagnostics.get(row.key);
+    entry.evidenceIds = [];
+    const text = rowLabel(row) + safeReminderText(row.text);
+    if (scope.mode !== 'roleplay' && !['event', 'open_thread', 'relationship'].includes(row.kind)) return text;
+    const excerpts = [];
+    for (const [speaker, who] of [['user', '用户'], ['assistant', '搭子']]) {
+      if (evidenceBudget < 24) break;
+      const source = row.evidence.find(value => value.speaker === speaker && value.status === 'verified' && value.quote);
+      if (!source) continue;
+      const raw = source.quote.replace(/\s+/gu, ' ');
+      const expanded = scope.mode === 'roleplay' && row.metadata?.sourceBasis ? raw : labelSpeaker(raw, speaker);
+      const quote = safeReminderText(expanded).replaceAll('」', '』');
+      const limit = Math.min(105, evidenceBudget - 12);
+      const excerpt = count(quote) > limit ? `${clip(quote, limit - 1)}…` : quote;
+      const line = `  ${who}证据「${excerpt}」`;
+      excerpts.push(line);
+      if (source.evidenceId) entry.evidenceIds.push(source.evidenceId);
+      else entry.evidenceIncomplete = true;
+      if (excerpt !== quote) entry.evidenceTruncated = true;
+      evidenceBudget -= count(line) + 1;
+    }
+    return [text, ...excerpts].join('\n');
+  };
+}
+
+function preselect(request, search) {
+  const plan = prepare(request, request.conservativeProfile, search, true);
+  const rank = { rankedRows: plan.pool.map(e => e.row), strategy: 'conservative_hybrid',
+    reranked: { reranked: false, attempted: false,
+      diagnostic: { reason: 'adaptive_skip', attempted: false, attempts: 0, durationMs: 0 } } };
+  const simulate = reverse => {
+    const view = select(plan, rank, reverse);
+    const display = renderer(plan.scope, plan.budget, view.diagnostics);
+    for (const row of [...view.openThreads, ...view.memories]) display(row);
+    return view;
+  };
+  const view = simulate(false), alternative = simulate(true);
+  const check = assessSelection(plan, view, alternative);
+  return { plan, rank, view, check };
+}
+
+async function recallContext(query, config, store, index, { reportRerank, scope, archiveHistory, allowHistoryEvidence = false,
+  refreshArchive, decisionOnlyFor, allowSemantic = true, persistTrace = true }) {
+  scope = normalizeScope(scope, { allowLegacy: true });
+  if (scope.mode === 'legacy') return { scope, context: '旧记忆尚未归类，不自动注入对话。', mode: 'legacy', reranked: false, memories: [], openThreads: [] };
+  const budget = store.recallBudget?.()[scope.mode] ?? defaultBudgets[scope.mode];
+  const started = performance.now();
+  const shortQueryExperiment = config.experimentalShortQueries && !config.embedUrl && !config.rerankUrl;
+  const terms = planKeywordQuery(query, shortQueryExperiment);
+  const { queryTerms, singleWord, incompleteNegation } = terms;
+  const conservativeProfile = retrievalProfile(config, false);
+  const profile = config.rerankUrl ? retrievalProfile(config) : conservativeProfile;
+  const vectorMin = conservativeProfile.minScore;
+  const evidenceMin = vectorMin + (config.recallScoreMargin ?? 0.08);
+  const rerankMin = config.rerankProtocol === 'chat' ? 0.5 : config.rerankMinScore ?? 0.35;
+  const identityPath = scope.characterId ? null : scope.mode === 'roleplay'
+    ? join(config.dataDir ?? dirname(config.identityPath), 'identities', scope.worldId, `${scope.timelineId}.md`)
+    : config.identityPath;
+  const searchOptions = { limit: profile.limit, minScore: profile.minScore };
+  const decisionTarget = allowHistoryEvidence && currentDecisionTarget(decisionOnlyFor ?? query);
+  // A tool may rephrase a fact lookup. Only the original user question can
+  // authorize a targeted check. It cannot widen into a missing-topic search.
+  if (decisionOnlyFor !== undefined) { allowHistoryEvidence = false; archiveHistory = undefined; }
+  const includeArchive = archiveHistory && !decisionTarget && scope.mode === 'real' && !incompleteNegation && recallTerms(query).length > 0;
+  const request = { query, scope, store, config, budget, terms, decisionOnlyFor, vectorMin, conservativeProfile,
+    evidenceMin, rerankMin };
+  const enabled = eligibleRequest(config, query, terms, scope, { decisionTarget, decisionOnlyFor, allowHistoryEvidence });
+  const adaptive = enabled ? { arm: 'A2', rule: 'G1', checks: [],
+    bm25Checks: 0, bm25Ms: 0, skipped: false } : null;
+  function check(phase, input) {
+    const elapsed = performance.now();
+    const attempt = preselect(request, input);
+    adaptive.checks.push({ phase, ...attempt.check.summary, ms: performance.now() - elapsed });
+    return attempt.check.pass ? attempt : null;
+  }
+  async function localFirst() {
+    if (includeArchive || !indexReady(index)) return null;
+    const local = check('local', null);
+    if (!local || config.qdrantBm25 === false) return local;
+    if (!index.readWarmBm25) return null;
+    const begin = performance.now();
+    adaptive.bm25Checks++;
+    const warmBm25 = await index.readWarmBm25(query, scope, conservativeProfile.limit).catch(() => null);
+    adaptive.bm25Ms = performance.now() - begin;
+    if (!Array.isArray(warmBm25) || !indexReady(index)) {
+      adaptive.reason = 'bm25_unavailable';
+      return null;
+    }
+    const verified = check('bm25', { warmBm25 });
+    if (!verified || !equivalent(local.check, verified.check)) {
+      adaptive.reason = 'bm25_changed';
+      return null;
+    }
+    return verified;
+  }
+  const search = () => includeArchive ? index.searchWithArchive(query, scope, searchOptions)
+    : queryTerms.length ? (index.searchChannels ?? index.search).call(index, query, scope, searchOptions) : null;
+  const [identity, initial] = await Promise.all([
+    identityPath ? readFile(identityPath, 'utf8').catch(err => { if (err.code === 'ENOENT') return ''; throw err; }) : '',
+    enabled ? localFirst() : search(),
+  ]);
+  let fast = enabled ? initial : null;
+  if (fast && (!indexReady(index) || !snapshotValid(fast.plan, fast.view, budget))) fast = null;
+  const vectorSearch = enabled ? (fast ? null : await search()) : initial;
+  const skipped = Boolean(fast);
+  if (adaptive) {
+    adaptive.skipped = skipped;
+    adaptive.reason ??= skipped ? 'adaptive_skip' : adaptive.checks.at(-1)?.veto[0] ?? 'required_channel';
+  }
+  const plan = fast?.plan ?? prepare(request, profile, vectorSearch);
+  const ranked = fast?.rank ?? await rank(plan, profile, reportRerank);
+  const { reranked, strategy } = ranked;
+  const { candidates, staleVectorCount, vectorResults, witnesses, decisions, topics, previous, subjectMatches,
+    pack, expansion, supported, publishingCompat } = plan;
+  let { diagnostics, memories, openThreads, timelineGuidance, decisionRows, witnessKeys, directedLookup } =
+    fast?.view ?? select(plan, ranked);
   const decisionCheck = decisionTarget && await checkCurrentDecision(decisionTarget, [...memories, ...openThreads], diagnostics, store, scope, config, index, allowSemantic);
   if (decisionCheck?.retry) return recallContext(query, config, store, index, { reportRerank, scope, archiveHistory,
     allowHistoryEvidence: true, refreshArchive, decisionOnlyFor, allowSemantic: false, persistTrace });
@@ -396,40 +523,14 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
       store.history.search(topic, { scope, kind: 'archive', limit: 1 }).length);
     if (!archiveCandidate) lookupStatus = 'no_direct_match';
   }
-  const partialService = Boolean(config.embedUrl && vectorResults === null)
+  const partialService = Boolean(!skipped && config.embedUrl && vectorResults === null)
     || Boolean(allowHistoryEvidence && archiveHistory?.coverageAvailable?.() === false);
   const topicCoverage = unresolved ? [{ topic: decisionTarget.topic, status: 'unavailable' }] : topics.map(topic => ({ topic, status: !missingTopics.includes(topic) || historyEvidence.some(hit => hit.topic === topic)
     ? 'supported' : partialService ? 'unavailable' : allowHistoryEvidence ? 'not_found' : 'history_disabled' }));
   if (lookupStatus && partialService) lookupStatus = 'unavailable';
   const hot = clip(identity.trim(), limits.identity), lines = [scopePrompt(scope)];
   if (timelineGuidance) lines.push(timelineGuidance);
-  let evidenceBudget = budget.evidenceChars;
-  const display = row => {
-    // Record only evidence rendered into the service context. The host can
-    // subsequently reformat or clip it. Never copy the quotes into the trace.
-    const entry = diagnostics.get(row.key);
-    entry.evidenceIds = [];
-    const text = rowLabel(row) + safeReminderText(row.text);
-    if (scope.mode !== 'roleplay' && !['event', 'open_thread', 'relationship'].includes(row.kind)) return text;
-    const excerpts = [];
-    for (const [speaker, who] of [['user', '用户'], ['assistant', '搭子']]) {
-      if (evidenceBudget < 24) break;
-      const source = row.evidence.find(value => value.speaker === speaker && value.status === 'verified' && value.quote);
-      if (!source) continue;
-      const raw = source.quote.replace(/\s+/gu, ' ');
-      const expanded = scope.mode === 'roleplay' && row.metadata?.sourceBasis ? raw : labelSpeaker(raw, speaker);
-      const quote = safeReminderText(expanded).replaceAll('」', '』');
-      const limit = Math.min(105, evidenceBudget - 12);
-      const excerpt = count(quote) > limit ? `${clip(quote, limit - 1)}…` : quote;
-      const line = `  ${who}证据「${excerpt}」`;
-      excerpts.push(line);
-      if (source.evidenceId) entry.evidenceIds.push(source.evidenceId);
-      else entry.evidenceIncomplete = true;
-      if (excerpt !== quote) entry.evidenceTruncated = true;
-      evidenceBudget -= count(line) + 1;
-    }
-    return [text, ...excerpts].join('\n');
-  };
+  const display = renderer(scope, budget, diagnostics);
   if (hot) lines.push(`【身份摘要】\n${safeReminderText(hot)}`);
   if (memories.length || openThreads.length) lines.push(scope.mode === 'roleplay'
     ? '以下为本剧情的历史资料。发言方标签标明谁写了这句话。较早的记忆可能按发言方展开人称，角色的动作和扮演者仍分别核实。'
@@ -443,6 +544,7 @@ async function recallContext(query, config, store, index, { reportRerank, scope,
   const mode = queryTerms.length || singleWord ? (vectorResults || candidates.some(entry => entry.bm25Rank >= 0) ? 'hybrid' : 'keyword') : 'hot';
   const diagnosticsTrace = { query, scope, mode, strategy, reranked: reranked.reranked, rerankDiagnostic: reranked.diagnostic, decisionProtocol: config.rerankProtocol ?? 'rerank',
     vectorMinScore: vectorMin, vectorCandidateMinScore: profile.minScore, rerankMinScore: rerankMin, staleVectorCount,
+    ...(adaptive ? { adaptive } : {}),
     ...(expansion ? { lexicon: expansion } : {}),
     ...(decisionCheck ? { sourcePointerCheck: decisionCheck.receipt } : {}),
     durationMs: Math.round((performance.now() - started) * 100) / 100,
