@@ -2,7 +2,7 @@
 
 **Plastic memories 是一套聊天记忆服务和控制台。** 当助手记错了集合地点，或把故事里的约定带进现实，你可以找到双方的原话，更正记忆，再查下一轮对话召回了什么。
 
-**0.7.0 · Build 98 源码版** 改进了长问题与多条事实的召回，精简了 MCP 默认响应。DSH 在明确免查、材料自足的独立创作回合可以跳过自动检索。[改动和测试条件](UPDATE_HISTORY.md) · [检索边界与调优建议](docs/technical-reference.md#070-检索边界与调优建议)
+**[0.7.0 · Build 98 源码版](https://github.com/nanonocturne-altago/Plastic-memories/tree/v0.7.0-build98)** 改进了长问题与多条事实的召回，精简了 MCP 默认响应。DSH 在明确免查、材料自足的独立创作回合可以跳过自动检索。[改动和测试条件](UPDATE_HISTORY.md) · [检索边界与调优建议](docs/technical-reference.md#070-检索边界与调优建议) · [召回与回答如何分别评测](docs/recall-evaluation.md)
 
 **[0.6.1 · Build 97 预发布版](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build97)** 修复了 DeepSeek Harness（DSH）会话 ID 被截短、选中记忆池后仍无法读写记忆的问题。控制台现在会保留 `session-` 前缀。升级后请先[核对会话绑定](#升级后核对-dsh-会话绑定)。
 

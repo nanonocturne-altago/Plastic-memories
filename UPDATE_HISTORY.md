@@ -12,6 +12,8 @@
 
 单开嵌入仍以 0.62 为默认门槛。同时询问带编号与无编号的多个对象、预算拥挤或对象重名时，仍可能出现漏项或混淆，请按对象核对来源。详见[检索边界与调优建议](docs/technical-reference.md#070-检索边界与调优建议)。
 
+**构建后评测补记（2026-12-26）。** 12 道合成题中有 9 道召回了干扰信息。固定一套检索配置后，两个回答模型在接触干扰信息的 54 次回答中均未把干扰值当作所问事实。详见[评测方法与样本限制](docs/recall-evaluation.md)。本次只更新评测口径，Build 98 的检索逻辑与默认配置保持不变。
+
 ## 0.6.1 · Build 97 · 2026-12-14（预发布版）
 
 [macOS 与 Windows 安装包及 SHA-256 清单](https://github.com/nanonocturne-altago/Plastic-memories/releases/tag/v0.6.1-build97) · [升级后核对会话绑定](README.md#升级后核对-dsh-会话绑定)
